@@ -72,6 +72,30 @@ _TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 _TIMESTAMP_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z")
 # The fields the result columns are read from, and the JSON types accepted.
 _RESULT_FIELDS = ("area", "op", "dtype", "shape")
+# A result's timings, from fastest to slowest (MTL5 #929): each is one of the
+# run's sorted samples, so present ones never decrease along this order.
+_SPREAD = ("min_s", "p10_s", "p25_s", "median_s", "p75_s", "p90_s", "max_s")
+# The quantile q each reports: sorted[min(n - 1, floor(q * n))] (MTL5 #929).
+_QUANTILE = {"p10_s": 0.10, "p25_s": 0.25, "median_s": 0.50, "p75_s": 0.75, "p90_s": 0.90}
+# MTL5's entry definition changes (benchmarks/README.md, "The definition
+# version"): (area, op, dtype) -> [(the date it changed, the new version)].
+# A result written before MTL5 5.26 has no version; it gets its entry's
+# version on the run's date, 1 unless listed here. MTL5 states that every
+# published session postdates both changes.
+_DEFINITION_CHANGES = {
+    ("blas2", "symv", "f64"): [(datetime(2026, 11, 8), 2)],  # one triangle of A (#743, #745)
+    ("krylov", "tfqmr+ilu0", "f64"): [(datetime(2026, 11, 8), 2)],  # convection-diffusion (#752)
+}
+
+
+def _inferred_version(r: dict, timestamp: datetime | None) -> int:
+    """The definition version of a result that carries none, on the run's date."""
+    version = 1
+    for changed, new in _DEFINITION_CHANGES.get((r["area"], r["op"], r["dtype"]), []):
+        # A run with no date is taken as current, as MTL5 takes published data.
+        if timestamp is None or timestamp >= changed:
+            version = new
+    return version
 
 
 @dataclass
@@ -313,10 +337,25 @@ def _validate_json(doc: Any) -> None:
                 raise _Rejected(f"results[{i}] has no string {key!r}")
         if _num(r.get("median_s")) is None:
             raise _Rejected(f"results[{i}] has no finite median_s")
-        for key in ("median_s", "min_s"):
+        for key in _SPREAD:
             value = _num(r.get(key))
+            # Omitted or null is allowed (older files write neither spread nor
+            # all of min_s); a value given but not a finite number is not.
+            if value is None and r.get(key) is not None:
+                raise _Rejected(f"results[{i}].{key} is not a finite number")
             if value is not None and value < 0:
                 raise _Rejected(f"results[{i}].{key} is negative")
+        _check_spread(i, r)
+        if "version" in r:
+            version = r["version"]
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or not 1 <= version <= _INT64[1]
+            ):
+                # Past the int64 range it would fail the BIGINT insert and roll
+                # back the whole ingest, not just this file.
+                raise _Rejected(f"results[{i}].version is not a positive integer")
         eid = _entry_id(r)
         if eid in seen:
             raise _Rejected(f"results[{i}] repeats entry {eid!r}")
@@ -329,6 +368,33 @@ def _validate_json(doc: Any) -> None:
             if s.get(key) is not None and not isinstance(s[key], str):
                 raise _Rejected(f"skipped[{i}].{key} is not a string")
     _check_text(doc)
+
+
+def _check_spread(i: int, r: dict) -> None:
+    """Reject a result whose timings are out of order or don't match its samples."""
+    present = [(key, _num(r.get(key))) for key in _SPREAD if _num(r.get(key)) is not None]
+    for (lo_key, lo), (hi_key, hi) in zip(present, present[1:]):
+        if lo > hi:
+            raise _Rejected(f"results[{i}]: {lo_key} {lo:g} exceeds {hi_key} {hi:g}")
+    if "samples_s" not in r:
+        return
+    samples = r["samples_s"]
+    if not isinstance(samples, list) or not samples:
+        raise _Rejected(f"results[{i}].samples_s is not a non-empty list")
+    values = [_num(v) for v in samples]
+    if any(v is None or v < 0 for v in values):
+        raise _Rejected(f"results[{i}].samples_s has a value that is not a finite time")
+    if any(a > b for a, b in zip(values, values[1:])):
+        raise _Rejected(f"results[{i}].samples_s is not sorted")
+    n = len(values)
+    if _int(r.get("samples")) not in (None, n):
+        raise _Rejected(f"results[{i}] has samples={r.get('samples')} but {n} samples_s")
+    expected = {"min_s": values[0], "max_s": values[-1]}
+    expected.update({k: values[min(n - 1, int(q * n))] for k, q in _QUANTILE.items()})
+    for key, want in expected.items():
+        got = _num(r.get(key))
+        if got is not None and got != want:
+            raise _Rejected(f"results[{i}].{key} {got:g} is not its sample {want:g}")
 
 
 def _check_text(doc: Any) -> None:
@@ -357,6 +423,7 @@ class _Run:
     skipped: list[dict]
     entries: list[dict]
     measurements: list[dict] = field(default_factory=list)
+    samples: list[dict] = field(default_factory=list)
 
 
 def _dirty(fields: dict[str, str]) -> bool | None:
@@ -493,23 +560,28 @@ def _parse_run(rel: str, run_id: str, doc: Any, sidecar_text: str | None) -> _Ru
             }
         )
 
-    results, entries = [], []
+    results, entries, samples = [], [], []
     for r in doc["results"]:
         eid = _entry_id(r)
-        version = _int(r.get("version")) or 0
+        inferred = "version" not in r
+        version = _inferred_version(r, timestamp) if inferred else r["version"]
         check = r.get("check") if isinstance(r.get("check"), dict) else {}
+        samples += [
+            {"run_id": run_id, "entry_id": eid, "k": k, "seconds": _num(v)}
+            for k, v in enumerate(r.get("samples_s") or [])
+        ]
         results.append(
             {
                 "run_id": run_id,
                 "entry_id": eid,
                 "definition_version": version,
+                "version_inferred": inferred,
                 "series_key": si.short_hash(f"{config_key}\n{eid}\nv{version}"),
                 "area": r["area"],
                 "op": r["op"],
                 "dtype": r["dtype"],
                 "shape": r["shape"],
-                "median_s": _num(r.get("median_s")),
-                "min_s": _num(r.get("min_s")),
+                **{key: _num(r.get(key)) for key in _SPREAD},
                 "samples": _int(r.get("samples")),
                 "flops": _num(r.get("flops")),
                 "bytes": _num(r.get("bytes")),
@@ -550,7 +622,9 @@ def _parse_run(rel: str, run_id: str, doc: Any, sidecar_text: str | None) -> _Ru
         }
         for s in doc.get("skipped", [])
     ]
-    return _Run(run_id, tier, reasons, run_row, machine_row, probes, results, skipped, entries)
+    run = _Run(run_id, tier, reasons, run_row, machine_row, probes, results, skipped, entries)
+    run.samples = samples
+    return run
 
 
 def _parse_table_run(
@@ -1306,6 +1380,7 @@ def _write(
             )
         _insert_columns(con, "probes", [p for r in runs for p in r.probes])
         _insert_columns(con, "results", [x for r in runs for x in r.results])
+        _insert_columns(con, "samples", [x for r in runs for x in r.samples])
         _insert_columns(con, "skipped", [s for r in runs for s in r.skipped])
         _insert_columns(con, "measurements", [m for r in runs for m in r.measurements])
         entries = {(e["entry_id"], e["definition_version"]): e for r in runs for e in r.entries}

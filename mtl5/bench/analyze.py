@@ -695,6 +695,12 @@ def trend(
     ``definition_version``), so :mod:`mtl5.bench.trends` can tell a series
     break from a change. ``entries`` are ids or prefixes of whole segments;
     the area may be left out (``"gemm/f64"``).
+
+    ``within_run_spread`` is ``(p90_s - p10_s) / median_s``, how widely the
+    run's own samples scattered around the value (MTL5 #929). It is NaN for a
+    run written before MTL5 5.26, which recorded no spread. A wide one marks a
+    point the trend should trust less: on a shared or unpinned machine, one
+    median can hide a 40% scatter.
     """
     if metric not in METRICS:
         raise ValueError(f"unknown metric {metric!r}; use one of {', '.join(METRICS)}")
@@ -708,7 +714,8 @@ def trend(
                    t.machine_fingerprint, t.label, t.threads, t.backend, t.build_config,
                    t.state_class, t.class, t.git_commit, r.git_dirty, t.run_timestamp, r.tier,
                    t.entry_id, t.definition_version, t.series_key, t.area, t.op, t.dtype,
-                   t.shape, t.{metric} AS value
+                   t.shape, t.{metric} AS value,
+                   (t.p90_s - t.p10_s) / nullif(t.median_s, 0) AS within_run_spread
             FROM trend_results t
             JOIN current_runs r USING (run_id)
             WHERE {_MATCH_MACHINE.replace("r.machine,", "t.machine, r.machine_dir,")}

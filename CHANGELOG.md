@@ -15,6 +15,27 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`mtl5.bench` reads MTL5 5.26's definition versions and sample spread**
+  (#121 P7, MTL5 #928 and #929).
+  - **Definition versions:** a result's `version` is its definition version.
+    An older file has none. Ingest used to record version 0, which started a
+    new series for every benchmark at the upgrade (12,692 series on MTL5's
+    data, against 7,726). Now it infers the version the entry had on the
+    run's date from MTL5's list of definition changes: 1, or 2 for
+    `blas2/symv/f64` and `krylov/tfqmr+ilu0/f64` from 2026-11-08. A new
+    `version_inferred` column says which results were inferred.
+  - **The spread:** `results` gains `p10_s`, `p25_s`, `p75_s`, `p90_s` and
+    `max_s`, and the `samples` table holds `mtl5_bench --samples`' sorted
+    times. A result is rejected if its timings are out of order, or a quantile
+    isn't the sample MTL5's rule picks. `analyze.trend` adds
+    `within_run_spread`, (p90 − p10) / median.
+  - **Schema version 4:** rebuild an existing database with
+    `mtl5-bench ingest ... --rebuild`.
+  - **Tests:** `tests/data/bench_v526` is an unmodified MTL5 5.26 run of the
+    same i7-12700K as the existing fixtures, so the tests cover the version
+    boundary on real files. MTL5 v5.26.0's whole `benchmarks/data` ingests
+    with the same file counts as before.
+
 - **MTL5 v5.26.0, and `generators.randsym_indefinite`** (for #166).
   - **The pin:** MTL5 moves to v5.26.0, and the package version to 5.26.0,
     since its MAJOR.MINOR tracks MTL5's. The `find_package` floor moves to

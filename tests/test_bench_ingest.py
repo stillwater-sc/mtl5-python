@@ -830,8 +830,9 @@ class TestComparabilityKey:
 
     def test_definition_version_splits_a_series(self, tree):
         doc = _load(tree, I7_B)
+        # 3: past every version MTL5's history infers for an unversioned run.
         for r in doc["results"]:
-            r["version"] = 2
+            r["version"] = 3
         _dump(tree, I7_B, doc)
         con, _ = bench.ingest(tree)
         n = _scalar(
@@ -841,7 +842,7 @@ class TestComparabilityKey:
                  GROUP BY series_key HAVING count(*) = 2)""",
         )
         assert n == 0
-        assert _scalar(con, "SELECT max(definition_version) FROM entry_definitions") == 2
+        assert _scalar(con, "SELECT max(definition_version) FROM entry_definitions") == 3
         # Both points are still trend data, as two series of one point each.
         first = _load(tree, I7_A)["results"][0]
         eid = "/".join(first[k] for k in ("area", "op", "dtype", "shape"))
@@ -850,7 +851,7 @@ class TestComparabilityKey:
             "WHERE machine = 'i7-12700k' AND entry_id = ? ORDER BY 1",
             [eid],
         ).fetchall()
-        assert [v for v, _ in rows] == [0, 2]
+        assert [v for v, _ in rows] == [1, 3]
         assert rows[0][1] != rows[1][1]
 
     @pytest.mark.parametrize("check", ["missing", "failed"])
@@ -906,3 +907,183 @@ def test_full_mtl5_checkout():
     assert {o.path for o in report.outcomes} == on_disk
     assert not [o for o in report.outcomes if o.status == "rejected"]
     assert _scalar(con, "SELECT count(*) FROM runs WHERE tier = 'complete'") > 0
+
+
+# MTL5 5.26: definition versions and the sample spread (#121 P7)
+V526 = "i7-12700k/mtl5_bench/20261128T014531Z/native-t1.json"
+
+
+@pytest.fixture
+def tree526(tree: Path) -> Path:
+    """The fixtures plus an unmodified MTL5 5.26 run of the same i7-12700K and
+    label, which writes `version` and the spread (MTL5 #928, #929)."""
+    src = Path(__file__).parent / "data" / "bench_v526"
+    shutil.copytree(src, tree, dirs_exist_ok=True)
+    return tree
+
+
+def _rejected_reason(root: Path, rel: str) -> str:
+    _, report = bench.ingest(root, time_from_git=False)
+    o = _status(report, rel)
+    assert o.status == "rejected", (o.status, o.reasons)
+    return " ".join(o.reasons)
+
+
+class TestMtl5V526:
+    def test_unversioned_and_versioned_runs_are_one_series(self, tree526):
+        # The two older runs carry no version. Read as version 0 they would
+        # start a new series for every entry at the 5.26 run.
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        shared, series = con.execute(
+            """WITH shared AS (
+                 SELECT entry_id FROM trend_results WHERE machine = 'i7-12700k'
+                 GROUP BY entry_id HAVING count(DISTINCT run_id) = 3)
+               SELECT count(DISTINCT entry_id), count(DISTINCT series_key) FROM trend_results
+               WHERE machine = 'i7-12700k' AND entry_id IN (SELECT entry_id FROM shared)"""
+        ).fetchone()
+        assert shared > 100
+        assert series == shared
+
+    def test_inferred_versions_follow_mtl5s_history(self, tree526):
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        rows = con.execute(
+            """SELECT r.op, r.definition_version, r.version_inferred, count(*)
+               FROM results r JOIN runs USING (run_id) WHERE runs.machine_dir = 'i7-12700k'
+               GROUP BY ALL ORDER BY ALL"""
+        ).fetchall()
+        by = {(op, inferred): v for op, v, inferred, _ in rows if op in ("symv", "tfqmr+ilu0")}
+        # Changed on 2026-11-08 to version 2; the older runs are from 11-11 and 11-12.
+        assert by == {
+            ("symv", False): 2,
+            ("symv", True): 2,
+            ("tfqmr+ilu0", False): 2,
+            ("tfqmr+ilu0", True): 2,
+        }
+        others = {(v, inferred) for op, v, inferred, _ in rows if op not in ("symv", "tfqmr+ilu0")}
+        assert others == {(1, True), (1, False)}
+
+    def test_an_unversioned_run_before_a_change_gets_the_old_version(self, tree526):
+        # Move one old run to a directory dated before 2026-11-08.
+        old = tree526 / Path(I7_A).parent
+        old.rename(old.with_name("20261101T120000Z"))
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        v = _scalar(
+            con,
+            """SELECT r.definition_version FROM results r JOIN runs USING (run_id)
+               WHERE r.op = 'symv' AND runs.run_timestamp < '2026-11-08'""",
+        )
+        assert v == 1
+
+    def test_the_spread_is_read(self, tree526):
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        r = next(r for r in _load(tree526, V526)["results"] if r["op"] == "symv")
+        got = con.execute(
+            """SELECT min_s, p10_s, p25_s, median_s, p75_s, p90_s, max_s
+               FROM results WHERE op = 'symv' AND p10_s IS NOT NULL"""
+        ).fetchone()
+        assert got == tuple(
+            r[k] for k in ("min_s", "p10_s", "p25_s", "median_s", "p75_s", "p90_s", "max_s")
+        )
+        # The older runs recorded no spread; the 5.26 run has it for every result.
+        nulls = dict(
+            con.execute(
+                """SELECT runs.path, count(*) FILTER (WHERE r.p10_s IS NULL)
+                   FROM results r JOIN runs USING (run_id)
+                   WHERE runs.machine_dir = 'i7-12700k' GROUP BY 1"""
+            ).fetchall()
+        )
+        assert nulls == {I7_A: 111, I7_B: 111, V526: 0}
+
+    def test_trend_reports_the_within_run_spread(self, tree526):
+        from mtl5.bench import analyze
+
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        df = analyze.trend(con, "i7-12700k", ["blas2/symv/f64"], metric="median_s")
+        assert len(df) == 3
+        new = df[df["within_run_spread"].notna()]
+        r = next(r for r in _load(tree526, V526)["results"] if r["op"] == "symv")
+        assert len(new) == 1
+        assert new["within_run_spread"].iloc[0] == pytest.approx(
+            (r["p90_s"] - r["p10_s"]) / r["median_s"], rel=1e-12
+        )
+
+    @pytest.mark.parametrize("key, value", [("p10_s", 1.0), ("max_s", 0.0), ("p75_s", -1.0)])
+    def test_an_out_of_order_spread_is_rejected(self, tree526, key, value):
+        doc = _load(tree526, V526)
+        doc["results"][0][key] = value
+        _dump(tree526, V526, doc)
+        reason = _rejected_reason(tree526, V526)
+        assert "exceeds" in reason or "negative" in reason
+
+    @pytest.mark.parametrize("key, value", [("p90_s", "bad"), ("max_s", "-1e400"), ("min_s", [])])
+    def test_a_timing_that_is_not_a_finite_number_is_rejected(self, tree526, key, value):
+        doc = _load(tree526, V526)
+        doc["results"][0][key] = value
+        text = json.dumps(doc)
+        if value == "-1e400":  # a JSON number that overflows to -inf
+            text = text.replace('"-1e400"', "-1e400")
+        (tree526 / V526).write_text(text)
+        assert f"{key} is not a finite number" in _rejected_reason(tree526, V526)
+
+    def test_a_null_spread_is_allowed(self, tree526):
+        doc = _load(tree526, V526)
+        doc["results"][0]["p90_s"] = None
+        _dump(tree526, V526, doc)
+        _, report = bench.ingest(tree526, time_from_git=False)
+        assert _status(report, V526).status == "ingested"
+
+    @pytest.mark.parametrize("version", [0, -1, "2", True, 1.5, 2**63])
+    def test_a_version_that_is_not_a_positive_integer_is_rejected(self, tree526, version):
+        doc = _load(tree526, V526)
+        doc["results"][0]["version"] = version
+        _dump(tree526, V526, doc)
+        assert "version is not a positive integer" in _rejected_reason(tree526, V526)
+
+    def _with_samples(self, root: Path, edit=None) -> dict:
+        # A result with samples_s consistent with its quantiles, as
+        # `mtl5_bench --samples` writes it.
+        doc = _load(root, V526)
+        r = doc["results"][0]
+        n = 20
+        s = sorted(r["min_s"] + (r["max_s"] - r["min_s"]) * k / (n - 1) for k in range(n))
+        r["samples"], r["samples_s"] = n, s
+        r["min_s"], r["max_s"] = s[0], s[-1]
+        for key, q in (
+            ("p10_s", 0.1),
+            ("p25_s", 0.25),
+            ("median_s", 0.5),
+            ("p75_s", 0.75),
+            ("p90_s", 0.9),
+        ):
+            r[key] = s[min(n - 1, int(q * n))]
+        if edit:
+            edit(r)
+        _dump(root, V526, doc)
+        return r
+
+    def test_samples_are_stored(self, tree526):
+        r = self._with_samples(tree526)
+        con, report = bench.ingest(tree526, time_from_git=False)
+        assert _status(report, V526).status == "ingested"
+        eid = "/".join(r[k] for k in ("area", "op", "dtype", "shape"))
+        got = [
+            s
+            for (s,) in con.execute(
+                "SELECT seconds FROM samples WHERE entry_id = ? ORDER BY k", [eid]
+            ).fetchall()
+        ]
+        assert got == r["samples_s"]
+
+    @pytest.mark.parametrize(
+        "edit, reason",
+        [
+            (lambda r: r["samples_s"].reverse(), "not sorted"),
+            (lambda r: r.__setitem__("samples", 19), "samples=19"),
+            (lambda r: r.__setitem__("p25_s", r["samples_s"][6]), "is not its sample"),
+            (lambda r: r.__setitem__("samples_s", []), "non-empty list"),
+            (lambda r: r["samples_s"].__setitem__(3, None), "not a finite time"),
+        ],
+    )
+    def test_samples_inconsistent_with_the_result_are_rejected(self, tree526, edit, reason):
+        self._with_samples(tree526, edit)
+        assert reason in _rejected_reason(tree526, V526)
