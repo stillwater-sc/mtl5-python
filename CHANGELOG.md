@@ -1882,6 +1882,65 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.25.16 (2026-11-28)
+
+### Bug Fixes
+
+- **properties**: Full scaling exponents, f64 overflow samples, b length
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties**: Range cases in the error measures and Henrici departure
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties**: Scale the data, not the quotient, in the error measures
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties, plot**: Overflow-safe quotients and edge cases
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties, plot**: Practical edge cases, and the float64 range stated
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties, plot**: Scale cond, solution error and complex magnitudes
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **properties, plot**: Scaled norms, exact zero, complex input
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+### Documentation
+
+- **notebooks**: Spectra, non-normality and convergence on mtl5.plot
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **notebooks**: Structure, stability and componentwise on mtl5.plot and mtl5.properties
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+- **notebooks**: The matrix-property notebooks on mtl5.plot and mtl5.properties
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+### Features
+
+- Mtl5.properties and mtl5.plot for the test-matrix notebooks
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+### Testing
+
+- Run the lazy-import check against the installed mtl5
+  ([#178](https://github.com/stillwater-sc/mtl5-python/pull/178),
+  [`e15ba92`](https://github.com/stillwater-sc/mtl5-python/commit/e15ba927009e8dd4f3fe8117dd5e6df881d59c64))
+
+
 ## v5.25.15 (2026-11-28)
 
 ### Bug Fixes
