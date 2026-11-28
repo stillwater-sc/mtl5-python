@@ -60,6 +60,11 @@ class TestRounding:
         d = P.precision_profile("f64", [2.0**-1070])[0]
         assert 1.0 < d < 2.0
 
+    def test_precision_profile_of_f64_at_overflow(self):
+        # Samples in [max, 2·max) overflow to inf: 0 digits, not NaN.
+        d = P.precision_profile("f64", [np.finfo(np.float64).max, 1.0])
+        assert d[0] == 0.0 and 15.6 < d[1] < 16.3
+
     def test_precision_profile_is_seeded(self):
         a = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
         b = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
@@ -129,6 +134,16 @@ class TestSolutionErrors:
         A = np.array([[2.0**600, 2.0**-600], [0.0, 1.0]])
         x, b = np.array([0.0, 2.0**-600]), np.array([0.0, 2.0**-600 * 2])
         assert P.componentwise_backward_error(A, x, b) == 1.0
+
+    def test_componentwise_backward_error_with_row_exponent_beyond_1100(self):
+        # Row 0's terms are 2**1200, so its scale is 2**-1202. The residual
+        # 2**600 against a denominator of about 2**1201 gives ω ≈ 2**-601;
+        # an exponent clipped to 1100 left b too large and gave 2**-499.
+        A = np.array([[2.0**600, 2.0**600], [0.0, 0.0]])
+        x, b = np.array([2.0**600, -(2.0**600)]), np.array([2.0**600, 0.0])
+        omega = P.componentwise_backward_error(A, x, b)
+        # 2**600 / (2·2**1200 + 2**600) = 1 / (2**601 + 1)
+        assert omega == pytest.approx(1 / (2.0**601 + 1), rel=1e-15)
 
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
@@ -237,6 +252,13 @@ class TestConditioning:
         c = P.componentwise_cond(A)
         assert P.componentwise_cond(A, x) <= c * (1 + 1e-12)
         assert P.componentwise_cond(A, x, A @ x) <= 2 * c * (1 + 1e-12)
+
+    def test_cond_rejects_mismatched_vectors(self):
+        # A length-1 b would broadcast across both rows instead of failing.
+        with pytest.raises(ValueError, match="do not match"):
+            P.componentwise_cond(np.eye(2), np.ones(2), np.ones(1))
+        with pytest.raises(ValueError, match="do not match"):
+            P.componentwise_cond(np.eye(2), np.ones(3))
 
     def test_b_needs_x(self):
         with pytest.raises(ValueError, match="b needs x"):
