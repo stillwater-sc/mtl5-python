@@ -133,6 +133,13 @@ def _axes(ax):
     return ax
 
 
+def _eigvals(a: np.ndarray) -> np.ndarray:
+    # MTL5's eigenvalue bindings are real; a complex matrix goes to NumPy.
+    if np.iscomplexobj(a):
+        return np.linalg.eigvals(a)
+    return np.asarray(mtl5.eigvals(mtl5.matrix(a)))
+
+
 def _dense(A) -> np.ndarray:
     a = A.to_numpy() if hasattr(A, "to_numpy") else A
     return np.asarray(a)
@@ -154,10 +161,14 @@ def plot_singular_values(
     dashed grey reference curve.
 
     ``unit_roundoffs`` are the formats whose u is marked, labelled at the right
-    edge unless ``label_unit_roundoffs`` is false.
+    edge unless ``label_unit_roundoffs`` is false. A must be real: the formats
+    are real, and so is MTL5's SVD.
     """
+    a = np.asarray(_dense(A))
+    if np.iscomplexobj(a):
+        raise TypeError("plot_singular_values needs a real matrix")
+    a = a.astype(np.float64)
     ax = _axes(ax)
-    a = np.asarray(_dense(A), dtype=np.float64)
     s = mtl5.svdvals(mtl5.matrix(a))
     i = np.arange(1, len(s) + 1)
     if dtypes:
@@ -187,8 +198,9 @@ def plot_spectrum(A, tol=None, ax=None):
 
     A symmetric matrix gets a strip plot on the real line, coloured by sign,
     with its inertia (n₊, n₋, n₀) in the title; ``tol`` is
-    :func:`mtl5.properties.inertia`'s. Any other matrix gets its eigenvalues
-    in the complex plane.
+    :func:`mtl5.properties.inertia`'s. Any other matrix, a complex one
+    included, gets its eigenvalues in the complex plane. MTL5's eigensolvers
+    are real, so a complex matrix's eigenvalues come from NumPy.
     """
     ax = _axes(ax)
     a = np.asarray(_dense(A))
@@ -218,7 +230,7 @@ def plot_spectrum(A, tol=None, ax=None):
         ax.set_title(f"inertia (n₊, n₋, n₀) = ({npos}, {nneg}, {nzero})", fontsize=10)
         ax.legend(frameon=False, fontsize=8, loc="upper left", ncols=3)
     else:
-        w = np.asarray(mtl5.eigvals(mtl5.matrix(a)))
+        w = _eigvals(a)
         ax.scatter(w.real, w.imag, s=30, color=SERIES[0], edgecolor=SURFACE, linewidth=1, zorder=3)
         ax.axhline(0, color=RULE, linewidth=1, linestyle=":", zorder=1)
         ax.set_xlabel("Re λ")
@@ -235,8 +247,9 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
     equal-aspect, since distances in the plane are the point.
     """
     ax = _axes(ax)
-    a = np.asarray(_dense(A), dtype=np.float64)
-    w = np.asarray(mtl5.eigvals(mtl5.matrix(a)))
+    a = np.asarray(_dense(A))
+    a = a.astype(np.complex128 if np.iscomplexobj(a) else np.float64)
+    w = _eigvals(a)
     if re is None or im is None:
         lo = np.array([w.real.min(), w.imag.min()])
         hi = np.array([w.real.max(), w.imag.max()])
@@ -270,7 +283,8 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
     import matplotlib.pyplot as plt
 
     ax = _axes(ax)
-    m = np.abs(np.asarray(_dense(M), dtype=np.float64))
+    # The magnitude first: a cast to float64 would drop an imaginary part.
+    m = np.abs(np.asarray(_dense(M))).astype(np.float64)
     with np.errstate(divide="ignore"):
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m)))
     cmap = plt.get_cmap("Blues").copy()

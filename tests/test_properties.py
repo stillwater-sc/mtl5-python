@@ -78,6 +78,17 @@ class TestSolutionErrors:
         assert P.backward_error(A, x, A @ x) == 0.0
         assert P.componentwise_backward_error(A, x, A @ x) == 0.0
 
+    def test_backward_error_of_zero_solution_of_zero_system_is_zero(self):
+        # Residual and denominator are both 0: no perturbation is needed.
+        assert P.backward_error(np.array([[1.0]]), np.array([0.0]), np.array([0.0])) == 0.0
+
+    @pytest.mark.parametrize("scale", [1.0, 1e-200, 1e200])
+    def test_backward_error_does_not_underflow_or_overflow(self, scale):
+        # x = 1 for A x = 0: the residual is −A, and η = 1 at every scale.
+        # Unscaled, ‖1e-200‖₂ squares to 0 and η would read 0.
+        eta = P.backward_error(np.array([[scale]]), np.array([1.0]), np.array([0.0]))
+        assert eta == pytest.approx(1.0, rel=1e-15)
+
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
         b = A @ np.random.default_rng(5).standard_normal(24)
@@ -112,6 +123,13 @@ class TestSolutionErrors:
         e = P.solution_error(np.array([[3.0]]), x, np.array([1.0]))[0]
         assert e != 0.0
         assert e == pytest.approx(exact, rel=1e-15)
+
+    @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
+    def test_forward_error_of_a_far_off_solution(self, norm):
+        # x* = 1e-20 and x = 1: the error is 1 − 1e-20, which rounds to 1, so
+        # x + e would cancel to 0 and the ratio to infinity. It is about 1e20.
+        fe = P.forward_error(np.array([[1.0]]), np.array([1.0]), np.array([1e-20]), norm=norm)
+        assert fe == pytest.approx(1e20, rel=1e-15)
 
     def test_forward_error_norms(self):
         # The error is 1e-10 in the small component and 0 in the large one.

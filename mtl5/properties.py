@@ -119,6 +119,23 @@ def _zero_tolerance(lam: np.ndarray) -> float:
     return lam.size * 2.0**-53 * (float(np.max(np.abs(lam))) if lam.size else 0.0)
 
 
+def _norm2(v: np.ndarray) -> float:
+    # The 2-norm, scaled by the largest magnitude first. NumPy's norm squares
+    # the entries, so a vector of 1e-200 would come back as 0.
+    m = float(np.max(np.abs(v), initial=0.0))
+    if m == 0.0 or not np.isfinite(m):
+        return m
+    return m * float(np.linalg.norm(v / m))
+
+
+def _qd_solve(A: np.ndarray, b) -> np.ndarray:
+    # Solve A x = b in quad-double, b float64 or already a qd vector, and round x to float64.
+    rhs = (
+        b if hasattr(b, "to_numpy") else mtl5.convert(np.asarray(b, dtype=np.float64), "qd_cascade")
+    )
+    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), rhs).to_numpy(), dtype=np.float64)
+
+
 # ---------------------------------------------------------------------------
 # Rounding to a format
 
@@ -218,10 +235,15 @@ def backward_error(A, x, b) -> float:
 
     η(x) = ‖b − Ax‖₂ / (‖A‖₂‖x‖₂ + ‖b‖₂), the smallest ε for which x solves
     (A + ΔA)x = b + Δb with ‖ΔA‖₂ ≤ ε‖A‖₂ and ‖Δb‖₂ ≤ ε‖b‖₂.
+
+    It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
+    norms are scaled, so tiny or huge data do not underflow or overflow them.
     """
     A, x, b = _system(A, x, b)
-    denom = np.linalg.norm(A, 2) * np.linalg.norm(x) + np.linalg.norm(b)
-    return float(np.linalg.norm(residual(A, x, b)) / denom)
+    r = _norm2(residual(A, x, b))
+    if r == 0.0:
+        return 0.0
+    return float(r / (float(np.linalg.norm(A, 2)) * _norm2(x) + _norm2(b)))
 
 
 def componentwise_backward_error(A, x, b) -> float:
@@ -255,7 +277,7 @@ def solution_error(A, x, b) -> np.ndarray:
     n = len(b)
     M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
     r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
-    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), r).to_numpy(), dtype=np.float64)
+    return _qd_solve(A, r)
 
 
 def forward_error(A, x, b, norm="2") -> float:
@@ -263,19 +285,22 @@ def forward_error(A, x, b, norm="2") -> float:
 
     ``norm="2"`` or ``"inf"`` gives ``‖x* − x‖ / ‖x*‖`` in that norm, and
     ``norm="componentwise"`` gives ``maxᵢ |x* − x|ᵢ / |x*|ᵢ``. The error comes
-    from :func:`solution_error`.
+    from :func:`solution_error`. x* in the denominator is solved for in
+    quad-double too, not formed as x + e, which cancels when x is far off.
     """
+    A, x, b = _system(A, x, b)
+    if norm not in ("2", "inf", "componentwise"):
+        raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
     e = solution_error(A, x, b)
-    x_true = _real_array(x, "x") + e
+    x_true = _qd_solve(A, b)
     if norm == "2":
-        return float(np.linalg.norm(e) / np.linalg.norm(x_true))
+        return float(_norm2(e) / _norm2(x_true))
     if norm == "inf":
         return float(np.linalg.norm(e, np.inf) / np.linalg.norm(x_true, np.inf))
-    if norm == "componentwise":
-        with np.errstate(divide="ignore", invalid="ignore"):
-            ratio = np.where(x_true != 0, np.abs(e) / np.abs(x_true), np.where(e != 0, np.inf, 0.0))
-        return float(np.max(ratio))
-    raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
+    # componentwise
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(x_true != 0, np.abs(e) / np.abs(x_true), np.where(e != 0, np.inf, 0.0))
+    return float(np.max(ratio))
 
 
 # ---------------------------------------------------------------------------
