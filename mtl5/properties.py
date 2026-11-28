@@ -22,10 +22,12 @@ Spectra
 The errors are computed so that the measurement does not limit what it
 measures, across float64's range: the data are scaled by exact powers of 2
 where a formula would overflow or underflow. The results themselves are
-float64, so they must be representable: an error vector or an inverse beyond
-about 1.8e308 overflows, and a backward error below 2**-1074, the smallest
-subnormal, reads as 0. :func:`residual` accumulates each component exactly and rounds it
-once. :func:`solution_error` never subtracts a rounded reference: it solves
+float64, so they must be representable: an error vector returned beyond about
+1.8e308 overflows (forward_error's ratio does not, being formed at scale), and
+a backward error below 2**-1074, the smallest subnormal, reads as 0.
+
+:func:`residual` accumulates each component exactly and rounds it once.
+:func:`solution_error` never subtracts a rounded reference: it solves
 A e = b − Ax̂ with the residual and the solve both in quad-double.
 """
 
@@ -173,6 +175,32 @@ def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
     x_s = np.ldexp(x, (-ex).astype(np.int32))
     b_s = np.ldexp(b, (-k).astype(np.int32))
     return A_s, x_s, b_s
+
+
+def _max_exponent(*arrays) -> int:
+    # The binary exponent of the largest magnitude among the arrays; 0 if all are 0.
+    m = max((float(np.max(np.abs(a), initial=0.0)) for a in arrays), default=0.0)
+    return int(_exponent(m)) if m > 0 else 0
+
+
+def _scaled_system(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
+    # (2**-s A, 2**-t x, 2**-(s+t) b), with max|A| and, unless t is given,
+    # max(|x|, |b|/max|A|) near 1. A x = b still holds, and x* − x scales by
+    # 2**-t exactly, so a residual or solve formed from these neither
+    # overflows nor underflows.
+    s = _max_exponent(A)
+    if t is None:
+        t = max(_max_exponent(x), _max_exponent(b) - s)
+    return np.ldexp(A, -s), np.ldexp(x, -t), np.ldexp(b, -(s + t)), t
+
+
+def _scaled_error(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
+    # e = x* − x and x*, both scaled by 2**-t, and t.
+    A, x, b, t = _scaled_system(A, x, b, t)
+    n = len(b)
+    M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
+    r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
+    return _qd_solve(A, r), _qd_solve(A, b), t
 
 
 def _qd_solve(A: np.ndarray, b) -> np.ndarray:
@@ -333,7 +361,8 @@ def solution_error(A, x, b) -> np.ndarray:
 
     Solved from A e = b − Ax with the residual and the solve both in
     quad-double, and only e rounded to float64. The residual is
-    ``[I | −A]·[b; x]``, in which every product of two float64 values is exact.
+    ``[I | −A]·[b; x]``, formed after scaling A, x and b by powers of 2 so
+    that every product of two float64 values in it is exact and in range.
 
     That is accurate to e's own leading digits. Subtracting x from a reference
     solution rounded to float64 instead would add up to u of rounding to the
@@ -341,10 +370,8 @@ def solution_error(A, x, b) -> np.ndarray:
     κ(A)·u of itself.
     """
     A, x, b = _system(A, x, b)
-    n = len(b)
-    M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
-    r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
-    return _qd_solve(A, r)
+    e, _, t = _scaled_error(A, x, b)
+    return np.ldexp(e, t)
 
 
 def forward_error(A, x, b, norm="2") -> float:
@@ -362,12 +389,17 @@ def forward_error(A, x, b, norm="2") -> float:
     A, x, b = _system(A, x, b)
     if norm not in ("2", "inf", "componentwise"):
         raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
-    e = solution_error(A, x, b)
-    x_true = _qd_solve(A, b)
+    # e and x* scaled by the same 2**-t, so the ratio needs neither to fit in
+    # float64 at full scale (x = -1e308 for x* = 1e308 has error 2e308).
     if norm == "componentwise":
-        # Each quotient |e_i| / |x*_i| from the unscaled components, which are
-        # representable; a shared scale could flush a small pair to 0/0.
+        # Each quotient |e_i| / |x*_i| at x's own scale (t = 0), where a small
+        # pair beside a large one stays representable; at the shared scale
+        # only if that overflows.
+        e, x_true, _ = _scaled_error(A, x, b, t=0)
+        if not (np.all(np.isfinite(e)) and np.all(np.isfinite(x_true))):
+            e, x_true, _ = _scaled_error(A, x, b)
         return float(np.max(_ratio(np.abs(e), np.abs(x_true)), initial=0.0))
+    e, x_true, _ = _scaled_error(A, x, b)
     # One power of 2 for both, so the norms stay representable and their
     # ratio is unchanged.
     m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
@@ -403,9 +435,15 @@ def componentwise_cond(A, x=None, b=None) -> float:
     :func:`forward_error`'s ``norm="inf"``.
 
     A⁻¹ is computed in float64, so the result is accurate only while κ(A)·u is
-    well below 1, and A⁻¹ must fit in float64's range.
+    well below 1. A, x and b are scaled by powers of 2 first, so their size
+    alone neither overflows nor underflows it.
     """
     A = _square(A)
+    # cond is unchanged by A -> 2**-s A, x -> 2**-t x and b -> 2**-(s+t) b
+    # (A⁻¹ scales by 2**s), so scale to entries near 1 first: |A||x| and A⁻¹
+    # then neither overflow nor underflow.
+    s = _max_exponent(A)
+    A = np.ldexp(A, -s)
     Ai_abs = np.abs(np.linalg.inv(A))
     A_abs = np.abs(A)
     if x is None:
@@ -415,12 +453,16 @@ def componentwise_cond(A, x=None, b=None) -> float:
     x = _real_array(x, "x", ndim=1)
     if len(x) != A.shape[0]:
         raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}")
-    v = A_abs @ np.abs(x)
     if b is not None:
         b = _real_array(b, "b", ndim=1)
         if len(b) != A.shape[0]:
             raise ValueError(f"shapes do not match: A {A.shape}, b {b.shape}")
-        v = v + np.abs(b)
+        b = np.ldexp(b, -s)
+    t = max(_max_exponent(x), _max_exponent(b) if b is not None else -(2**30))
+    x = np.ldexp(x, -t)
+    v = A_abs @ np.abs(x)
+    if b is not None:
+        v = v + np.abs(np.ldexp(b, -t))
     return float(np.linalg.norm(Ai_abs @ v, np.inf) / np.linalg.norm(x, np.inf))
 
 
