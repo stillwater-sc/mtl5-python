@@ -256,6 +256,69 @@ class TestCatalog:
         assert not hasattr(g, "by_name")
 
 
+class TestPrescribedSpectrumForms:
+    """randsvd(m, n, sigma=...) and randspd(n, kappa=..., mode=...) (#165).
+    Each takes its new argument by keyword, so the positional forms keep their
+    meaning."""
+
+    @pytest.mark.parametrize("m, n", [(6, 4), (4, 6), (5, 5)])
+    def test_randsvd_has_exactly_the_singular_values(self, m, n):
+        # A repeated value and a gap: what kappa and mode can't describe.
+        sigma = [3.0, 2.0, 2.0, 0.5, 1e-6][: min(m, n)]
+        A = g.randsvd(m, n, sigma=sigma, seed=4).to_numpy()
+        assert A.shape == (m, n)
+        np.testing.assert_allclose(
+            np.linalg.svd(A, compute_uv=False), sorted(sigma, reverse=True), rtol=1e-9, atol=1e-15
+        )
+
+    def test_randsvd_sigma_in_any_order(self):
+        s = np.linalg.svd(
+            g.randsvd(4, 4, sigma=[0.5, 2.0, 1.0, 4.0], seed=1).to_numpy(), compute_uv=False
+        )
+        np.testing.assert_allclose(s, [4.0, 2.0, 1.0, 0.5], rtol=1e-12)
+
+    @pytest.mark.parametrize("mode", [1, 2, 3, 4, 5])
+    def test_randspd_from_kappa_and_mode(self, mode):
+        n, kappa = 10, 1e4
+        A = g.randspd(n, kappa=kappa, mode=mode, seed=3).to_numpy()
+        lam = np.linalg.eigvalsh(A)
+        assert np.array_equal(A, A.T)
+        assert lam.min() > 0
+        assert lam.max() / lam.min() == pytest.approx(kappa, rel=1e-8)
+        if mode == 3:
+            np.testing.assert_allclose(lam, kappa ** (-np.arange(n)[::-1] / (n - 1)), rtol=1e-9)
+
+    def test_the_positional_forms_keep_their_meaning(self):
+        # The second argument is still the eigenvalues, and a third positional
+        # argument of randsvd is still kappa.
+        assert g.randspd(2, [1.0, 4.0], seed=1).to_numpy().shape == (2, 2)
+        assert np.linalg.cond(g.randsvd(4, 4, 100.0, seed=1).to_numpy()) == pytest.approx(100.0)
+        with pytest.raises(TypeError):
+            g.randspd(3, 1e3)  # a kappa needs its keyword
+
+    def test_dtype_and_seed_pass_through(self):
+        a = g.randsvd(5, 3, sigma=[1.0, 0.5, 0.25], seed=9, dtype="f32")
+        b = g.randsvd(5, 3, sigma=[1.0, 0.5, 0.25], seed=9)
+        np.testing.assert_array_equal(a.to_numpy(), b.to_numpy().astype(np.float32))
+
+    @pytest.mark.parametrize(
+        "call, match",
+        [
+            (lambda: g.randsvd(4, 3, sigma=[1.0, 2.0]), "min\\(m, n\\) entries"),
+            (lambda: g.randsvd(4, 3, sigma=[1.0, -2.0, 3.0]), "finite and >= 0"),
+            (lambda: g.randsvd(4, 3, sigma=[1.0, float("nan"), 3.0]), "finite and >= 0"),
+            (lambda: g.randsvd(0, 3, sigma=[]), "n must be >= 1"),
+            (lambda: g.randspd(4, kappa=0.5), "kappa must be finite"),
+            (lambda: g.randspd(4, kappa=float("inf")), "kappa must be finite"),
+            (lambda: g.randspd(4, kappa=10.0, mode=6), "randspd: mode must be 1-5"),
+            (lambda: g.randspd(0, kappa=10.0), "n must be >= 1"),
+        ],
+    )
+    def test_invalid_arguments(self, call, match):
+        with pytest.raises(ValueError, match=match):
+            call()
+
+
 class TestRandsymIndefinite:
     """randsym_indefinite (MTL5 #970, issue 961): symmetric, cond = kappa, and
     num_negative negative eigenvalues, the signs on a seeded random subset."""
@@ -330,6 +393,8 @@ class TestSeededRandomGenerators:
         "randsym_indefinite": lambda **kw: g.randsym_indefinite(6, 1e3, num_negative=2, **kw),
         "randsvd": lambda **kw: g.randsvd(5, 3, 10.0, **kw),
         "randsvd-square": lambda **kw: g.randsvd(4, 4, 1e3, 2, **kw),
+        "randsvd-sigma": lambda **kw: g.randsvd(5, 3, sigma=[2.0, 1.0, 0.1], **kw),
+        "randspd-kappa": lambda **kw: g.randspd(5, kappa=1e3, mode=5, **kw),
     }
 
     @pytest.fixture(params=list(CALLS))

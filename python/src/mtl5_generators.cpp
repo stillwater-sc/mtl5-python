@@ -52,6 +52,8 @@
 #include <mtl/generators/vandermonde.hpp>
 #include <mtl/generators/wilkinson.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -228,6 +230,28 @@ void register_generators(nb::module_& m) {
        "way to build a matrix of a chosen condition number. seed: an int for a "
        "reproducible matrix, None (default) for a fresh one");
 
+    // The (kappa, mode) form (#165). kappa is keyword-only, so a positional
+    // second argument still means the eigenvalues, and a one-element list can't
+    // be read as a condition number.
+    g.def("randspd", [](std::size_t n, double kappa, int mode,
+                        std::optional<std::uint64_t> seed) {
+        require_positive(n, "randspd");
+        if (!(kappa >= 1.0) || !std::isfinite(kappa))
+            throw std::invalid_argument("randspd: kappa must be finite and >= 1");
+        // Checked here so the message names randspd: MTL5's make_sigma says
+        // "randsvd" for every caller.
+        if (mode < 1 || mode > 5)
+            throw std::invalid_argument("randspd: mode must be 1-5, got " + std::to_string(mode));
+        nogil guard;
+        return wrap(seed ? gen::randspd<double>(n, kappa, mode, *seed)
+                         : gen::randspd<double>(n, kappa, mode));
+    }, "n"_a, nb::kw_only(), "kappa"_a, "mode"_a = 3, "seed"_a = nb::none(),
+       "Symmetric positive definite with condition number exactly kappa: the "
+       "eigenvalues are randsvd's singular values for kappa and mode (1 one "
+       "large, 2 one small, 3 geometric, 4 arithmetic, 5 random), in "
+       "[1/kappa, 1]. kappa and mode are keyword-only. seed: an int for a "
+       "reproducible matrix, None (default) for a fresh one");
+
     g.def("randsym", [](std::size_t n, const std::vector<double>& eigenvalues,
                         std::optional<std::uint64_t> seed) {
         require_positive(n, "randsym");
@@ -279,6 +303,29 @@ void register_generators(nb::module_& m) {
     }, "m"_a, "n"_a, "kappa"_a, "mode"_a = 3, nb::kw_only(), "seed"_a = nb::none(),
        "Random matrix with condition number exactly kappa; mode selects how the "
        "singular values are distributed between 1 and 1/kappa. seed: an int for "
+       "a reproducible matrix, None (default) for a fresh one");
+
+    // The prescribed-spectrum form (#165): U Sigma V^T with these singular
+    // values, a gap or a cluster where kappa and mode can't put one. sigma is
+    // keyword-only, so it can't be confused with kappa.
+    g.def("randsvd", [](std::size_t rows, std::size_t cols, const std::vector<double>& sigma,
+                        std::optional<std::uint64_t> seed) {
+        require_positive(rows, "randsvd");
+        require_positive(cols, "randsvd");
+        if (sigma.size() != std::min(rows, cols))
+            throw std::invalid_argument("randsvd: sigma must have min(m, n) entries");
+        // MTL5 places sigma on the diagonal as given: a negative or NaN entry
+        // would silently give a matrix whose singular values are not sigma.
+        for (double s : sigma)
+            if (!(s >= 0.0) || !std::isfinite(s))
+                throw std::invalid_argument("randsvd: every sigma must be finite and >= 0");
+        nogil guard;
+        return wrap(seed ? gen::randsvd<double>(rows, cols, sigma, *seed)
+                         : gen::randsvd<double>(rows, cols, sigma));
+    }, "m"_a, "n"_a, nb::kw_only(), "sigma"_a, "seed"_a = nb::none(),
+       "Random m x n matrix U Sigma V^T with exactly the singular values sigma "
+       "(min(m, n) of them, finite and >= 0, in any order), for a spectrum "
+       "kappa and mode can't describe. sigma is keyword-only. seed: an int for "
        "a reproducible matrix, None (default) for a fresh one");
 
     // ----- sparse ------------------------------------------------------------

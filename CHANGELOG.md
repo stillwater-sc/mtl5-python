@@ -15,6 +15,19 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`generators.randsvd(m, n, sigma=...)` and `generators.randspd(n, kappa=...,
+  mode=3)`** (#165), the generator forms #154 left out.
+  - **`randsvd` with `sigma`:** a matrix U Σ Vᵀ with exactly the given
+    singular values, `min(m, n)` of them, finite and ≥ 0. That covers a gap
+    or a repeated value, which `kappa` and `mode` can't describe.
+  - **`randspd` with `kappa` and `mode`:** an SPD matrix with cond = κ, whose
+    eigenvalues follow the randsvd mode.
+  - **Keyword-only:** the new argument must be named, so the existing
+    positional forms keep their meaning, and a one-element list can't be read
+    as a κ. Both forms take `seed=` and `dtype=` like the rest.
+  - #165's third item, an indefinite parametric form, shipped in #179 as
+    `randsym_indefinite`.
+
 - **`mtl5.bench` reads MTL5 5.26's definition versions and sample spread**
   (#121 P7, MTL5 #928 and #929).
   - **Definition versions:** a result's `version` is its definition version.
