@@ -156,10 +156,11 @@ def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
     eb = np.where(b != 0, _exponent(b), np.iinfo(np.int32).min)
     k = np.maximum(ea.max(axis=1, initial=np.iinfo(np.int32).min), eb)
     k = np.where(k == np.iinfo(np.int32).min, 0, k)
-    lim = 1100  # ldexp exponents beyond the float64 range are clipped, not wrapped
-    A_s = np.ldexp(A, np.clip(ex[None, :] - k[:, None], -lim, lim))
-    x_s = np.ldexp(x, np.clip(-ex, -lim, lim))
-    b_s = np.ldexp(b, np.clip(-k, -lim, lim))
+    # The full exponents: a row's k can exceed 1100 (2**600 · 2**600) while
+    # the scaled entries are near 1, so clipping would under-scale them.
+    A_s = np.ldexp(A, (ex[None, :] - k[:, None]).astype(np.int32))
+    x_s = np.ldexp(x, (-ex).astype(np.int32))
+    b_s = np.ldexp(b, (-k).astype(np.int32))
     return A_s, x_s, b_s
 
 
@@ -235,10 +236,13 @@ def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) 
     if np.any(mags <= 0):
         raise ValueError("magnitudes must be positive")
     rng = np.random.default_rng(seed)
-    x = mags[:, None] * (1 + rng.random((1, samples)))
+    with np.errstate(over="ignore"):  # samples past the float64 range become inf
+        x = mags[:, None] * (1 + rng.random((1, samples)))
     if dtype == "f64":
         # Relative spacing first: halving a subnormal's spacing rounds it to 0.
-        err = np.spacing(x) / x / 2
+        # A sample that overflows to inf has no correct digits.
+        with np.errstate(invalid="ignore"):
+            err = np.where(np.isfinite(x), np.spacing(x) / x / 2, np.inf)
     else:
         err = rounding_error(x, dtype)
     with np.errstate(divide="ignore"):
@@ -393,9 +397,14 @@ def componentwise_cond(A, x=None, b=None) -> float:
             raise ValueError("b needs x")
         return float(np.linalg.norm(Ai_abs @ A_abs, np.inf))
     x = _real_array(x, "x", ndim=1)
+    if len(x) != A.shape[0]:
+        raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}")
     v = A_abs @ np.abs(x)
     if b is not None:
-        v = v + np.abs(_real_array(b, "b", ndim=1))
+        b = _real_array(b, "b", ndim=1)
+        if len(b) != A.shape[0]:
+            raise ValueError(f"shapes do not match: A {A.shape}, b {b.shape}")
+        v = v + np.abs(b)
     return float(np.linalg.norm(Ai_abs @ v, np.inf) / np.linalg.norm(x, np.inf))
 
 
