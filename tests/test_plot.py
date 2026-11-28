@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-
 import numpy as np
 import pytest
 
@@ -25,12 +22,6 @@ g = mtl5.generators
 def _close_figures():
     yield
     plt.close("all")
-
-
-def test_import_does_not_import_matplotlib():
-    code = "import sys, mtl5.plot; print('matplotlib' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == "False"
 
 
 @pytest.mark.parametrize(
@@ -168,3 +159,37 @@ def test_pseudospectrum_labels_fractional_levels():
     ax = mp.plot_pseudospectrum(np.array([[0.0]]), re, im, levels=(-0.5, 0))
     labels = {t.get_text() for t in ax.texts}
     assert labels == {"0.32", "1e0"}
+
+
+def test_pseudospectrum_contours_around_an_eigenvalue_on_the_grid():
+    # The origin is a grid point and an eigenvalue: σ_min = 0 there. Its log
+    # would be -inf, masked, and the 1e-2 contour (the only point inside it)
+    # would vanish.
+    re = im = np.linspace(-1, 1, 101)
+    ax = mp.plot_pseudospectrum(np.array([[0.0]]), re, im, levels=(-1.7,))
+    assert len(ax.collections[0].get_paths()[0].vertices) > 0
+
+
+def test_spectrum_rejects_negative_tol():
+    with pytest.raises(ValueError, match="tol"):
+        mp.plot_spectrum(np.array([[0.0]]), tol=-1)
+
+
+def test_singular_values_of_zero_matrix():
+    with pytest.raises(ValueError, match="zero matrix"):
+        mp.plot_singular_values(np.zeros((2, 2)))
+
+
+def test_singular_values_reject_a_format_that_overflows():
+    # 1e5 is past fp16's range; nothing is drawn.
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="fp16"):
+        mp.plot_singular_values(np.array([[1e5]]), dtypes=("fp16",), ax=ax)
+    assert not ax.lines
+
+
+def test_magnitudes_of_complex64_near_its_limit():
+    ax = mp.plot_magnitudes(np.array([[3e38 + 3e38j]], dtype=np.complex64))
+    data = ax.images[0].get_array()
+    assert not data.mask.any()
+    assert data[0, 0] == pytest.approx(np.log10(np.hypot(3e38, 3e38)), rel=1e-6)

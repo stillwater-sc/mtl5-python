@@ -20,7 +20,11 @@ Spectra
     :func:`henrici_departure`
 
 The errors are computed so that the measurement does not limit what it
-measures. :func:`residual` accumulates each component exactly and rounds it
+measures, across float64's range: the data are scaled by exact powers of 2
+where a formula would overflow or underflow. The results themselves are
+float64, so they must be representable: an error vector or an inverse beyond
+about 1.8e308 overflows, and a backward error below 2**-1074, the smallest
+subnormal, reads as 0. :func:`residual` accumulates each component exactly and rounds it
 once. :func:`solution_error` never subtracts a rounded reference: it solves
 A e = b − Ax̂ with the residual and the solve both in quad-double.
 """
@@ -112,6 +116,13 @@ def _is_symmetric(A: np.ndarray) -> bool:
 def _check_symmetric(A: np.ndarray) -> None:
     if not _is_symmetric(A):
         raise ValueError("A must be symmetric")
+
+
+def _check_tol(tol) -> float:
+    tol = float(tol)
+    if not tol >= 0:  # also rejects NaN
+        raise ValueError(f"tol must be >= 0, got {tol}")
+    return tol
 
 
 def _zero_tolerance(lam: np.ndarray) -> float:
@@ -233,8 +244,8 @@ def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) 
     """
     _check_dtype(dtype)
     mags = _real_array(magnitudes, "magnitudes", ndim=1)
-    if np.any(mags <= 0):
-        raise ValueError("magnitudes must be positive")
+    if not np.all(np.isfinite(mags) & (mags > 0)):
+        raise ValueError("magnitudes must be finite and positive")
     rng = np.random.default_rng(seed)
     with np.errstate(over="ignore"):  # samples past the float64 range become inf
         x = mags[:, None] * (1 + rng.random((1, samples)))
@@ -386,8 +397,13 @@ def componentwise_cond(A, x=None, b=None) -> float:
       the factor that turns the componentwise backward error ω into a bound on
       the normwise forward error.
 
+    Both forms with x normalize by ‖x‖∞, the vector given. The bound
+    ``‖x* − x‖∞ / ‖x*‖∞ ≲ componentwise_cond(A, x, b)·ω`` holds for x near x*;
+    for x far from x*, multiply by ‖x‖∞ / ‖x*‖∞ to compare with
+    :func:`forward_error`'s ``norm="inf"``.
+
     A⁻¹ is computed in float64, so the result is accurate only while κ(A)·u is
-    well below 1.
+    well below 1, and A⁻¹ must fit in float64's range.
     """
     A = _square(A)
     Ai_abs = np.abs(np.linalg.inv(A))
@@ -421,8 +437,7 @@ def inertia(A, tol=None) -> tuple[int, int, int]:
     A = _square(A)
     _check_symmetric(A)
     lam = np.asarray(mtl5.eigvalsh(mtl5.matrix(A)), dtype=np.float64)
-    if tol is None:
-        tol = _zero_tolerance(lam)
+    tol = _zero_tolerance(lam) if tol is None else _check_tol(tol)
     return int((lam > tol).sum()), int((lam < -tol).sum()), int((np.abs(lam) <= tol).sum())
 
 
@@ -507,7 +522,7 @@ def henrici_departure(A) -> float:
     is accurate only to about ``√u·‖A‖_F``: a normal matrix gives a value of that
     size rather than 0.
     """
-    A = _real_array(A, "A", ndim=2)
+    A = _square(A)
     m = float(np.max(np.abs(A), initial=0.0))
     if m == 0.0:
         return 0.0
