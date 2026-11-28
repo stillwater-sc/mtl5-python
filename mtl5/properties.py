@@ -149,6 +149,9 @@ def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
     # below the largest of their row underflow, which changes nothing a
     # float64 result could show.
     ex = _exponent(x)
+    # A column whose x_j is 0 contributes nothing, so it must not set a row's
+    # scale (its entries could then flush the row's active ones to 0).
+    A = np.where(x[None, :] != 0, A, 0.0)
     ea = np.where(A != 0, _exponent(A) + ex[None, :], np.iinfo(np.int32).min)
     eb = np.where(b != 0, _exponent(b), np.iinfo(np.int32).min)
     k = np.maximum(ea.max(axis=1, initial=np.iinfo(np.int32).min), eb)
@@ -274,6 +277,10 @@ def backward_error(A, x, b) -> float:
     underflow nor overflow it.
     """
     A, x, b = _system(A, x, b)
+    if not np.any(x):
+        # x = 0: the residual is b and the denominator ‖b‖, so eta is 1, or 0
+        # when b = 0 too. Settled here, before a scale set by A could flush b.
+        return 1.0 if np.any(b) else 0.0
     # eta is unchanged by (A, b) -> 2**-k (A, b) and (A, x) -> (2**t A, 2**-t x).
     # Bring max|x|, and then max(|A|, |b|), to about 1, so neither the
     # residual nor the denominator underflows or overflows.
@@ -342,6 +349,10 @@ def forward_error(A, x, b, norm="2") -> float:
         raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
     e = solution_error(A, x, b)
     x_true = _qd_solve(A, b)
+    if norm == "componentwise":
+        # Each quotient |e_i| / |x*_i| from the unscaled components, which are
+        # representable; a shared scale could flush a small pair to 0/0.
+        return float(np.max(_ratio(np.abs(e), np.abs(x_true)), initial=0.0))
     # One power of 2 for both, so the norms stay representable and their
     # ratio is unchanged.
     m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
@@ -349,10 +360,8 @@ def forward_error(A, x, b, norm="2") -> float:
     e, x_true = np.ldexp(e, -k), np.ldexp(x_true, -k)
     if norm == "2":
         num, den = _norm2(e), _norm2(x_true)
-    elif norm == "inf":
-        num, den = np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0)
     else:
-        num, den = np.abs(e), np.abs(x_true)
+        num, den = np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0)
     # A quotient by 0 is inf, and 0/0 is 0, the same for every norm.
     return float(np.max(_ratio(num, den), initial=0.0))
 
@@ -490,5 +499,13 @@ def henrici_departure(A) -> float:
     size rather than 0.
     """
     A = _real_array(A, "A", ndim=2)
+    m = float(np.max(np.abs(A), initial=0.0))
+    if m == 0.0:
+        return 0.0
+    # dep(2**-k A) = 2**-k dep(A): squaring entries near 1 neither overflows
+    # nor underflows.
+    k = int(_exponent(m))
+    A = np.ldexp(A, -k)
     lam = np.asarray(mtl5.eigvals(mtl5.matrix(A)))
-    return float(np.sqrt(max(np.linalg.norm(A, "fro") ** 2 - np.sum(np.abs(lam) ** 2), 0.0)))
+    dep = np.sqrt(max(np.linalg.norm(A, "fro") ** 2 - np.sum(np.abs(lam) ** 2), 0.0))
+    return float(np.ldexp(dep, k))
