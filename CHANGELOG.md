@@ -13,6 +13,15 @@ against, and semantic-release manages only the **patch** component.
 
 ## [Unreleased]
 
+### Changed
+
+- **The version returns to 5.26.0.** The MTL5 v5.26.0 bump (#179) set it, but
+  the hand-cut v5.26.0 release that `docs/pypi-release.md` requires after a
+  minor bump wasn't made. So the next `feat` (#182) made semantic-release
+  count on from v5.25.16: it published 5.25.17, built against MTL5 5.26, and
+  rewrote the version. This commit sets 5.26.0 again, under a non-releasing
+  type, and v5.26.0 is cut by hand from it.
+
 ### Added
 
 - **`generators.randsvd(m, n, sigma=...)` and `generators.randspd(n, kappa=...,
