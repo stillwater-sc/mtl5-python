@@ -116,6 +116,20 @@ class TestSolutionErrors:
         assert P.componentwise_backward_error(A, x, b) == 1.0
         assert P.backward_error(A, x, b) == pytest.approx(2**-0.5, rel=1e-15)
 
+    def test_backward_error_of_zero_x(self):
+        # x = 0: eta = ‖b‖ / ‖b‖ = 1 however A and b compare in size.
+        A, x, b = np.array([[2.0**600]]), np.array([0.0]), np.array([2.0**-600])
+        assert P.backward_error(A, x, b) == 1.0
+
+    def test_componentwise_backward_error_ignores_inactive_columns(self):
+        # Column 0 meets x_0 = 0. Row 0's only active term is
+        # 2**-600 · 2**-600, so its residual equals its denominator: ω₀ = 1.
+        # Letting column 0's 2**600 set row 0's scale would flush that term,
+        # leaving row 1's 1/3.
+        A = np.array([[2.0**600, 2.0**-600], [0.0, 1.0]])
+        x, b = np.array([0.0, 2.0**-600]), np.array([0.0, 2.0**-600 * 2])
+        assert P.componentwise_backward_error(A, x, b) == 1.0
+
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
         b = A @ np.random.default_rng(5).standard_normal(24)
@@ -171,6 +185,12 @@ class TestSolutionErrors:
         # error is 1. The unscaled 2-norms overflow to inf, and inf/inf is NaN.
         fe = P.forward_error(np.eye(2), np.zeros(2), np.full(2, 1.3e308), norm=norm)
         assert fe == 1.0
+
+    def test_componentwise_forward_error_keeps_small_components(self):
+        # x* = (2**600, 2**-600) and x = (2**600, 0): component 1 is all error.
+        # A shared scale of 2**-601 would flush it to 0/0.
+        A, b = np.eye(2), np.array([2.0**600, 2.0**-600])
+        assert P.forward_error(A, np.array([2.0**600, 0.0]), b, norm="componentwise") == 1.0
 
     def test_forward_error_norms(self):
         # The error is 1e-10 in the small component and 0 in the large one.
@@ -264,6 +284,13 @@ class TestSpectra:
         assert np.allclose(s, np.sqrt(10.0), rtol=1e-12)
         _, s = P.eigenvalue_condition_numbers(np.diag([1.0, 2.0, 3.0]))
         assert np.allclose(s, 1.0)
+
+    @pytest.mark.parametrize("scale", [2.0**600, 2.0**-600])
+    def test_henrici_departure_at_extreme_scales(self, scale):
+        # [[0, s], [0, 0]]: both eigenvalues are 0 and dep = s, where s² is
+        # out of float64's range.
+        assert P.henrici_departure(np.array([[0.0, scale], [0.0, 0.0]])) == scale
+        assert P.henrici_departure(np.zeros((2, 2))) == 0.0
 
     def test_henrici_departure(self):
         # Normal: 0 up to the cancellation in ‖A‖²_F − Σ|λ|², about √u·‖A‖_F.
