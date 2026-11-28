@@ -208,6 +208,18 @@ class TestSolutionErrors:
         A, b = np.eye(2), np.array([2.0**600, 2.0**-600])
         assert P.forward_error(A, np.array([2.0**600, 0.0]), b, norm="componentwise") == 1.0
 
+    def test_solution_error_when_A_x_overflows(self):
+        # A·x = 2**1200 is out of range; the error −2**600 is not.
+        e = P.solution_error(np.array([[2.0**600]]), np.array([2.0**600]), np.array([0.0]))
+        assert e[0] == -(2.0**600)
+
+    @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
+    def test_forward_error_when_the_error_overflows(self, norm):
+        # x* = 1e308 and x = -1e308: the error 2e308 is out of float64's
+        # range, the relative error 2 is not.
+        fe = P.forward_error(np.array([[1.0]]), np.array([-1e308]), np.array([1e308]), norm=norm)
+        assert fe == 2.0
+
     def test_forward_error_norms(self):
         # The error is 1e-10 in the small component and 0 in the large one.
         A = np.diag([1.0, 1.0])
@@ -260,6 +272,20 @@ class TestConditioning:
             P.componentwise_cond(np.eye(2), np.ones(2), np.ones(1))
         with pytest.raises(ValueError, match="do not match"):
             P.componentwise_cond(np.eye(2), np.ones(3))
+
+    @pytest.mark.parametrize("scale", [2.0**600, 2.0**-600, 2.0**-1024])
+    def test_cond_at_extreme_scales(self, scale):
+        # A 1×1 matrix has cond 1 at any scale; |A||x| at 2**1200 overflows
+        # and at 2**-1200 underflows unless scaled, and 1/2**-1024 overflows.
+        A, x = np.array([[scale]]), np.array([scale])
+        assert P.componentwise_cond(A) == 1.0
+        assert P.componentwise_cond(A, x) == 1.0
+        if scale > 2.0**-1000:
+            # (|A||x| + |b|) / (|A||x|) with b = s: (s² + s) / s² = 1 + 1/s,
+            # which for s = 2**-1024 is itself beyond float64's range.
+            expected = 1 + 1 / scale
+            got = P.componentwise_cond(A, x, np.array([scale]))
+            assert got == pytest.approx(expected, rel=1e-15, abs=0)
 
     def test_b_needs_x(self):
         with pytest.raises(ValueError, match="b needs x"):

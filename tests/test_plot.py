@@ -193,3 +193,11 @@ def test_magnitudes_of_complex64_near_its_limit():
     data = ax.images[0].get_array()
     assert not data.mask.any()
     assert data[0, 0] == pytest.approx(np.log10(np.hypot(3e38, 3e38)), rel=1e-6)
+
+
+def test_magnitudes_of_complex_entries_whose_modulus_overflows():
+    # |1.3e308 + 1.3e308j| is past float64's range; its log10 is about 308.26.
+    ax = mp.plot_magnitudes(np.array([[1.3e308 + 1.3e308j, 1.0]]))
+    data = ax.images[0].get_array()
+    assert not data.mask.any()
+    assert data[0, 0] == pytest.approx(np.log10(1.3) + 308 + 0.5 * np.log10(2.0), rel=1e-12)
