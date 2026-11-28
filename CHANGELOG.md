@@ -718,6 +718,12 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **The test-matrix notebooks are cross-linked** (for #166). The
+  generators notebook points from its sections on known spectra, Hilbert
+  conditioning, built-to-order spectra and precision to the property
+  notebooks that plot them. Its closing section lists all seven, each with
+  the question it answers. The guide index introduces the set the same way.
+
 - **Examples: the vibrating string's eigenvalues turn complex at exactly
   s = 5/4** (#147, stillwater-sc/mtl5#938). The notebook said "about 1.25".
   It now derives the boundary: the corner entry adds s to the characteristic

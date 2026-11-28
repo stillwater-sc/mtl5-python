@@ -18,6 +18,25 @@ diagnostics
 scipy-interop
 ```
 
+The test-matrix notebooks start with
+[the generator catalog](../notebooks/generators.ipynb). Each of the seven that
+follow takes one property those generators control and plots what it does to a
+computation:
+
+- [conditioning](../notebooks/conditioning.ipynb): the digits a solve keeps;
+- [spectra and inertia](../notebooks/spectra_inertia.ipynb): the eigenvalues
+  and their signs;
+- [non-normality](../notebooks/nonnormality.ipynb): when the eigenvalues
+  mislead;
+- [stability](../notebooks/stability.ipynb): whether the factorization or the
+  problem loses the accuracy;
+- [convergence](../notebooks/convergence.ipynb): the iterations CG and MINRES
+  take;
+- [structure and dynamic range](../notebooks/structure_range.ipynb): whether a
+  format can hold the entries;
+- [componentwise conditioning](../notebooks/componentwise.ipynb): when the
+  scaling of a system matters.
+
 ```{toctree}
 :maxdepth: 1
 :caption: Test matrices
