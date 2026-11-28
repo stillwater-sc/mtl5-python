@@ -775,6 +775,11 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **Session log for 2026-11-27 and 2026-11-28** (`docs/sessions/2026-11-28.md`):
+  #166 from tracking issue to its last checkbox (#167 to #180), the
+  measurement corrections found in review, the seven review rounds of
+  `mtl5.properties`, and the MTL5 v5.26.0 bump.
+
 - **The indefinite sections of the spectra and convergence notebooks** (for
   #166), with `generators.randsym_indefinite` from MTL5 5.26.
   - **Spectra and inertia, section 6:** `randsym_indefinite` in each mode
