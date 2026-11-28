@@ -745,6 +745,15 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **The matrix-property notebooks use `mtl5.plot` and `mtl5.properties`**
+  (for #166). Spectra and inertia, non-normality, stability, convergence,
+  structure and dynamic range, and componentwise conditioning now take their
+  chart style, format grouping and shared measurements from the modules
+  instead of private copies. Examples: `ldlt_inertia`, the pseudospectrum and
+  field of values, the exact residual and backward errors, the quad-double
+  solution error, Skeel's condition number, the precision profile and the
+  magnitude heatmaps. Every notebook's printed output is unchanged.
+
 - **The test-matrix notebooks are cross-linked** (for #166). The
   generators notebook points from its sections on known spectra, Hilbert
   conditioning, built-to-order spectra and precision to the property
