@@ -339,6 +339,10 @@ def _validate_json(doc: Any) -> None:
             raise _Rejected(f"results[{i}] has no finite median_s")
         for key in _SPREAD:
             value = _num(r.get(key))
+            # Omitted or null is allowed (older files write neither spread nor
+            # all of min_s); a value given but not a finite number is not.
+            if value is None and r.get(key) is not None:
+                raise _Rejected(f"results[{i}].{key} is not a finite number")
             if value is not None and value < 0:
                 raise _Rejected(f"results[{i}].{key} is negative")
         _check_spread(i, r)

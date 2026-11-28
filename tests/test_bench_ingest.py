@@ -1015,6 +1015,23 @@ class TestMtl5V526:
         reason = _rejected_reason(tree526, V526)
         assert "exceeds" in reason or "negative" in reason
 
+    @pytest.mark.parametrize("key, value", [("p90_s", "bad"), ("max_s", "-1e400"), ("min_s", [])])
+    def test_a_timing_that_is_not_a_finite_number_is_rejected(self, tree526, key, value):
+        doc = _load(tree526, V526)
+        doc["results"][0][key] = value
+        text = json.dumps(doc)
+        if value == "-1e400":  # a JSON number that overflows to -inf
+            text = text.replace('"-1e400"', "-1e400")
+        (tree526 / V526).write_text(text)
+        assert f"{key} is not a finite number" in _rejected_reason(tree526, V526)
+
+    def test_a_null_spread_is_allowed(self, tree526):
+        doc = _load(tree526, V526)
+        doc["results"][0]["p90_s"] = None
+        _dump(tree526, V526, doc)
+        _, report = bench.ingest(tree526, time_from_git=False)
+        assert _status(report, V526).status == "ingested"
+
     @pytest.mark.parametrize("version", [0, -1, "2", True, 1.5, 2**63])
     def test_a_version_that_is_not_a_positive_integer_is_rejected(self, tree526, version):
         doc = _load(tree526, V526)
