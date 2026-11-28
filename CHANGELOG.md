@@ -775,6 +775,25 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **The indefinite sections of the spectra and convergence notebooks** (for
+  #166), with `generators.randsym_indefinite` from MTL5 5.26.
+  - **Spectra and inertia, section 6:** `randsym_indefinite` in each mode
+    gives inertia (16, 8, 0) and cond = 1000 exactly. Section 4's
+    low-precision inertia test becomes a sweep in κ: each format reports the
+    right inertia until 1/κ reaches about its unit roundoff (10⁴ for the
+    16-bit formats, 10⁸ for f32, 10⁹ for posit32 and takum32, 10¹⁶ for f64).
+    Cholesky as a definiteness test fails at the same κ. Past it, Cholesky
+    and LDLᵀ disagree on many matrices (161 of 340 in fp16), and agree on
+    every matrix below it.
+  - **Convergence, section 5:** at κ = 100, MINRES needs about eight more
+    iterations for each of the first negative eigenvalues (103 with none, 182
+    with ten). From 20 on, the count passes n = 200, and the rest is
+    finite-precision delay.
+  - **Convergence, section 4, corrected:** the indefinite MINRES run takes
+    788 iterations on a matrix of order 200, and at iteration n its residual
+    is still 2·10⁻². So its "eight times" is mostly finite-precision delay,
+    not the κ-against-√κ difference of the two bounds, as it said.
+
 - **The matrix-property notebooks use `mtl5.plot` and `mtl5.properties`**
   (for #166). Spectra and inertia, non-normality, stability, convergence,
   structure and dynamic range, and componentwise conditioning now take their
