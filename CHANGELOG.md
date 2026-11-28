@@ -618,6 +618,14 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **The stability notebook measures f64's forward error without a rounded
+  reference** (for #166). It subtracted a quad-double solution rounded to
+  float64, which adds up to u of rounding to the error being measured. It now
+  solves A e = b − Ax̂ in quad-double, with the residual computed exactly, the
+  method the componentwise notebook uses. The plotted medians move by at most
+  0.4% (at κ = 10¹⁶), and at κ = 1 from 3.80u to 3.81u, so the
+  published conclusions stand.
+
 - **NumPy input to the dense solvers no longer drops to float32** (#152).
   When an array's dtype or layout matched no overload exactly, nanobind's
   converting pass gave it to the first overload that accepts a cast, the
