@@ -276,9 +276,23 @@ def test_an_unrelated_import_error_is_not_mislabelled():
 def test_plot_import_does_not_import_matplotlib():
     # Here rather than in test_plot.py, which skips without matplotlib: the
     # lazy import matters most where matplotlib is missing.
+    import os
     import subprocess
     import sys
+    import tempfile
 
+    # The child must import the mtl5 this process imported. Under
+    # `pip install .` the repo root holds a source package with no compiled
+    # _core, and `python -c` puts the working directory first on sys.path, so
+    # run it from an empty directory with the installed package's root on
+    # PYTHONPATH (as test_notebooks.py does).
+    root = os.path.dirname(os.path.dirname(os.path.abspath(mtl5.__file__)))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
     code = "import sys, mtl5.plot; print('matplotlib' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    with tempfile.TemporaryDirectory() as cwd:
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=cwd, env=env
+        )
+    assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "False"
