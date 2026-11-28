@@ -70,9 +70,10 @@ class TestRounding:
         b = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
         assert np.array_equal(a, b)
 
-    def test_precision_profile_rejects_nonpositive(self):
-        with pytest.raises(ValueError, match="positive"):
-            P.precision_profile("fp16", [0.0, 1.0])
+    @pytest.mark.parametrize("bad", [0.0, -1.0, np.nan, np.inf])
+    def test_precision_profile_rejects_bad_magnitudes(self, bad):
+        with pytest.raises(ValueError, match="finite and positive"):
+            P.precision_profile("fp16", [bad, 1.0])
 
 
 class TestSolutionErrors:
@@ -98,14 +99,14 @@ class TestSolutionErrors:
         # x = 1 for A x = 0: the residual is −A, and η = 1 at every scale.
         # Unscaled, ‖1e-200‖₂ squares to 0 and η would read 0.
         eta = P.backward_error(np.array([[scale]]), np.array([1.0]), np.array([0.0]))
-        assert eta == pytest.approx(1.0, rel=1e-15)
+        assert eta == pytest.approx(1.0, rel=1e-15, abs=0)
 
     def test_backward_errors_do_not_overflow_in_the_denominator(self):
         # ‖A‖‖x‖ + ‖b‖ = 1.8e308 overflows if formed; the residual is −2e307,
         # so both backward errors are 1/9, not 0.
         A, x, b = np.array([[1e308]]), np.array([1.0]), np.array([8e307])
-        assert P.backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
-        assert P.componentwise_backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
+        assert P.backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15, abs=0)
+        assert P.componentwise_backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15, abs=0)
 
     def test_backward_errors_when_the_residual_would_underflow(self):
         # A = x = 2**-600, b = 0: the residual −2**-1200 is below float64's
@@ -119,7 +120,7 @@ class TestSolutionErrors:
         # and report inf. Each row's residual equals its denominator: ω = 1.
         A, x, b = np.diag([1e200, 1e-200]), np.ones(2), np.zeros(2)
         assert P.componentwise_backward_error(A, x, b) == 1.0
-        assert P.backward_error(A, x, b) == pytest.approx(2**-0.5, rel=1e-15)
+        assert P.backward_error(A, x, b) == pytest.approx(2**-0.5, rel=1e-15, abs=0)
 
     def test_backward_error_of_zero_x(self):
         # x = 0: eta = ‖b‖ / ‖b‖ = 1 however A and b compare in size.
@@ -143,7 +144,7 @@ class TestSolutionErrors:
         x, b = np.array([2.0**600, -(2.0**600)]), np.array([2.0**600, 0.0])
         omega = P.componentwise_backward_error(A, x, b)
         # 2**600 / (2·2**1200 + 2**600) = 1 / (2**601 + 1)
-        assert omega == pytest.approx(1 / (2.0**601 + 1), rel=1e-15)
+        assert omega == pytest.approx(1 / (2.0**601 + 1), rel=1e-15, abs=0)
 
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
@@ -178,14 +179,14 @@ class TestSolutionErrors:
         exact = float(Fraction(1, 3) - Fraction(x[0]))
         e = P.solution_error(np.array([[3.0]]), x, np.array([1.0]))[0]
         assert e != 0.0
-        assert e == pytest.approx(exact, rel=1e-15)
+        assert e == pytest.approx(exact, rel=1e-15, abs=0)
 
     @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
     def test_forward_error_of_a_far_off_solution(self, norm):
         # x* = 1e-20 and x = 1: the error is 1 − 1e-20, which rounds to 1, so
         # x + e would cancel to 0 and the ratio to infinity. It is about 1e20.
         fe = P.forward_error(np.array([[1.0]]), np.array([1.0]), np.array([1e-20]), norm=norm)
-        assert fe == pytest.approx(1e20, rel=1e-15)
+        assert fe == pytest.approx(1e20, rel=1e-15, abs=0)
 
     @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
     def test_forward_error_with_zero_reference(self, norm):
@@ -271,6 +272,11 @@ class TestSpectra:
         A = g.randsym(12, [-4.0, -2.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0], seed=2)
         assert P.inertia(A) == (7, 4, 1)
 
+    def test_inertia_rejects_negative_tol(self):
+        with pytest.raises(ValueError, match="tol"):
+            P.inertia(np.array([[0.0]]), tol=-1)
+        assert P.inertia(np.array([[0.0]]), tol=0) == (0, 0, 1)
+
     def test_inertia_needs_symmetry(self):
         with pytest.raises(ValueError, match="symmetric"):
             P.inertia(np.array([[1.0, 2.0], [0.0, 1.0]]))
@@ -306,6 +312,10 @@ class TestSpectra:
         assert np.allclose(s, np.sqrt(10.0), rtol=1e-12)
         _, s = P.eigenvalue_condition_numbers(np.diag([1.0, 2.0, 3.0]))
         assert np.allclose(s, 1.0)
+
+    def test_henrici_departure_needs_a_square_matrix(self):
+        with pytest.raises(ValueError, match="square"):
+            P.henrici_departure(np.zeros((2, 3)))
 
     @pytest.mark.parametrize("scale", [2.0**600, 2.0**-600])
     def test_henrici_departure_at_extreme_scales(self, scale):

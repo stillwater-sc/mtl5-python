@@ -140,9 +140,10 @@ def _eigvals(a: np.ndarray) -> np.ndarray:
     return np.asarray(mtl5.eigvals(mtl5.matrix(a)))
 
 
-def _level_label(v: float) -> str:
-    # 1e-2 for an integer level, the value of 10**v otherwise.
-    return f"1e{int(v)}" if float(v).is_integer() else f"{10.0**v:.2g}"
+def _level_label(value: float) -> str:
+    # A contour at 10**v: "1e-2" for an integer v, the value itself otherwise.
+    v = float(np.log10(value))
+    return f"1e{round(v)}" if abs(v - round(v)) < 1e-9 else f"{value:.2g}"
 
 
 def _dense(A) -> np.ndarray:
@@ -173,15 +174,24 @@ def plot_singular_values(
     if np.iscomplexobj(a):
         raise TypeError("plot_singular_values needs a real matrix")
     a = a.astype(np.float64)
-    ax = _axes(ax)
     s = mtl5.svdvals(mtl5.matrix(a))
+    if s.size == 0 or s[0] == 0:
+        raise ValueError("σᵢ/σ₁ is undefined for a zero matrix")
+    # Round to every format before drawing anything: a format that overflows
+    # (or flushes to NaN) has no singular values to show.
+    rounded = {}
+    for name in dtypes:
+        r = properties.round_to(a, name)
+        if not np.all(np.isfinite(r)):
+            raise ValueError(f"A rounded to {name} is not finite: an entry is out of its range")
+        rounded[name] = mtl5.svdvals(mtl5.matrix(r))
+    ax = _axes(ax)
     i = np.arange(1, len(s) + 1)
     if dtypes:
         ax.semilogy(
             i, s / s[0], color=RULE, linewidth=1.5, linestyle="--", label="A (float64)", zorder=2
         )
-        for name in dtypes:
-            r = mtl5.svdvals(mtl5.matrix(properties.round_to(a, name)))
+        for name, r in rounded.items():
             ax.semilogy(
                 i, r / s[0], markersize=3.5, linewidth=1.5, label=name, zorder=3, **_style_of(name)
             )
@@ -213,7 +223,7 @@ def plot_spectrum(A, tol=None, ax=None):
         a = a.astype(np.float64)
     if properties._is_symmetric(a):
         lam = np.asarray(mtl5.eigvalsh(mtl5.matrix(a)), dtype=np.float64)
-        t = properties._zero_tolerance(lam) if tol is None else tol
+        t = properties._zero_tolerance(lam) if tol is None else properties._check_tol(tol)
         sign = np.where(lam > t, "positive", np.where(lam < -t, "negative", "zero"))
         npos, nneg, nzero = (int((sign == k).sum()) for k in ("positive", "negative", "zero"))
         for key, count in (("negative", nneg), ("zero", nzero), ("positive", npos)):
@@ -265,8 +275,10 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
     smin = properties.pseudospectrum(a, re, im)
     levels = sorted(levels)
     ramp = [BLUES[max(0, 7 - 2 * i)] for i in range(len(levels))][::-1]
-    with np.errstate(divide="ignore"):
-        cs = ax.contour(re, im, np.log10(smin), levels=levels, colors=ramp, linewidths=1.3)
+    # Contour σ_min itself at 10**level: log10 would turn a grid point on an
+    # eigenvalue (σ_min = 0) into -inf, which matplotlib masks, and the
+    # smallest contours around it would vanish.
+    cs = ax.contour(re, im, smin, levels=[10.0**v for v in levels], colors=ramp, linewidths=1.3)
     ax.clabel(cs, fmt=_level_label, fontsize=7)
     ax.scatter(
         w.real, w.imag, s=22, color=SERIES[1], marker="D", edgecolor=SURFACE, linewidth=1, zorder=3
@@ -288,10 +300,10 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
     import matplotlib.pyplot as plt
 
     ax = _axes(ax)
-    # Real data goes to float64 before abs (abs(int8(-128)) overflows); complex
-    # data keeps its imaginary part until abs.
+    # Promote before abs: abs(int8(-128)) and abs(complex64(3e38+3e38j))
+    # overflow in their own types. Complex data keeps its imaginary part.
     a = np.asarray(_dense(M))
-    m = np.abs(a if np.iscomplexobj(a) else a.astype(np.float64)).astype(np.float64)
+    m = np.abs(a.astype(np.complex128 if np.iscomplexobj(a) else np.float64))
     with np.errstate(divide="ignore"):
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m)))
     cmap = plt.get_cmap("Blues").copy()

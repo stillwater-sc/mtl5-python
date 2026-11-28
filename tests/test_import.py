@@ -271,3 +271,14 @@ def test_an_unrelated_import_error_is_not_mislabelled():
     assert "pip install -e ." not in out, (
         "must not tell someone with a missing dependency to rebuild C++" + ctx
     )
+
+
+def test_plot_import_does_not_import_matplotlib():
+    # Here rather than in test_plot.py, which skips without matplotlib: the
+    # lazy import matters most where matplotlib is missing.
+    import subprocess
+    import sys
+
+    code = "import sys, mtl5.plot; print('matplotlib' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
