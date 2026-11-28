@@ -119,6 +119,55 @@ def _zero_tolerance(lam: np.ndarray) -> float:
     return lam.size * 2.0**-53 * (float(np.max(np.abs(lam))) if lam.size else 0.0)
 
 
+def _norm2(v: np.ndarray) -> float:
+    # The 2-norm, scaled by the largest magnitude first. NumPy's norm squares
+    # the entries, so a vector of 1e-200 would come back as 0.
+    m = float(np.max(np.abs(v), initial=0.0))
+    if m == 0.0 or not np.isfinite(m):
+        return m
+    return m * float(np.linalg.norm(v / m))
+
+
+def _ratio(num, den):
+    # num / den elementwise, with 0/0 = 0 and nonzero/0 = inf.
+    num, den = np.asarray(num, dtype=np.float64), np.asarray(den, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = num / np.where(den > 0, den, 1.0)
+    return np.where(den > 0, q, np.where(num > 0, np.inf, 0.0))
+
+
+def _exponent(v: np.ndarray) -> np.ndarray:
+    # The binary exponent e with |v| = m·2**e, m in [0.5, 1); 0 for v = 0.
+    return np.frexp(v)[1].astype(np.int64)
+
+
+def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
+    # A·diag(2**ex), 2**-ex·x and b, then each row of [A | b] scaled by 2**-k_i,
+    # all by powers of 2, so the products a_ij·x_j and b_i of every row land
+    # near 1 without being formed at full scale. Ax = b holds, and |r_i| and
+    # (|A||x| + |b|)_i scale together, row by row. Entries more than 2**1074
+    # below the largest of their row underflow, which changes nothing a
+    # float64 result could show.
+    ex = _exponent(x)
+    ea = np.where(A != 0, _exponent(A) + ex[None, :], np.iinfo(np.int32).min)
+    eb = np.where(b != 0, _exponent(b), np.iinfo(np.int32).min)
+    k = np.maximum(ea.max(axis=1, initial=np.iinfo(np.int32).min), eb)
+    k = np.where(k == np.iinfo(np.int32).min, 0, k)
+    lim = 1100  # ldexp exponents beyond the float64 range are clipped, not wrapped
+    A_s = np.ldexp(A, np.clip(ex[None, :] - k[:, None], -lim, lim))
+    x_s = np.ldexp(x, np.clip(-ex, -lim, lim))
+    b_s = np.ldexp(b, np.clip(-k, -lim, lim))
+    return A_s, x_s, b_s
+
+
+def _qd_solve(A: np.ndarray, b) -> np.ndarray:
+    # Solve A x = b in quad-double, b float64 or already a qd vector, and round x to float64.
+    rhs = (
+        b if hasattr(b, "to_numpy") else mtl5.convert(np.asarray(b, dtype=np.float64), "qd_cascade")
+    )
+    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), rhs).to_numpy(), dtype=np.float64)
+
+
 # ---------------------------------------------------------------------------
 # Rounding to a format
 
@@ -185,7 +234,8 @@ def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) 
     rng = np.random.default_rng(seed)
     x = mags[:, None] * (1 + rng.random((1, samples)))
     if dtype == "f64":
-        err = np.spacing(x) / 2 / x
+        # Relative spacing first: halving a subnormal's spacing rounds it to 0.
+        err = np.spacing(x) / x / 2
     else:
         err = rounding_error(x, dtype)
     with np.errstate(divide="ignore"):
@@ -218,10 +268,25 @@ def backward_error(A, x, b) -> float:
 
     η(x) = ‖b − Ax‖₂ / (‖A‖₂‖x‖₂ + ‖b‖₂), the smallest ε for which x solves
     (A + ΔA)x = b + Δb with ‖ΔA‖₂ ≤ ε‖A‖₂ and ‖Δb‖₂ ≤ ε‖b‖₂.
+
+    It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
+    data are scaled by powers of 2 first, so tiny or huge data neither
+    underflow nor overflow it.
     """
     A, x, b = _system(A, x, b)
-    denom = np.linalg.norm(A, 2) * np.linalg.norm(x) + np.linalg.norm(b)
-    return float(np.linalg.norm(residual(A, x, b)) / denom)
+    # eta is unchanged by (A, b) -> 2**-k (A, b) and (A, x) -> (2**t A, 2**-t x).
+    # Bring max|x|, and then max(|A|, |b|), to about 1, so neither the
+    # residual nor the denominator underflows or overflows.
+    # Both scalings in one step, from the exponents alone: A·2**t is never
+    # formed at full scale.
+    t = int(_exponent(np.max(np.abs(x), initial=0.0)))
+    a_max, b_max = np.max(np.abs(A), initial=0.0), np.max(np.abs(b), initial=0.0)
+    ks = [int(_exponent(a_max)) + t] if a_max > 0 else []
+    ks += [int(_exponent(b_max))] if b_max > 0 else []
+    k = max(ks, default=0)
+    A, x, b = np.ldexp(A, t - k), np.ldexp(x, -t), np.ldexp(b, -k)
+    r = _norm2(residual(A, x, b))
+    return float(_ratio(r, float(np.linalg.norm(A, 2)) * _norm2(x) + _norm2(b)))
 
 
 def componentwise_backward_error(A, x, b) -> float:
@@ -229,14 +294,16 @@ def componentwise_backward_error(A, x, b) -> float:
 
     ``ω(x) = maxᵢ |b − Ax|ᵢ / (|A||x| + |b|)ᵢ``, the smallest ε for which x
     solves (A + ΔA)x = b + Δb with ``|ΔA| ≤ ε|A|`` and ``|Δb| ≤ ε|b|``. A row whose
-    denominator is 0 counts only if its residual is not.
+    denominator is 0 counts only if its residual is not. Each row is scaled by
+    a power of 2 first, so huge or tiny data neither overflow nor underflow.
     """
     A, x, b = _system(A, x, b)
+    # omega is unchanged by scaling the rows of [A | b], or x against A's
+    # columns, by powers of 2. Scaled so each row's terms are near 1, neither
+    # the residual nor the denominator underflows or overflows.
+    A, x, b = _row_scaled(A, x, b)
     r = np.abs(residual(A, x, b))
-    denom = np.abs(A) @ np.abs(x) + np.abs(b)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(denom > 0, r / denom, np.where(r > 0, np.inf, 0.0))
-    return float(np.max(ratio))
+    return float(np.max(_ratio(r, np.abs(A) @ np.abs(x) + np.abs(b)), initial=0.0))
 
 
 def solution_error(A, x, b) -> np.ndarray:
@@ -255,7 +322,7 @@ def solution_error(A, x, b) -> np.ndarray:
     n = len(b)
     M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
     r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
-    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), r).to_numpy(), dtype=np.float64)
+    return _qd_solve(A, r)
 
 
 def forward_error(A, x, b, norm="2") -> float:
@@ -263,19 +330,31 @@ def forward_error(A, x, b, norm="2") -> float:
 
     ``norm="2"`` or ``"inf"`` gives ``‖x* − x‖ / ‖x*‖`` in that norm, and
     ``norm="componentwise"`` gives ``maxᵢ |x* − x|ᵢ / |x*|ᵢ``. The error comes
-    from :func:`solution_error`.
+    from :func:`solution_error`. x* in the denominator is solved for in
+    quad-double too, not formed as x + e, which cancels when x is far off.
+
+    Every norm gives the same answer when x* = 0: 0 if x = 0 as well, and
+    ``inf`` otherwise. So does a zero component of x* in the componentwise
+    norm.
     """
+    A, x, b = _system(A, x, b)
+    if norm not in ("2", "inf", "componentwise"):
+        raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
     e = solution_error(A, x, b)
-    x_true = _real_array(x, "x") + e
+    x_true = _qd_solve(A, b)
+    # One power of 2 for both, so the norms stay representable and their
+    # ratio is unchanged.
+    m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
+    k = int(_exponent(m))
+    e, x_true = np.ldexp(e, -k), np.ldexp(x_true, -k)
     if norm == "2":
-        return float(np.linalg.norm(e) / np.linalg.norm(x_true))
-    if norm == "inf":
-        return float(np.linalg.norm(e, np.inf) / np.linalg.norm(x_true, np.inf))
-    if norm == "componentwise":
-        with np.errstate(divide="ignore", invalid="ignore"):
-            ratio = np.where(x_true != 0, np.abs(e) / np.abs(x_true), np.where(e != 0, np.inf, 0.0))
-        return float(np.max(ratio))
-    raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
+        num, den = _norm2(e), _norm2(x_true)
+    elif norm == "inf":
+        num, den = np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0)
+    else:
+        num, den = np.abs(e), np.abs(x_true)
+    # A quotient by 0 is inf, and 0/0 is 0, the same for every norm.
+    return float(np.max(_ratio(num, den), initial=0.0))
 
 
 # ---------------------------------------------------------------------------

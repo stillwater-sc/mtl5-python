@@ -127,3 +127,44 @@ def test_precision():
     ax = mp.plot_precision(("fp16", "posit16"), magnitudes=mags)
     assert [line.get_label() for line in ax.lines[:2]] == ["fp16", "posit16"]
     assert np.array_equal(ax.lines[0].get_ydata(), P.precision_profile("fp16", mags))
+
+
+def test_magnitudes_of_complex_entries():
+    # |i| = 1, so log10 is 0: a cast to float64 before abs would blank it.
+    ax = mp.plot_magnitudes(np.array([[1j, 0.0], [100.0, -1e-3j]]))
+    data = ax.images[0].get_array()
+    assert data.mask[0, 1] and not data.mask[0, 0]
+    assert np.allclose(data[~data.mask], [0.0, 2.0, -3.0])
+
+
+def test_spectrum_of_complex_matrix():
+    A = np.array([[1j, 1.0], [0.0, 2.0]])
+    pts = mp.plot_spectrum(A).collections[0].get_offsets()
+    assert np.allclose(sorted(map(tuple, pts)), [(0.0, 1.0), (2.0, 0.0)])
+
+
+def test_pseudospectrum_of_complex_matrix_keeps_the_imaginary_part():
+    re, im = np.linspace(-1, 1, 21), np.linspace(0, 2, 21)
+    ax = mp.plot_pseudospectrum(np.array([[1j]]), re, im, levels=(-1,))
+    assert np.allclose(ax.collections[-1].get_offsets(), [[0.0, 1.0]])
+
+
+def test_singular_values_rejects_complex():
+    with pytest.raises(TypeError, match="real"):
+        mp.plot_singular_values(np.array([[1j]]))
+
+
+def test_magnitudes_of_integer_data():
+    # abs(int8(-128)) overflows to -128 before a cast; promoted first it is 128.
+    ax = mp.plot_magnitudes(np.array([[-128, 1]], dtype=np.int8))
+    data = ax.images[0].get_array()
+    assert not data.mask.any()
+    assert np.allclose(data, [[np.log10(128.0), 0.0]])
+
+
+def test_pseudospectrum_labels_fractional_levels():
+    re, im = np.linspace(-2, 2, 41), np.linspace(-2, 2, 41)
+    # Circles of radius 10**-0.5 and 1 around the eigenvalue 0.
+    ax = mp.plot_pseudospectrum(np.array([[0.0]]), re, im, levels=(-0.5, 0))
+    labels = {t.get_text() for t in ax.texts}
+    assert labels == {"0.32", "1e0"}
