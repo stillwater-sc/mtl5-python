@@ -128,24 +128,36 @@ def _norm2(v: np.ndarray) -> float:
     return m * float(np.linalg.norm(v / m))
 
 
-def _quotient(r, p_mant, p_exp, q) -> np.ndarray:
-    # r / (p + q) elementwise, with p = p_mant·2**p_exp given split, so that
-    # neither p nor the sum p + q is ever formed at full scale: both terms are
-    # brought to the exponent of the larger one, then the quotient is scaled
-    # back. 0/0 is 0 and nonzero/0 is inf.
-    r, q = np.asarray(r, dtype=np.float64), np.asarray(q, dtype=np.float64)
-    p_mant = np.asarray(p_mant, dtype=np.float64)
-    p_exp = np.asarray(p_exp, dtype=np.int64)
-    q_mant, q_exp = np.frexp(q)
-    r_mant, r_exp = np.frexp(r)
-    floor = np.iinfo(np.int32).min // 2
-    E = np.maximum(np.where(p_mant != 0, p_exp, floor), np.where(q_mant != 0, q_exp, floor))
-    d = np.ldexp(p_mant, np.maximum(p_exp - E, floor)) + np.ldexp(
-        q_mant, np.maximum(q_exp - E, floor)
-    )
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        out = np.ldexp(r_mant / np.where(d > 0, d, 1.0), np.clip(r_exp - E, floor, -floor))
-    return np.where(d > 0, out, np.where(r > 0, np.inf, 0.0))
+def _ratio(num, den):
+    # num / den elementwise, with 0/0 = 0 and nonzero/0 = inf.
+    num, den = np.asarray(num, dtype=np.float64), np.asarray(den, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = num / np.where(den > 0, den, 1.0)
+    return np.where(den > 0, q, np.where(num > 0, np.inf, 0.0))
+
+
+def _exponent(v: np.ndarray) -> np.ndarray:
+    # The binary exponent e with |v| = m·2**e, m in [0.5, 1); 0 for v = 0.
+    return np.frexp(v)[1].astype(np.int64)
+
+
+def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
+    # A·diag(2**ex), 2**-ex·x and b, then each row of [A | b] scaled by 2**-k_i,
+    # all by powers of 2, so the products a_ij·x_j and b_i of every row land
+    # near 1 without being formed at full scale. Ax = b holds, and |r_i| and
+    # (|A||x| + |b|)_i scale together, row by row. Entries more than 2**1074
+    # below the largest of their row underflow, which changes nothing a
+    # float64 result could show.
+    ex = _exponent(x)
+    ea = np.where(A != 0, _exponent(A) + ex[None, :], np.iinfo(np.int32).min)
+    eb = np.where(b != 0, _exponent(b), np.iinfo(np.int32).min)
+    k = np.maximum(ea.max(axis=1, initial=np.iinfo(np.int32).min), eb)
+    k = np.where(k == np.iinfo(np.int32).min, 0, k)
+    lim = 1100  # ldexp exponents beyond the float64 range are clipped, not wrapped
+    A_s = np.ldexp(A, np.clip(ex[None, :] - k[:, None], -lim, lim))
+    x_s = np.ldexp(x, np.clip(-ex, -lim, lim))
+    b_s = np.ldexp(b, np.clip(-k, -lim, lim))
+    return A_s, x_s, b_s
 
 
 def _qd_solve(A: np.ndarray, b) -> np.ndarray:
@@ -258,14 +270,23 @@ def backward_error(A, x, b) -> float:
     (A + ΔA)x = b + Δb with ‖ΔA‖₂ ≤ ε‖A‖₂ and ‖Δb‖₂ ≤ ε‖b‖₂.
 
     It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
-    norms and the quotient are scaled, so tiny or huge data neither underflow
-    nor overflow them.
+    data are scaled by powers of 2 first, so tiny or huge data neither
+    underflow nor overflow it.
     """
     A, x, b = _system(A, x, b)
+    # eta is unchanged by (A, b) -> 2**-k (A, b) and (A, x) -> (2**t A, 2**-t x).
+    # Bring max|x|, and then max(|A|, |b|), to about 1, so neither the
+    # residual nor the denominator underflows or overflows.
+    # Both scalings in one step, from the exponents alone: A·2**t is never
+    # formed at full scale.
+    t = int(_exponent(np.max(np.abs(x), initial=0.0)))
+    a_max, b_max = np.max(np.abs(A), initial=0.0), np.max(np.abs(b), initial=0.0)
+    ks = [int(_exponent(a_max)) + t] if a_max > 0 else []
+    ks += [int(_exponent(b_max))] if b_max > 0 else []
+    k = max(ks, default=0)
+    A, x, b = np.ldexp(A, t - k), np.ldexp(x, -t), np.ldexp(b, -k)
     r = _norm2(residual(A, x, b))
-    ma, ea = np.frexp(float(np.linalg.norm(A, 2)))
-    mx, ex = np.frexp(_norm2(x))
-    return float(_quotient(r, ma * mx, ea + ex, _norm2(b)))
+    return float(_ratio(r, float(np.linalg.norm(A, 2)) * _norm2(x) + _norm2(b)))
 
 
 def componentwise_backward_error(A, x, b) -> float:
@@ -273,22 +294,16 @@ def componentwise_backward_error(A, x, b) -> float:
 
     ``ω(x) = maxᵢ |b − Ax|ᵢ / (|A||x| + |b|)ᵢ``, the smallest ε for which x
     solves (A + ΔA)x = b + Δb with ``|ΔA| ≤ ε|A|`` and ``|Δb| ≤ ε|b|``. A row whose
-    denominator is 0 counts only if its residual is not. |A||x| is formed
-    scaled, so huge or tiny data neither overflow nor underflow the quotient.
+    denominator is 0 counts only if its residual is not. Each row is scaled by
+    a power of 2 first, so huge or tiny data neither overflow nor underflow.
     """
     A, x, b = _system(A, x, b)
+    # omega is unchanged by scaling the rows of [A | b], or x against A's
+    # columns, by powers of 2. Scaled so each row's terms are near 1, neither
+    # the residual nor the denominator underflows or overflows.
+    A, x, b = _row_scaled(A, x, b)
     r = np.abs(residual(A, x, b))
-    sa = float(np.max(np.abs(A), initial=0.0))
-    sx = float(np.max(np.abs(x), initial=0.0))
-    if sa == 0.0 or sx == 0.0:
-        t, e_s = np.zeros(len(b)), 0
-    else:
-        # |A||x| = sa·sx·t, with t = (|A|/sa)(|x|/sx) at most n.
-        t = (np.abs(A) / sa) @ (np.abs(x) / sx)
-        (ma, ea), (mx, ex) = np.frexp(sa), np.frexp(sx)
-        t, e_s = t * (ma * mx), ea + ex
-    t_mant, t_exp = np.frexp(t)
-    return float(np.max(_quotient(r, t_mant, t_exp + e_s, np.abs(b)), initial=0.0))
+    return float(np.max(_ratio(r, np.abs(A) @ np.abs(x) + np.abs(b)), initial=0.0))
 
 
 def solution_error(A, x, b) -> np.ndarray:
@@ -327,15 +342,19 @@ def forward_error(A, x, b, norm="2") -> float:
         raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
     e = solution_error(A, x, b)
     x_true = _qd_solve(A, b)
+    # One power of 2 for both, so the norms stay representable and their
+    # ratio is unchanged.
+    m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
+    k = int(_exponent(m))
+    e, x_true = np.ldexp(e, -k), np.ldexp(x_true, -k)
     if norm == "2":
         num, den = _norm2(e), _norm2(x_true)
     elif norm == "inf":
-        num, den = float(np.max(np.abs(e), initial=0.0)), float(np.max(np.abs(x_true), initial=0.0))
+        num, den = np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0)
     else:
         num, den = np.abs(e), np.abs(x_true)
     # A quotient by 0 is inf, and 0/0 is 0, the same for every norm.
-    zero = np.zeros_like(np.asarray(den, dtype=np.float64))
-    return float(np.max(_quotient(num, zero, zero.astype(np.int64), den), initial=0.0))
+    return float(np.max(_ratio(num, den), initial=0.0))
 
 
 # ---------------------------------------------------------------------------

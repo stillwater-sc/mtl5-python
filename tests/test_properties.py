@@ -102,6 +102,20 @@ class TestSolutionErrors:
         assert P.backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
         assert P.componentwise_backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
 
+    def test_backward_errors_when_the_residual_would_underflow(self):
+        # A = x = 2**-600, b = 0: the residual −2**-1200 is below float64's
+        # range unless the data are scaled first. Both errors are 1.
+        A, x, b = np.array([[2.0**-600]]), np.array([2.0**-600]), np.array([0.0])
+        assert P.backward_error(A, x, b) == 1.0
+        assert P.componentwise_backward_error(A, x, b) == 1.0
+
+    def test_componentwise_backward_error_keeps_small_rows(self):
+        # A global scale by max|A| = 1e200 would flush the 1e-200 row to 0
+        # and report inf. Each row's residual equals its denominator: ω = 1.
+        A, x, b = np.diag([1e200, 1e-200]), np.ones(2), np.zeros(2)
+        assert P.componentwise_backward_error(A, x, b) == 1.0
+        assert P.backward_error(A, x, b) == pytest.approx(2**-0.5, rel=1e-15)
+
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
         b = A @ np.random.default_rng(5).standard_normal(24)
@@ -150,6 +164,13 @@ class TestSolutionErrors:
         A, b = np.array([[1.0]]), np.array([0.0])
         assert P.forward_error(A, np.array([1.0]), b, norm=norm) == np.inf
         assert P.forward_error(A, np.array([0.0]), b, norm=norm) == 0.0
+
+    @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
+    def test_forward_error_of_huge_vectors(self, norm):
+        # x = 0 and x* = (1.3e308, 1.3e308): the error is x*, so the relative
+        # error is 1. The unscaled 2-norms overflow to inf, and inf/inf is NaN.
+        fe = P.forward_error(np.eye(2), np.zeros(2), np.full(2, 1.3e308), norm=norm)
+        assert fe == 1.0
 
     def test_forward_error_norms(self):
         # The error is 1e-10 in the small component and 0 in the large one.
