@@ -54,6 +54,12 @@ class TestRounding:
         f64 = P.precision_profile("f64", [1.0])
         assert 15.6 < f64[0] < 16.3
 
+    def test_precision_profile_of_f64_subnormals(self):
+        # At 2**-1070 a float64 has 4 significant bits: about 1.5 digits, not
+        # the 17 that halving the spacing before dividing by x would report.
+        d = P.precision_profile("f64", [2.0**-1070])[0]
+        assert 1.0 < d < 2.0
+
     def test_precision_profile_is_seeded(self):
         a = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
         b = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
@@ -88,6 +94,13 @@ class TestSolutionErrors:
         # Unscaled, ‖1e-200‖₂ squares to 0 and η would read 0.
         eta = P.backward_error(np.array([[scale]]), np.array([1.0]), np.array([0.0]))
         assert eta == pytest.approx(1.0, rel=1e-15)
+
+    def test_backward_errors_do_not_overflow_in_the_denominator(self):
+        # ‖A‖‖x‖ + ‖b‖ = 1.8e308 overflows if formed; the residual is −2e307,
+        # so both backward errors are 1/9, not 0.
+        A, x, b = np.array([[1e308]]), np.array([1.0]), np.array([8e307])
+        assert P.backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
+        assert P.componentwise_backward_error(A, x, b) == pytest.approx(1 / 9, rel=1e-15)
 
     def test_backward_error_of_lu_solve_is_near_u(self):
         A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
@@ -130,6 +143,13 @@ class TestSolutionErrors:
         # x + e would cancel to 0 and the ratio to infinity. It is about 1e20.
         fe = P.forward_error(np.array([[1.0]]), np.array([1.0]), np.array([1e-20]), norm=norm)
         assert fe == pytest.approx(1e20, rel=1e-15)
+
+    @pytest.mark.parametrize("norm", ["2", "inf", "componentwise"])
+    def test_forward_error_with_zero_reference(self, norm):
+        # x* = 0: inf for a nonzero x, 0 for x = 0, in every norm.
+        A, b = np.array([[1.0]]), np.array([0.0])
+        assert P.forward_error(A, np.array([1.0]), b, norm=norm) == np.inf
+        assert P.forward_error(A, np.array([0.0]), b, norm=norm) == 0.0
 
     def test_forward_error_norms(self):
         # The error is 1e-10 in the small component and 0 in the large one.

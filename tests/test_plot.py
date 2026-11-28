@@ -152,3 +152,19 @@ def test_pseudospectrum_of_complex_matrix_keeps_the_imaginary_part():
 def test_singular_values_rejects_complex():
     with pytest.raises(TypeError, match="real"):
         mp.plot_singular_values(np.array([[1j]]))
+
+
+def test_magnitudes_of_integer_data():
+    # abs(int8(-128)) overflows to -128 before a cast; promoted first it is 128.
+    ax = mp.plot_magnitudes(np.array([[-128, 1]], dtype=np.int8))
+    data = ax.images[0].get_array()
+    assert not data.mask.any()
+    assert np.allclose(data, [[np.log10(128.0), 0.0]])
+
+
+def test_pseudospectrum_labels_fractional_levels():
+    re, im = np.linspace(-2, 2, 41), np.linspace(-2, 2, 41)
+    # Circles of radius 10**-0.5 and 1 around the eigenvalue 0.
+    ax = mp.plot_pseudospectrum(np.array([[0.0]]), re, im, levels=(-0.5, 0))
+    labels = {t.get_text() for t in ax.texts}
+    assert labels == {"0.32", "1e0"}

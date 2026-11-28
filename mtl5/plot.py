@@ -140,6 +140,11 @@ def _eigvals(a: np.ndarray) -> np.ndarray:
     return np.asarray(mtl5.eigvals(mtl5.matrix(a)))
 
 
+def _level_label(v: float) -> str:
+    # 1e-2 for an integer level, the value of 10**v otherwise.
+    return f"1e{int(v)}" if float(v).is_integer() else f"{10.0**v:.2g}"
+
+
 def _dense(A) -> np.ndarray:
     a = A.to_numpy() if hasattr(A, "to_numpy") else A
     return np.asarray(a)
@@ -262,7 +267,7 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
     ramp = [BLUES[max(0, 7 - 2 * i)] for i in range(len(levels))][::-1]
     with np.errstate(divide="ignore"):
         cs = ax.contour(re, im, np.log10(smin), levels=levels, colors=ramp, linewidths=1.3)
-    ax.clabel(cs, fmt=lambda v: f"1e{int(v)}", fontsize=7)
+    ax.clabel(cs, fmt=_level_label, fontsize=7)
     ax.scatter(
         w.real, w.imag, s=22, color=SERIES[1], marker="D", edgecolor=SURFACE, linewidth=1, zorder=3
     )
@@ -283,8 +288,10 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
     import matplotlib.pyplot as plt
 
     ax = _axes(ax)
-    # The magnitude first: a cast to float64 would drop an imaginary part.
-    m = np.abs(np.asarray(_dense(M))).astype(np.float64)
+    # Real data goes to float64 before abs (abs(int8(-128)) overflows); complex
+    # data keeps its imaginary part until abs.
+    a = np.asarray(_dense(M))
+    m = np.abs(a if np.iscomplexobj(a) else a.astype(np.float64)).astype(np.float64)
     with np.errstate(divide="ignore"):
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m)))
     cmap = plt.get_cmap("Blues").copy()

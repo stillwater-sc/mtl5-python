@@ -128,6 +128,26 @@ def _norm2(v: np.ndarray) -> float:
     return m * float(np.linalg.norm(v / m))
 
 
+def _quotient(r, p_mant, p_exp, q) -> np.ndarray:
+    # r / (p + q) elementwise, with p = p_mant·2**p_exp given split, so that
+    # neither p nor the sum p + q is ever formed at full scale: both terms are
+    # brought to the exponent of the larger one, then the quotient is scaled
+    # back. 0/0 is 0 and nonzero/0 is inf.
+    r, q = np.asarray(r, dtype=np.float64), np.asarray(q, dtype=np.float64)
+    p_mant = np.asarray(p_mant, dtype=np.float64)
+    p_exp = np.asarray(p_exp, dtype=np.int64)
+    q_mant, q_exp = np.frexp(q)
+    r_mant, r_exp = np.frexp(r)
+    floor = np.iinfo(np.int32).min // 2
+    E = np.maximum(np.where(p_mant != 0, p_exp, floor), np.where(q_mant != 0, q_exp, floor))
+    d = np.ldexp(p_mant, np.maximum(p_exp - E, floor)) + np.ldexp(
+        q_mant, np.maximum(q_exp - E, floor)
+    )
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        out = np.ldexp(r_mant / np.where(d > 0, d, 1.0), np.clip(r_exp - E, floor, -floor))
+    return np.where(d > 0, out, np.where(r > 0, np.inf, 0.0))
+
+
 def _qd_solve(A: np.ndarray, b) -> np.ndarray:
     # Solve A x = b in quad-double, b float64 or already a qd vector, and round x to float64.
     rhs = (
@@ -202,7 +222,8 @@ def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) 
     rng = np.random.default_rng(seed)
     x = mags[:, None] * (1 + rng.random((1, samples)))
     if dtype == "f64":
-        err = np.spacing(x) / 2 / x
+        # Relative spacing first: halving a subnormal's spacing rounds it to 0.
+        err = np.spacing(x) / x / 2
     else:
         err = rounding_error(x, dtype)
     with np.errstate(divide="ignore"):
@@ -237,13 +258,14 @@ def backward_error(A, x, b) -> float:
     (A + ΔA)x = b + Δb with ‖ΔA‖₂ ≤ ε‖A‖₂ and ‖Δb‖₂ ≤ ε‖b‖₂.
 
     It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
-    norms are scaled, so tiny or huge data do not underflow or overflow them.
+    norms and the quotient are scaled, so tiny or huge data neither underflow
+    nor overflow them.
     """
     A, x, b = _system(A, x, b)
     r = _norm2(residual(A, x, b))
-    if r == 0.0:
-        return 0.0
-    return float(r / (float(np.linalg.norm(A, 2)) * _norm2(x) + _norm2(b)))
+    ma, ea = np.frexp(float(np.linalg.norm(A, 2)))
+    mx, ex = np.frexp(_norm2(x))
+    return float(_quotient(r, ma * mx, ea + ex, _norm2(b)))
 
 
 def componentwise_backward_error(A, x, b) -> float:
@@ -251,14 +273,22 @@ def componentwise_backward_error(A, x, b) -> float:
 
     ``ω(x) = maxᵢ |b − Ax|ᵢ / (|A||x| + |b|)ᵢ``, the smallest ε for which x
     solves (A + ΔA)x = b + Δb with ``|ΔA| ≤ ε|A|`` and ``|Δb| ≤ ε|b|``. A row whose
-    denominator is 0 counts only if its residual is not.
+    denominator is 0 counts only if its residual is not. |A||x| is formed
+    scaled, so huge or tiny data neither overflow nor underflow the quotient.
     """
     A, x, b = _system(A, x, b)
     r = np.abs(residual(A, x, b))
-    denom = np.abs(A) @ np.abs(x) + np.abs(b)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(denom > 0, r / denom, np.where(r > 0, np.inf, 0.0))
-    return float(np.max(ratio))
+    sa = float(np.max(np.abs(A), initial=0.0))
+    sx = float(np.max(np.abs(x), initial=0.0))
+    if sa == 0.0 or sx == 0.0:
+        t, e_s = np.zeros(len(b)), 0
+    else:
+        # |A||x| = sa·sx·t, with t = (|A|/sa)(|x|/sx) at most n.
+        t = (np.abs(A) / sa) @ (np.abs(x) / sx)
+        (ma, ea), (mx, ex) = np.frexp(sa), np.frexp(sx)
+        t, e_s = t * (ma * mx), ea + ex
+    t_mant, t_exp = np.frexp(t)
+    return float(np.max(_quotient(r, t_mant, t_exp + e_s, np.abs(b)), initial=0.0))
 
 
 def solution_error(A, x, b) -> np.ndarray:
@@ -287,6 +317,10 @@ def forward_error(A, x, b, norm="2") -> float:
     ``norm="componentwise"`` gives ``maxᵢ |x* − x|ᵢ / |x*|ᵢ``. The error comes
     from :func:`solution_error`. x* in the denominator is solved for in
     quad-double too, not formed as x + e, which cancels when x is far off.
+
+    Every norm gives the same answer when x* = 0: 0 if x = 0 as well, and
+    ``inf`` otherwise. So does a zero component of x* in the componentwise
+    norm.
     """
     A, x, b = _system(A, x, b)
     if norm not in ("2", "inf", "componentwise"):
@@ -294,13 +328,14 @@ def forward_error(A, x, b, norm="2") -> float:
     e = solution_error(A, x, b)
     x_true = _qd_solve(A, b)
     if norm == "2":
-        return float(_norm2(e) / _norm2(x_true))
-    if norm == "inf":
-        return float(np.linalg.norm(e, np.inf) / np.linalg.norm(x_true, np.inf))
-    # componentwise
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(x_true != 0, np.abs(e) / np.abs(x_true), np.where(e != 0, np.inf, 0.0))
-    return float(np.max(ratio))
+        num, den = _norm2(e), _norm2(x_true)
+    elif norm == "inf":
+        num, den = float(np.max(np.abs(e), initial=0.0)), float(np.max(np.abs(x_true), initial=0.0))
+    else:
+        num, den = np.abs(e), np.abs(x_true)
+    # A quotient by 0 is inf, and 0/0 is 0, the same for every norm.
+    zero = np.zeros_like(np.asarray(den, dtype=np.float64))
+    return float(np.max(_quotient(num, zero, zero.astype(np.int64), den), initial=0.0))
 
 
 # ---------------------------------------------------------------------------
