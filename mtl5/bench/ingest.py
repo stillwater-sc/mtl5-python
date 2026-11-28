@@ -344,7 +344,13 @@ def _validate_json(doc: Any) -> None:
         _check_spread(i, r)
         if "version" in r:
             version = r["version"]
-            if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            if (
+                isinstance(version, bool)
+                or not isinstance(version, int)
+                or not 1 <= version <= _INT64[1]
+            ):
+                # Past the int64 range it would fail the BIGINT insert and roll
+                # back the whole ingest, not just this file.
                 raise _Rejected(f"results[{i}].version is not a positive integer")
         eid = _entry_id(r)
         if eid in seen:
