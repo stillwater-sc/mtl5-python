@@ -125,10 +125,11 @@ def test_all_matches_the_public_surface():
         name
         for name in vars(mtl5)
         if not name.startswith("_")
-        # Submodules: pandas_ext and sparse are imported for effect; bench is
-        # set on the package only once something imports mtl5.bench, as
-        # tests/test_bench_ingest.py does before this test runs.
-        and name not in {"pandas_ext", "sparse", "bench"}
+        # Submodules: pandas_ext and sparse are imported for effect; bench,
+        # plot and properties are set on the package only once something
+        # imports them, as tests/test_bench_ingest.py and tests/test_plot.py do
+        # before this test runs.
+        and name not in {"pandas_ext", "sparse", "bench", "plot", "properties"}
     }
 
     missing = sorted(public - exported)

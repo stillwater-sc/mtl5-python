@@ -1,0 +1,212 @@
+"""Tests for mtl5.properties (#166): each measure against a known answer."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import mtl5
+from mtl5 import properties as P
+
+g = mtl5.generators
+D = 2.0**-52
+
+
+class TestRounding:
+    @pytest.mark.parametrize(
+        "dtype, u",
+        [
+            ("f64", 2.0**-53),
+            ("f32", 2.0**-24),
+            ("fp16", 2.0**-11),
+            ("posit32", 2.0**-28),
+            ("dd_cascade", 2.0**-106),
+            ("qd_cascade", 2.0**-212),
+        ],
+    )
+    def test_unit_roundoff(self, dtype, u):
+        assert P.unit_roundoff(dtype) == u
+
+    def test_unknown_dtype(self):
+        with pytest.raises(ValueError, match="unknown dtype"):
+            P.unit_roundoff("f128")
+
+    def test_round_to_keeps_shape_and_returns_float64(self):
+        x = np.array([[1.0, 1.0 + 2.0**-30], [3.0, 0.1]])
+        y = P.round_to(x, "f32")
+        assert y.dtype == np.float64 and y.shape == x.shape
+        assert y[0, 1] == 1.0  # 2**-30 is below f32's resolution at 1
+        assert y[1, 0] == 3.0
+
+    def test_rounding_error(self):
+        # fp16: exact at 1, overflows at 1e5, rounds 1e-9 to zero.
+        err = P.rounding_error(np.array([1.0, 1e5, 1e-9, 0.1]), "fp16")
+        assert err[0] == 0.0
+        assert err[1] == np.inf
+        assert err[2] == 1.0
+        assert 0 < err[3] <= 2.0**-11
+
+    def test_precision_profile(self):
+        mags = np.array([1e-9, 1.0, 1e6])
+        fp16 = P.precision_profile("fp16", mags)
+        assert fp16[0] == 0.0 and fp16[2] == 0.0  # flushed to 0 and overflowed
+        assert 3.0 < fp16[1] < 3.7
+        f64 = P.precision_profile("f64", [1.0])
+        assert 15.6 < f64[0] < 16.3
+
+    def test_precision_profile_is_seeded(self):
+        a = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
+        b = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
+        assert np.array_equal(a, b)
+
+    def test_precision_profile_rejects_nonpositive(self):
+        with pytest.raises(ValueError, match="positive"):
+            P.precision_profile("fp16", [0.0, 1.0])
+
+
+class TestSolutionErrors:
+    def test_residual_is_exact(self):
+        # 3·fl(1/3) rounds to 1 in float64, so a float64 residual is 0. The
+        # exact residual is 1 − 3·fl(1/3) = 2**-54.
+        A, x, b = np.array([[3.0]]), np.array([1 / 3]), np.array([1.0])
+        assert (b - A @ x)[0] == 0.0
+        assert P.residual(A, x, b)[0] == 2.0**-54
+
+    def test_backward_error_of_exact_solution_is_zero(self):
+        A = np.array([[2.0, 1.0], [1.0, 3.0]])
+        x = np.array([1.0, -1.0])
+        assert P.backward_error(A, x, A @ x) == 0.0
+        assert P.componentwise_backward_error(A, x, A @ x) == 0.0
+
+    def test_backward_error_of_lu_solve_is_near_u(self):
+        A = g.randsvd(24, 24, 1e10, 3, seed=5).to_numpy()
+        b = A @ np.random.default_rng(5).standard_normal(24)
+        x = mtl5.solve(mtl5.matrix(A), mtl5.vector(b)).to_numpy()
+        assert P.backward_error(A, x, b) < 8 * 2.0**-53
+
+    def test_componentwise_backward_error_ignores_row_scaling(self):
+        A = g.randsvd(12, 12, 1e3, 3, seed=2).to_numpy()
+        b = A @ np.ones(12)
+        x = mtl5.solve(mtl5.matrix(A), mtl5.vector(b)).to_numpy()
+        S = np.ldexp(1.0, -np.arange(12) * 4)[:, None]  # exact power-of-2 row scaling
+        assert P.componentwise_backward_error(S * A, x, S[:, 0] * b) == pytest.approx(
+            P.componentwise_backward_error(A, x, b), rel=1e-12
+        )
+
+    def test_solution_error_keeps_the_residual_in_quad_double(self):
+        # The exact residual is [−2d, −2d − d²], and float64 rounds its second
+        # component to −2d. A correction solved from that rounded residual is
+        # [−2d, 0]. The true error is [−d, −d].
+        A = np.array([[1.0, 1.0], [1.0, 1.0 + D]])
+        x = np.array([1.0 + D, D])
+        b = np.array([1.0, 1.0])
+        assert np.array_equal(P.solution_error(A, x, b), [-D, -D])
+
+    def test_solution_error_does_not_subtract_a_rounded_reference(self):
+        # x = fl(1/3) solves 3x = 1 with error 1/3 − fl(1/3), about 1.9e-17. A
+        # reference rounded to float64 is fl(1/3) itself, which would read 0.
+        from fractions import Fraction
+
+        x = np.array([1 / 3])
+        exact = float(Fraction(1, 3) - Fraction(x[0]))
+        e = P.solution_error(np.array([[3.0]]), x, np.array([1.0]))[0]
+        assert e != 0.0
+        assert e == pytest.approx(exact, rel=1e-15)
+
+    def test_forward_error_norms(self):
+        # The error is 1e-10 in the small component and 0 in the large one.
+        A = np.diag([1.0, 1.0])
+        x_true = np.array([1e-6, 1.0])
+        x = x_true + np.array([1e-10, 0.0])
+        nw = P.forward_error(A, x, x_true, norm="inf")
+        cw = P.forward_error(A, x, x_true, norm="componentwise")
+        assert nw == pytest.approx(1e-10, rel=1e-6)
+        assert cw == pytest.approx(1e-4, rel=1e-6)
+        with pytest.raises(ValueError, match="norm"):
+            P.forward_error(A, x, x_true, norm="fro")
+
+    def test_shape_and_type_checks(self):
+        with pytest.raises(ValueError, match="square"):
+            P.residual(np.ones((2, 3)), np.ones(3), np.ones(2))
+        with pytest.raises(ValueError, match="do not match"):
+            P.residual(np.eye(2), np.ones(3), np.ones(2))
+        with pytest.raises(TypeError, match="real"):
+            P.residual(np.eye(2) * 1j, np.ones(2), np.ones(2))
+
+    def test_accepts_mtl5_containers(self):
+        A = g.randsvd(6, 6, 10.0, 3, seed=1)
+        b = mtl5.vector(np.ones(6))
+        x = mtl5.solve(A, b)
+        assert P.backward_error(A, x, b) == P.backward_error(A.to_numpy(), x.to_numpy(), np.ones(6))
+
+
+class TestConditioning:
+    def test_diagonal_matrix_has_componentwise_cond_one(self):
+        A = np.diag([1e-8, 1.0, 5.0])
+        assert P.componentwise_cond(A) == 1.0
+        assert np.linalg.cond(A, np.inf) == pytest.approx(5e8)
+
+    def test_cond_ignores_row_scaling_and_kappa_does_not(self):
+        A = g.randsvd(10, 10, 10.0, 3, seed=4).to_numpy()
+        S = np.ldexp(1.0, -np.arange(10) * 6)[:, None]
+        assert P.componentwise_cond(S * A) == pytest.approx(P.componentwise_cond(A), rel=1e-10)
+        assert np.linalg.cond(S * A, np.inf) > 1e10 * np.linalg.cond(A, np.inf)
+
+    def test_cond_x_is_at_most_cond(self):
+        A = g.randsvd(10, 10, 1e4, 3, seed=6).to_numpy()
+        x = np.random.default_rng(6).standard_normal(10)
+        c = P.componentwise_cond(A)
+        assert P.componentwise_cond(A, x) <= c * (1 + 1e-12)
+        assert P.componentwise_cond(A, x, A @ x) <= 2 * c * (1 + 1e-12)
+
+    def test_b_needs_x(self):
+        with pytest.raises(ValueError, match="b needs x"):
+            P.componentwise_cond(np.eye(2), b=np.ones(2))
+
+
+class TestSpectra:
+    def test_inertia(self):
+        assert P.inertia(np.diag([-2.0, 0.0, 3.0, 5.0])) == (2, 1, 1)
+        A = g.randsym(12, [-4.0, -2.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0], seed=2)
+        assert P.inertia(A) == (7, 4, 1)
+
+    def test_inertia_needs_symmetry(self):
+        with pytest.raises(ValueError, match="symmetric"):
+            P.inertia(np.array([[1.0, 2.0], [0.0, 1.0]]))
+
+    def test_ldlt_inertia(self):
+        A = g.randsym(10, [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], seed=3)
+        assert P.ldlt_inertia(A) == (7, 3)
+        # An exactly zero first pivot stops the unpivoted factorization.
+        assert P.ldlt_inertia(np.array([[0.0, 1.0], [1.0, 0.0]])) is None
+
+    def test_pseudospectrum_of_normal_matrix_is_distance_to_spectrum(self):
+        re, im = np.array([-1.0, 1.0, 3.0]), np.array([0.0, 2.0])
+        smin = P.pseudospectrum(np.diag([0.0, 2.0]), re, im)
+        Z = re[None, :] + 1j * im[:, None]
+        expected = np.minimum(np.abs(Z - 0.0), np.abs(Z - 2.0))
+        assert smin.shape == (2, 3)
+        assert np.allclose(smin, expected, rtol=1e-13)
+
+    def test_field_of_values_of_symmetric_matrix_is_its_eigenvalue_range(self):
+        fv = P.field_of_values(np.diag([1.0, -2.0, 3.0]), m=64)
+        assert fv.real.min() == pytest.approx(-2.0)
+        assert fv.real.max() == pytest.approx(3.0)
+        assert np.abs(fv.imag).max() < 1e-12
+
+    def test_field_of_values_of_jordan_block_is_a_disc(self):
+        # W([[0, 1], [0, 0]]) is the disc of radius 1/2.
+        fv = P.field_of_values(np.array([[0.0, 1.0], [0.0, 0.0]]), m=32)
+        assert np.allclose(np.abs(fv), 0.5, rtol=1e-12)
+
+    def test_eigenvalue_condition_numbers(self):
+        # [[1, t], [0, 2]]: both eigenvalues have s = sqrt(1 + t**2).
+        _, s = P.eigenvalue_condition_numbers(np.array([[1.0, 3.0], [0.0, 2.0]]))
+        assert np.allclose(s, np.sqrt(10.0), rtol=1e-12)
+        _, s = P.eigenvalue_condition_numbers(np.diag([1.0, 2.0, 3.0]))
+        assert np.allclose(s, 1.0)
+
+    def test_henrici_departure(self):
+        # Normal: 0 up to the cancellation in ‖A‖²_F − Σ|λ|², about √u·‖A‖_F.
+        assert P.henrici_departure(np.diag([1.0, 2.0])) < 1e-7
+        assert P.henrici_departure(np.array([[0.0, 1.0], [0.0, 0.0]])) == pytest.approx(1.0)

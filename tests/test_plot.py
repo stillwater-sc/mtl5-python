@@ -1,0 +1,129 @@
+"""Tests for mtl5.plot (#166): each figure's artists hold the numbers of mtl5.properties."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+import mtl5
+from mtl5 import properties as P
+
+matplotlib = pytest.importorskip("matplotlib")
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt  # noqa: E402
+
+from mtl5 import plot as mp  # noqa: E402
+
+g = mtl5.generators
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    yield
+    plt.close("all")
+
+
+def test_import_does_not_import_matplotlib():
+    code = "import sys, mtl5.plot; print('matplotlib' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize(
+    "dtype, fam",
+    [
+        ("fp16", "IEEE"),
+        ("f64", "IEEE"),
+        ("posit32", "posit"),
+        ("takum16", "takum"),
+        ("dd_cascade", "cascade"),
+        ("lns16", "other"),
+    ],
+)
+def test_family(dtype, fam):
+    assert mp.family(dtype) == fam
+
+
+def test_formats_are_bound_types():
+    assert set(mp.FORMATS) <= set(mtl5.dtypes())
+    assert len(mp.FORMATS) == 8
+
+
+def test_use_style():
+    with matplotlib.rc_context():
+        mp.use_style()
+        assert plt.rcParams["axes.facecolor"] == mp.rc_params()["axes.facecolor"]
+
+
+def test_singular_values():
+    A = g.randsvd(12, 12, 1e6, 3, seed=1)
+    s = mtl5.svdvals(A)
+    fig, ax = plt.subplots()
+    assert mp.plot_singular_values(A, ax=ax) is ax
+    assert np.allclose(ax.lines[0].get_ydata(), s / s[0])
+    us = sorted(line.get_ydata()[0] for line in ax.lines[1:])
+    assert us == sorted(P.unit_roundoff(d) for d in ("fp16", "f32", "f64"))
+
+
+def test_singular_values_of_rounded_matrices():
+    A = g.randsvd(12, 12, 1e6, 3, seed=1).to_numpy()
+    ax = mp.plot_singular_values(A, dtypes=("fp16",), unit_roundoffs=())
+    s = mtl5.svdvals(mtl5.matrix(A))
+    r = mtl5.svdvals(mtl5.matrix(P.round_to(A, "fp16")))
+    reference, fp16 = ax.lines
+    assert np.allclose(reference.get_ydata(), s / s[0])
+    assert np.allclose(fp16.get_ydata(), r / s[0])
+    assert fp16.get_label() == "fp16"
+    assert fp16.get_color() == mp.FAMILY_COLOR["IEEE"]
+
+
+def test_spectrum_of_symmetric_matrix_shows_inertia():
+    A = g.randsym(8, [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0], seed=2)
+    ax = mp.plot_spectrum(A)
+    assert ax.get_title() == "inertia (n₊, n₋, n₀) = (5, 2, 1)"
+    plotted = np.sort(np.concatenate([c.get_offsets()[:, 0] for c in ax.collections]))
+    assert np.allclose(plotted, np.sort(mtl5.eigvalsh(A)))
+
+
+def test_spectrum_of_nonsymmetric_matrix_is_in_the_plane():
+    A = g.frank(6)
+    ax = mp.plot_spectrum(A)
+    w = mtl5.eigvals(A)
+    pts = ax.collections[0].get_offsets()
+    assert np.allclose(np.sort(pts[:, 0]), np.sort(w.real))
+
+
+def test_pseudospectrum():
+    A = np.array([[1.0, 10.0], [0.0, 2.0]])
+    re, im = np.linspace(0, 3, 31), np.linspace(-1.5, 1.5, 31)
+    ax = mp.plot_pseudospectrum(A, re, im, levels=(-1, 0))
+    assert ax.get_xlim() == (0.0, 3.0)
+    eig = ax.collections[-1].get_offsets()
+    assert np.allclose(np.sort(eig[:, 0]), [1.0, 2.0])
+
+
+def test_pseudospectrum_default_grid_covers_the_eigenvalues():
+    ax = mp.plot_pseudospectrum(g.frank(5).to_numpy(), points=21)
+    w = mtl5.eigvals(g.frank(5))
+    lo, hi = ax.get_xlim()
+    assert lo < w.real.min() and hi > w.real.max()
+
+
+def test_magnitudes_leave_zeros_blank():
+    M = np.array([[1.0, 0.0], [1e-8, 100.0]])
+    ax = mp.plot_magnitudes(M, title="M")
+    data = ax.images[0].get_array()
+    assert data.mask[0, 1]
+    assert np.allclose(data[~data.mask], [0.0, -8.0, 2.0])
+    assert ax.get_title(loc="left") == "M"
+
+
+def test_precision():
+    mags = np.logspace(-10, 10, 21)
+    ax = mp.plot_precision(("fp16", "posit16"), magnitudes=mags)
+    assert [line.get_label() for line in ax.lines[:2]] == ["fp16", "posit16"]
+    assert np.array_equal(ax.lines[0].get_ydata(), P.precision_profile("fp16", mags))
