@@ -15,6 +15,33 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`mtl5.properties` and `mtl5.plot`** (for #166): the measurements and
+  figures of the test-matrix notebooks, for your own matrices.
+  - **`mtl5.properties`** computes with NumPy alone:
+    - rounding: `unit_roundoff`, `round_to`, `rounding_error`,
+      `precision_profile`;
+    - solution errors: `residual`, `backward_error`,
+      `componentwise_backward_error`, `solution_error`, `forward_error`;
+    - conditioning: `componentwise_cond` (Skeel);
+    - spectra: `inertia`, `ldlt_inertia`, `pseudospectrum`,
+      `field_of_values`, `eigenvalue_condition_numbers`,
+      `henrici_departure`.
+  - **Exact measurements:** residuals are accumulated exactly. A solution's
+    error is solved for in quad-double, residual included, never subtracted
+    from a reference rounded to float64. Tests pin both failure modes: a
+    float64 residual gives [−2d, 0] where the error is [−d, −d], and a
+    rounded reference reads 0 for fl(1/3).
+  - **`mtl5.plot`** draws them: `plot_singular_values`, `plot_spectrum`,
+    `plot_pseudospectrum`, `plot_magnitudes` and `plot_precision`. It takes
+    `ax=` and returns the axes, and it imports matplotlib only when called.
+    The notebooks' palette and format grouping (`FORMATS_BY_WIDTH`,
+    `FAMILY_COLOR`, `use_style`) are public.
+  - **Worked example:** the conditioning notebook now uses both modules for
+    its unit roundoffs and its singular-value figures. Its printed output is
+    unchanged. The other notebooks move over in later PRs.
+  - Left out for now: the LU growth factor, because dense `lu` doesn't expose
+    its factors and the notebooks get them from SciPy.
+
 - **Componentwise conditioning notebook** (`notebooks/componentwise.ipynb`,
   for #166), the seventh matrix-property notebook.
   - Row scaling a `randsvd` matrix with κ₂ = 10 by up to 2⁻⁶⁰ takes κ∞ to

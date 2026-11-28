@@ -125,10 +125,11 @@ def test_all_matches_the_public_surface():
         name
         for name in vars(mtl5)
         if not name.startswith("_")
-        # Submodules: pandas_ext and sparse are imported for effect; bench is
-        # set on the package only once something imports mtl5.bench, as
-        # tests/test_bench_ingest.py does before this test runs.
-        and name not in {"pandas_ext", "sparse", "bench"}
+        # Submodules: pandas_ext and sparse are imported for effect; bench,
+        # plot and properties are set on the package only once something
+        # imports them, as tests/test_bench_ingest.py and tests/test_plot.py do
+        # before this test runs.
+        and name not in {"pandas_ext", "sparse", "bench", "plot", "properties"}
     }
 
     missing = sorted(public - exported)
@@ -270,3 +271,28 @@ def test_an_unrelated_import_error_is_not_mislabelled():
     assert "pip install -e ." not in out, (
         "must not tell someone with a missing dependency to rebuild C++" + ctx
     )
+
+
+def test_plot_import_does_not_import_matplotlib():
+    # Here rather than in test_plot.py, which skips without matplotlib: the
+    # lazy import matters most where matplotlib is missing.
+    import os
+    import subprocess
+    import sys
+    import tempfile
+
+    # The child must import the mtl5 this process imported. Under
+    # `pip install .` the repo root holds a source package with no compiled
+    # _core, and `python -c` puts the working directory first on sys.path, so
+    # run it from an empty directory with the installed package's root on
+    # PYTHONPATH (as test_notebooks.py does).
+    root = os.path.dirname(os.path.dirname(os.path.abspath(mtl5.__file__)))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    code = "import sys, mtl5.plot; print('matplotlib' in sys.modules)"
+    with tempfile.TemporaryDirectory() as cwd:
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=cwd, env=env
+        )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "False"

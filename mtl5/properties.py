@@ -1,0 +1,577 @@
+"""Numerical properties of a matrix and of a computed solution (#166).
+
+The measurements behind the matrix-property notebooks, for your own matrices.
+Each takes float64 data (NumPy arrays, or mtl5 dense containers) and returns
+NumPy values, so it can be used in a test or a script without matplotlib.
+:mod:`mtl5.plot` draws from them.
+
+Rounding to a format
+    :func:`unit_roundoff`, :func:`round_to`, :func:`rounding_error`,
+    :func:`precision_profile`
+Errors of a computed solution
+    :func:`residual`, :func:`backward_error`,
+    :func:`componentwise_backward_error`, :func:`solution_error`,
+    :func:`forward_error`
+Conditioning
+    :func:`componentwise_cond`
+Spectra
+    :func:`inertia`, :func:`ldlt_inertia`, :func:`pseudospectrum`,
+    :func:`field_of_values`, :func:`eigenvalue_condition_numbers`,
+    :func:`henrici_departure`
+
+The errors are computed so that the measurement does not limit what it
+measures, across float64's range: the data are scaled by exact powers of 2
+where a formula would overflow or underflow. The results themselves are
+float64, so they must be representable: an error vector returned beyond about
+1.8e308 overflows (forward_error's ratio does not, being formed at scale), and
+a backward error below 2**-1074, the smallest subnormal, reads as 0.
+
+:func:`residual` accumulates each component exactly and rounds it once.
+:func:`solution_error` never subtracts a rounded reference: it solves
+A e = b − Ax̂ with the residual and the solve both in quad-double.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+import mtl5
+
+__all__ = [
+    "unit_roundoff",
+    "round_to",
+    "rounding_error",
+    "precision_profile",
+    "residual",
+    "backward_error",
+    "componentwise_backward_error",
+    "solution_error",
+    "forward_error",
+    "componentwise_cond",
+    "inertia",
+    "ldlt_inertia",
+    "pseudospectrum",
+    "field_of_values",
+    "eigenvalue_condition_numbers",
+    "henrici_departure",
+]
+
+# A cascade of m float64 values carries m·53 significand bits. It is not a
+# format with a fixed gap above 1 (it holds 1 + 2**-k exactly for any k a
+# float64 exponent reaches), so its unit roundoff is the nominal 2**-(53·m).
+_CASCADE_UNIT_ROUNDOFF = {
+    "dd_cascade": 2.0**-106,
+    "td_cascade": 2.0**-159,
+    "qd_cascade": 2.0**-212,
+}
+
+
+def _check_dtype(dtype: str) -> None:
+    if dtype not in mtl5.dtypes():
+        raise ValueError(f"unknown dtype {dtype!r}; mtl5.dtypes() lists the formats")
+
+
+def _real_array(x, name: str, ndim: int | None = None) -> np.ndarray:
+    # float64 for every input: f32 containers' to_numpy() returns float32, and
+    # an error measure must not be evaluated in the arithmetic it measures.
+    a = x.to_numpy() if hasattr(x, "to_numpy") else x
+    a = np.asarray(a)
+    if np.iscomplexobj(a):
+        raise TypeError(f"{name} must be real")
+    a = np.asarray(a, dtype=np.float64)
+    if ndim is not None and a.ndim != ndim:
+        raise ValueError(f"{name} must be {ndim}-dimensional, got shape {a.shape}")
+    return a
+
+
+def _square(A, name: str = "A", real: bool = True) -> np.ndarray:
+    if real:
+        a = _real_array(A, name, ndim=2)
+    else:
+        a = np.asarray(A.to_numpy() if hasattr(A, "to_numpy") else A)
+        if a.ndim != 2:
+            raise ValueError(f"{name} must be 2-dimensional, got shape {a.shape}")
+        a = a.astype(np.complex128 if np.iscomplexobj(a) else np.float64)
+    if a.shape[0] != a.shape[1]:
+        raise ValueError(f"{name} must be square, got shape {a.shape}")
+    return a
+
+
+def _system(A, x, b):
+    A = _square(A)
+    x = _real_array(x, "x", ndim=1)
+    b = _real_array(b, "b", ndim=1)
+    if not (len(x) == len(b) == A.shape[0]):
+        raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}, b {b.shape}")
+    return A, x, b
+
+
+def _is_symmetric(A: np.ndarray) -> bool:
+    # Symmetric up to rounding: a matrix assembled in floating point can differ
+    # from its transpose in the last bits.
+    if A.ndim != 2 or A.shape[0] != A.shape[1] or np.iscomplexobj(A):
+        return False
+    tol = A.shape[0] * 2.0**-53 * (np.max(np.abs(A)) if A.size else 0.0)
+    return bool(np.max(np.abs(A - A.T), initial=0.0) <= tol)
+
+
+def _check_symmetric(A: np.ndarray) -> None:
+    if not _is_symmetric(A):
+        raise ValueError("A must be symmetric")
+
+
+def _check_tol(tol) -> float:
+    tol = float(tol)
+    if not tol >= 0:  # also rejects NaN
+        raise ValueError(f"tol must be >= 0, got {tol}")
+    return tol
+
+
+def _zero_tolerance(lam: np.ndarray) -> float:
+    # n·u·max|λ|: the rounding error of a float64 symmetric eigensolver.
+    return lam.size * 2.0**-53 * (float(np.max(np.abs(lam))) if lam.size else 0.0)
+
+
+def _norm2(v: np.ndarray) -> float:
+    # The 2-norm, scaled by the largest magnitude first. NumPy's norm squares
+    # the entries, so a vector of 1e-200 would come back as 0.
+    m = float(np.max(np.abs(v), initial=0.0))
+    if m == 0.0 or not np.isfinite(m):
+        return m
+    return m * float(np.linalg.norm(v / m))
+
+
+def _ratio(num, den):
+    # num / den elementwise, with 0/0 = 0 and nonzero/0 = inf.
+    num, den = np.asarray(num, dtype=np.float64), np.asarray(den, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = num / np.where(den > 0, den, 1.0)
+    return np.where(den > 0, q, np.where(num > 0, np.inf, 0.0))
+
+
+def _exponent(v: np.ndarray) -> np.ndarray:
+    # The binary exponent e with |v| = m·2**e, m in [0.5, 1); 0 for v = 0.
+    return np.frexp(v)[1].astype(np.int64)
+
+
+def _row_scaled(A: np.ndarray, x: np.ndarray, b: np.ndarray):
+    # A·diag(2**ex), 2**-ex·x and b, then each row of [A | b] scaled by 2**-k_i,
+    # all by powers of 2, so the products a_ij·x_j and b_i of every row land
+    # near 1 without being formed at full scale. Ax = b holds, and |r_i| and
+    # (|A||x| + |b|)_i scale together, row by row. Entries more than 2**1074
+    # below the largest of their row underflow, which changes nothing a
+    # float64 result could show.
+    ex = _exponent(x)
+    # A column whose x_j is 0 contributes nothing, so it must not set a row's
+    # scale (its entries could then flush the row's active ones to 0).
+    A = np.where(x[None, :] != 0, A, 0.0)
+    ea = np.where(A != 0, _exponent(A) + ex[None, :], np.iinfo(np.int32).min)
+    eb = np.where(b != 0, _exponent(b), np.iinfo(np.int32).min)
+    k = np.maximum(ea.max(axis=1, initial=np.iinfo(np.int32).min), eb)
+    k = np.where(k == np.iinfo(np.int32).min, 0, k)
+    # The full exponents: a row's k can exceed 1100 (2**600 · 2**600) while
+    # the scaled entries are near 1, so clipping would under-scale them.
+    A_s = np.ldexp(A, (ex[None, :] - k[:, None]).astype(np.int32))
+    x_s = np.ldexp(x, (-ex).astype(np.int32))
+    b_s = np.ldexp(b, (-k).astype(np.int32))
+    return A_s, x_s, b_s
+
+
+def _max_exponent(*arrays) -> int:
+    # The binary exponent of the largest magnitude among the arrays; 0 if all are 0.
+    m = max((float(np.max(np.abs(a), initial=0.0)) for a in arrays), default=0.0)
+    return int(_exponent(m)) if m > 0 else 0
+
+
+def _scaled_system(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
+    # (2**-s A, 2**-t x, 2**-(s+t) b), with max|A| and, unless t is given,
+    # max(|x|, |b|/max|A|) near 1. A x = b still holds, and x* − x scales by
+    # 2**-t exactly, so a residual or solve formed from these neither
+    # overflows nor underflows.
+    s = _max_exponent(A)
+    if t is None:
+        t = max(_max_exponent(x), _max_exponent(b) - s)
+    return np.ldexp(A, -s), np.ldexp(x, -t), np.ldexp(b, -(s + t)), t
+
+
+def _scaled_error(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
+    # e = x* − x and x*, both scaled by 2**-t, and t.
+    A, x, b, t = _scaled_system(A, x, b, t)
+    n = len(b)
+    M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
+    r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
+    return _qd_solve(A, r), _qd_solve(A, b), t
+
+
+def _qd_solve(A: np.ndarray, b) -> np.ndarray:
+    # Solve A x = b in quad-double, b float64 or already a qd vector, and round x to float64.
+    rhs = (
+        b if hasattr(b, "to_numpy") else mtl5.convert(np.asarray(b, dtype=np.float64), "qd_cascade")
+    )
+    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), rhs).to_numpy(), dtype=np.float64)
+
+
+# ---------------------------------------------------------------------------
+# Rounding to a format
+
+
+def unit_roundoff(dtype: str) -> float:
+    """The unit roundoff u of a format: its relative rounding error just above 1.
+
+    Probed in the format: the largest ``2**-k`` for which ``1 + 2**-k`` rounds
+    to 1. For an IEEE format that is the unit roundoff everywhere in its normal
+    range (``2**-53`` for ``"f64"``). Posit and takum precision tapers, so for
+    them it is the value near 1 only, the best case; :func:`rounding_error`
+    shows the rest of the range.
+
+    A cascade (``dd_cascade``, ``td_cascade``, ``qd_cascade``) gets its nominal
+    ``2**-(53·m)``: it is beyond a float64 probe, and it has no fixed gap above
+    1 to probe.
+    """
+    _check_dtype(dtype)
+    if dtype in _CASCADE_UNIT_ROUNDOFF:
+        return _CASCADE_UNIT_ROUNDOFF[dtype]
+    for k in range(1, 53):
+        if mtl5.convert(np.array([1.0 + 2.0**-k]), dtype).to_numpy()[0] == 1.0:
+            return 2.0**-k
+    return 2.0**-53
+
+
+def round_to(x, dtype: str) -> np.ndarray:
+    """Round float64 values to ``dtype`` and return them as float64, same shape."""
+    _check_dtype(dtype)
+    a = _real_array(x, "x")
+    y = mtl5.convert(a.ravel(), dtype).to_numpy()
+    return np.asarray(y, dtype=np.float64).reshape(a.shape)
+
+
+def rounding_error(x, dtype: str) -> np.ndarray:
+    """The relative error of rounding each value to ``dtype``: ``|fl(x) − x| / |x|``.
+
+    ``inf`` where the format overflows to infinity or returns NaN, 1 where it
+    flushes a nonzero to 0, and NaN for an input of exactly 0.
+    """
+    a = _real_array(x, "x")
+    y = round_to(a, dtype)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        err = np.abs(y - a) / np.abs(a)
+    return np.where(np.isfinite(y), err, np.inf)
+
+
+def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) -> np.ndarray:
+    """Correct decimal digits of ``dtype`` at each magnitude, the worst of ``samples``.
+
+    At each magnitude m, ``samples`` values are drawn uniformly from [m, 2m)
+    (seeded), rounded to the format, and the largest relative error is turned
+    into digits: −log₁₀ of it, clipped to [0, 17]. A value that overflows,
+    rounds to 0 or saturates far from itself has 0 digits.
+
+    It is a sampled estimate of the worst case, not a bound. For ``"f64"`` the
+    error is half the float64 spacing at each sample, since rounding a float64
+    value to float64 is exact.
+    """
+    _check_dtype(dtype)
+    mags = _real_array(magnitudes, "magnitudes", ndim=1)
+    if not np.all(np.isfinite(mags) & (mags > 0)):
+        raise ValueError("magnitudes must be finite and positive")
+    rng = np.random.default_rng(seed)
+    with np.errstate(over="ignore"):  # samples past the float64 range become inf
+        x = mags[:, None] * (1 + rng.random((1, samples)))
+    if dtype == "f64":
+        # Relative spacing first: halving a subnormal's spacing rounds it to 0.
+        # A sample that overflows to inf has no correct digits.
+        with np.errstate(invalid="ignore"):
+            err = np.where(np.isfinite(x), np.spacing(x) / x / 2, np.inf)
+    else:
+        err = rounding_error(x, dtype)
+    with np.errstate(divide="ignore"):
+        return np.clip(-np.log10(err.max(axis=1)), 0, 17) + 0.0
+
+
+# ---------------------------------------------------------------------------
+# Errors of a computed solution
+
+
+def residual(A, x, b) -> np.ndarray:
+    """b − Ax, each component accumulated exactly and rounded once to float64.
+
+    The exact accumulator of :func:`mtl5.mixed.dot`. A residual evaluated in
+    float64 can round to zero below the backward errors of a float64 solve.
+    """
+    A, x, b = _system(A, x, b)
+    one = np.array([1.0])
+    ones_x = mtl5.vector(np.concatenate([one, x]))
+    return np.array(
+        [
+            mtl5.mixed.dot(mtl5.vector(np.concatenate([[b_i], -a_i])), ones_x, accumulator="exact")
+            for a_i, b_i in zip(A, b)
+        ]
+    )
+
+
+def backward_error(A, x, b) -> float:
+    """The normwise backward error of x (Rigal and Gaches).
+
+    η(x) = ‖b − Ax‖₂ / (‖A‖₂‖x‖₂ + ‖b‖₂), the smallest ε for which x solves
+    (A + ΔA)x = b + Δb with ‖ΔA‖₂ ≤ ε‖A‖₂ and ‖Δb‖₂ ≤ ε‖b‖₂.
+
+    It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
+    data are scaled by powers of 2 first, so tiny or huge data neither
+    underflow nor overflow it.
+    """
+    A, x, b = _system(A, x, b)
+    if not np.any(x):
+        # x = 0: the residual is b and the denominator ‖b‖, so eta is 1, or 0
+        # when b = 0 too. Settled here, before a scale set by A could flush b.
+        return 1.0 if np.any(b) else 0.0
+    # eta is unchanged by (A, b) -> 2**-k (A, b) and (A, x) -> (2**t A, 2**-t x).
+    # Bring max|x|, and then max(|A|, |b|), to about 1, so neither the
+    # residual nor the denominator underflows or overflows.
+    # Both scalings in one step, from the exponents alone: A·2**t is never
+    # formed at full scale.
+    t = int(_exponent(np.max(np.abs(x), initial=0.0)))
+    a_max, b_max = np.max(np.abs(A), initial=0.0), np.max(np.abs(b), initial=0.0)
+    ks = [int(_exponent(a_max)) + t] if a_max > 0 else []
+    ks += [int(_exponent(b_max))] if b_max > 0 else []
+    k = max(ks, default=0)
+    A, x, b = np.ldexp(A, t - k), np.ldexp(x, -t), np.ldexp(b, -k)
+    r = _norm2(residual(A, x, b))
+    return float(_ratio(r, float(np.linalg.norm(A, 2)) * _norm2(x) + _norm2(b)))
+
+
+def componentwise_backward_error(A, x, b) -> float:
+    """The componentwise backward error of x (Oettli and Prager).
+
+    ``ω(x) = maxᵢ |b − Ax|ᵢ / (|A||x| + |b|)ᵢ``, the smallest ε for which x
+    solves (A + ΔA)x = b + Δb with ``|ΔA| ≤ ε|A|`` and ``|Δb| ≤ ε|b|``. A row whose
+    denominator is 0 counts only if its residual is not. Each row is scaled by
+    a power of 2 first, so huge or tiny data neither overflow nor underflow.
+    """
+    A, x, b = _system(A, x, b)
+    # omega is unchanged by scaling the rows of [A | b], or x against A's
+    # columns, by powers of 2. Scaled so each row's terms are near 1, neither
+    # the residual nor the denominator underflows or overflows.
+    A, x, b = _row_scaled(A, x, b)
+    r = np.abs(residual(A, x, b))
+    return float(np.max(_ratio(r, np.abs(A) @ np.abs(x) + np.abs(b)), initial=0.0))
+
+
+def solution_error(A, x, b) -> np.ndarray:
+    """The error vector ``x* − x`` of a computed solution x, where ``Ax* = b``.
+
+    Solved from A e = b − Ax with the residual and the solve both in
+    quad-double, and only e rounded to float64. The residual is
+    ``[I | −A]·[b; x]``, formed after scaling A, x and b by powers of 2 so
+    that every product of two float64 values in it is exact and in range.
+
+    That is accurate to e's own leading digits. Subtracting x from a reference
+    solution rounded to float64 instead would add up to u of rounding to the
+    error, and rounding the residual to float64 first could perturb e by up to
+    κ(A)·u of itself.
+    """
+    A, x, b = _system(A, x, b)
+    e, _, t = _scaled_error(A, x, b)
+    return np.ldexp(e, t)
+
+
+def forward_error(A, x, b, norm="2") -> float:
+    """The relative forward error of a computed solution x.
+
+    ``norm="2"`` or ``"inf"`` gives ``‖x* − x‖ / ‖x*‖`` in that norm, and
+    ``norm="componentwise"`` gives ``maxᵢ |x* − x|ᵢ / |x*|ᵢ``. The error comes
+    from :func:`solution_error`. x* in the denominator is solved for in
+    quad-double too, not formed as x + e, which cancels when x is far off.
+
+    Every norm gives the same answer when x* = 0: 0 if x = 0 as well, and
+    ``inf`` otherwise. So does a zero component of x* in the componentwise
+    norm.
+    """
+    A, x, b = _system(A, x, b)
+    if norm not in ("2", "inf", "componentwise"):
+        raise ValueError(f"norm must be '2', 'inf' or 'componentwise', got {norm!r}")
+    # e and x* scaled by the same 2**-t, so the ratio needs neither to fit in
+    # float64 at full scale (x = -1e308 for x* = 1e308 has error 2e308).
+    if norm == "componentwise":
+        # Each quotient |e_i| / |x*_i| at x's own scale (t = 0), where a small
+        # pair beside a large one stays representable; at the shared scale
+        # only if that overflows.
+        e, x_true, _ = _scaled_error(A, x, b, t=0)
+        if not (np.all(np.isfinite(e)) and np.all(np.isfinite(x_true))):
+            e, x_true, _ = _scaled_error(A, x, b)
+        return float(np.max(_ratio(np.abs(e), np.abs(x_true)), initial=0.0))
+    e, x_true, _ = _scaled_error(A, x, b)
+    # One power of 2 for both, so the norms stay representable and their
+    # ratio is unchanged.
+    m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
+    k = int(_exponent(m))
+    e, x_true = np.ldexp(e, -k), np.ldexp(x_true, -k)
+    if norm == "2":
+        num, den = _norm2(e), _norm2(x_true)
+    else:
+        num, den = np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0)
+    # A quotient by 0 is inf, and 0/0 is 0, the same for every norm.
+    return float(np.max(_ratio(num, den), initial=0.0))
+
+
+# ---------------------------------------------------------------------------
+# Conditioning
+
+
+def componentwise_cond(A, x=None, b=None) -> float:
+    """Skeel's componentwise condition number, in the ∞-norm.
+
+    - ``componentwise_cond(A)``: ``cond(A) = ‖|A⁻¹||A|‖∞``. Unlike κ(A), it is
+      unchanged when the rows of A are scaled.
+    - ``componentwise_cond(A, x)``: ``cond(A, x) = ‖|A⁻¹||A||x|‖∞ / ‖x‖∞``, for
+      perturbations of A alone.
+    - ``componentwise_cond(A, x, b)``: ``‖|A⁻¹|(|A||x| + |b|)‖∞ / ‖x‖∞``, for
+      perturbations of A and b, each relative to the entry it perturbs. This is
+      the factor that turns the componentwise backward error ω into a bound on
+      the normwise forward error.
+
+    Both forms with x normalize by ‖x‖∞, the vector given. The bound
+    ``‖x* − x‖∞ / ‖x*‖∞ ≲ componentwise_cond(A, x, b)·ω`` holds for x near x*;
+    for x far from x*, multiply by ‖x‖∞ / ‖x*‖∞ to compare with
+    :func:`forward_error`'s ``norm="inf"``.
+
+    A⁻¹ is computed in float64, so the result is accurate only while κ(A)·u is
+    well below 1. A, x and b are scaled by powers of 2 first, so their size
+    alone neither overflows nor underflows it.
+    """
+    A = _square(A)
+    # cond is unchanged by A -> 2**-s A, x -> 2**-t x and b -> 2**-(s+t) b
+    # (A⁻¹ scales by 2**s), so scale to entries near 1 first: |A||x| and A⁻¹
+    # then neither overflow nor underflow.
+    s = _max_exponent(A)
+    A = np.ldexp(A, -s)
+    Ai_abs = np.abs(np.linalg.inv(A))
+    A_abs = np.abs(A)
+    if x is None:
+        if b is not None:
+            raise ValueError("b needs x")
+        return float(np.linalg.norm(Ai_abs @ A_abs, np.inf))
+    x = _real_array(x, "x", ndim=1)
+    if len(x) != A.shape[0]:
+        raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}")
+    if b is not None:
+        b = _real_array(b, "b", ndim=1)
+        if len(b) != A.shape[0]:
+            raise ValueError(f"shapes do not match: A {A.shape}, b {b.shape}")
+        b = np.ldexp(b, -s)
+    t = max(_max_exponent(x), _max_exponent(b) if b is not None else -(2**30))
+    x = np.ldexp(x, -t)
+    v = A_abs @ np.abs(x)
+    if b is not None:
+        v = v + np.abs(np.ldexp(b, -t))
+    return float(np.linalg.norm(Ai_abs @ v, np.inf) / np.linalg.norm(x, np.inf))
+
+
+# ---------------------------------------------------------------------------
+# Spectra
+
+
+def inertia(A, tol=None) -> tuple[int, int, int]:
+    """The inertia (n₊, n₋, n₀) of a symmetric matrix, from its eigenvalues.
+
+    An eigenvalue counts as zero when ``|λ| ≤ tol``. The default tolerance is
+    ``n·u·max|λ|``, the size of the rounding error in a float64 eigensolver.
+    """
+    A = _square(A)
+    _check_symmetric(A)
+    lam = np.asarray(mtl5.eigvalsh(mtl5.matrix(A)), dtype=np.float64)
+    tol = _zero_tolerance(lam) if tol is None else _check_tol(tol)
+    return int((lam > tol).sum()), int((lam < -tol).sum()), int((np.abs(lam) <= tol).sum())
+
+
+def ldlt_inertia(A, dtype: str = "f64") -> tuple[int, int] | None:
+    """(n₊, n₋) counted from the pivots of an LDLᵀ factorization in ``dtype``.
+
+    By Sylvester's law of inertia, the signs of D are the signs of the
+    eigenvalues, so this is the inertia the format itself computes, with A
+    rounded to the format first. :func:`mtl5.ldlt` does not pivot. It returns
+    ``None`` when a pivot comes out exactly zero and stops the factorization.
+    """
+    _check_dtype(dtype)
+    A = _square(A)
+    _check_symmetric(A)
+    try:
+        d = np.asarray(mtl5.ldlt(mtl5.convert(A, dtype)).diagonal(), dtype=np.float64)
+    except RuntimeError:
+        return None
+    return int((d > 0).sum()), int((d < 0).sum())
+
+
+def pseudospectrum(A, re, im) -> np.ndarray:
+    """σ_min(zI − A) on the grid z = re[j] + i·im[k], shape ``(len(im), len(re))``.
+
+    The ε-pseudospectrum is the region where this is below ε. It is computed
+    with NumPy's batched SVD, one row of the grid at a time.
+    """
+    A = _square(A, real=False)
+    re = np.asarray(re, dtype=np.float64)
+    im = np.asarray(im, dtype=np.float64)
+    n = A.shape[0]
+    eye = np.eye(n)
+    out = np.empty((len(im), len(re)))
+    for k, y in enumerate(im):
+        z = re + 1j * y
+        out[k] = np.linalg.svd(z[:, None, None] * eye - A, compute_uv=False)[:, -1]
+    return out
+
+
+def field_of_values(A, m: int = 240) -> np.ndarray:
+    """``m`` points on the boundary of the field of values ``W(A) = {x*Ax : ‖x‖ = 1}``.
+
+    For each angle θ, the top eigenvector of the Hermitian part of e^{iθ}A
+    gives the boundary point ``x*Ax`` (Johnson's algorithm). The Hermitian part
+    S + iK is solved as the real symmetric [[S, −K], [K, S]] with
+    :func:`mtl5.eigh`.
+    """
+    A = _square(A, real=False)
+    n = A.shape[0]
+    points = np.empty(m, dtype=np.complex128)
+    for j, theta in enumerate(np.linspace(0, 2 * np.pi, m, endpoint=False)):
+        R = np.exp(1j * theta) * A
+        H = (R + R.conj().T) / 2
+        S, K = H.real, H.imag
+        _, vecs = mtl5.eigh(mtl5.matrix(np.block([[S, -K], [K, S]])))
+        top = np.asarray(vecs)[:, -1]
+        v = top[:n] + 1j * top[n:]
+        points[j] = np.vdot(v, A @ v) / np.vdot(v, v)
+    return points
+
+
+def eigenvalue_condition_numbers(A, tol: float = 1e-10) -> tuple[np.ndarray, np.ndarray]:
+    """The eigenvalues λᵢ of A and their condition numbers s(λᵢ).
+
+    ``s(λᵢ) = ‖xᵢ‖‖yᵢ‖ / |yᵢ*xᵢ|``, with xᵢ the right and yᵢ the left
+    eigenvector.
+    It is 1 for every eigenvalue of a normal matrix. A perturbation of size ε
+    moves λᵢ by about s(λᵢ)·ε. ``tol`` is :func:`mtl5.eig`'s tolerance.
+    """
+    A = _real_array(A, "A", ndim=2)
+    w, V = mtl5.eig(mtl5.matrix(A), tol)
+    V = np.asarray(V)
+    Yh = np.linalg.inv(V)
+    s = np.linalg.norm(V, axis=0) * np.linalg.norm(Yh, axis=1) / np.abs(np.sum(Yh.T * V, axis=0))
+    return np.asarray(w), s
+
+
+def henrici_departure(A) -> float:
+    """Henrici's departure from normality, ``√(‖A‖²_F − Σ|λᵢ|²)``.
+
+    It is 0 exactly when A is normal. The subtraction cancels, so the result
+    is accurate only to about ``√u·‖A‖_F``: a normal matrix gives a value of that
+    size rather than 0.
+    """
+    A = _square(A)
+    m = float(np.max(np.abs(A), initial=0.0))
+    if m == 0.0:
+        return 0.0
+    # dep(2**-k A) = 2**-k dep(A): squaring entries near 1 neither overflows
+    # nor underflows.
+    k = int(_exponent(m))
+    A = np.ldexp(A, -k)
+    lam = np.asarray(mtl5.eigvals(mtl5.matrix(A)))
+    dep = np.sqrt(max(np.linalg.norm(A, "fro") ** 2 - np.sum(np.abs(lam) ** 2), 0.0))
+    return float(np.ldexp(dep, k))

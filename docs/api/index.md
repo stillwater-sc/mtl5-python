@@ -156,6 +156,63 @@ ill-conditioned test data of Ogita, Rump and Oishi.
    spy_density
 ```
 
+## Matrix properties and plots
+
+The measurements and figures of the
+[test-matrix notebooks](../guide/index.md), for your own matrices (#166).
+`mtl5.properties` computes, with NumPy alone. Its errors are computed so that
+the measurement doesn't limit what it measures: residuals are accumulated
+exactly, and a solution's error is solved for in quad-double, never
+subtracted from a rounded reference.
+
+```{eval-rst}
+.. currentmodule:: mtl5.properties
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   unit_roundoff
+   round_to
+   rounding_error
+   precision_profile
+   residual
+   backward_error
+   componentwise_backward_error
+   solution_error
+   forward_error
+   componentwise_cond
+   inertia
+   ldlt_inertia
+   pseudospectrum
+   field_of_values
+   eigenvalue_condition_numbers
+   henrici_departure
+```
+
+`mtl5.plot` draws from those numbers. It needs matplotlib
+(`pip install 'mtl5[notebooks]'`), which it imports only when a function is
+called. Each function draws on the axes passed as `ax=`, or on new ones, and
+returns them. The formats are grouped by width and coloured by family, as on
+the notebooks.
+
+```{eval-rst}
+.. currentmodule:: mtl5.plot
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   plot_singular_values
+   plot_spectrum
+   plot_pseudospectrum
+   plot_magnitudes
+   plot_precision
+   family
+   rc_params
+   use_style
+```
+
 ## Benchmark data
 
 Ingestion of MTL5's benchmark results into a DuckDB database, with the

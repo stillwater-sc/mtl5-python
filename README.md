@@ -359,6 +359,31 @@ mtl5.geomspace(1, 1000, 4)  # 1, 10, 100, 1000 — a true geometric
 # progression, not logspace's exponents
 ```
 
+### Measuring and plotting their properties
+
+`mtl5.properties` measures what the test-matrix notebooks measure, and
+`mtl5.plot` draws it (matplotlib, from the `notebooks` extra):
+
+```python
+from mtl5 import plot, properties
+
+A = g.randsvd(24, 24, kappa=1e8, seed=1)
+b = A.to_numpy() @ np.ones(24)
+x = mtl5.solve(A, mtl5.vector(b))
+
+properties.unit_roundoff("posit32")  # 2**-28 near 1
+properties.backward_error(A, x, b)  # about u: LU is backward stable
+properties.forward_error(A, x, b)  # at most about κ·u, solved for in qd
+properties.componentwise_cond(A)  # Skeel's cond(A), blind to row scaling
+
+plot.plot_singular_values(A, dtypes=["fp16", "posit16", "takum16"])
+plot.plot_pseudospectrum(g.frank(8).to_numpy())
+```
+
+Errors are computed so that the measurement doesn't limit what it measures.
+Residuals are accumulated exactly. A solution's error is solved for in
+quad-double, never subtracted from a reference rounded to float64.
+
 ## Dense factorizations
 
 ```python
