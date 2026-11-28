@@ -1873,6 +1873,105 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.25.15 (2026-11-28)
+
+### Bug Fixes
+
+- **properties**: Full scaling exponents, f64 overflow samples, b length
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties**: Range cases in the error measures and Henrici departure
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties**: Scale the data, not the quotient, in the error measures
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties, plot**: Overflow-safe quotients and edge cases
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties, plot**: Practical edge cases, and the float64 range stated
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties, plot**: Scale cond, solution error and complex magnitudes
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+- **properties, plot**: Scaled norms, exact zero, complex input
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+### Documentation
+
+- Cross-link the test-matrix notebooks
+  ([#176](https://github.com/stillwater-sc/mtl5-python/pull/176),
+  [`9a21987`](https://github.com/stillwater-sc/mtl5-python/commit/9a219875c4659d842364deef8e79c2876b02fe21))
+
+- **notebooks**: Fp16 rounds to zero at or below 2^-25
+  ([#174](https://github.com/stillwater-sc/mtl5-python/pull/174),
+  [`93ce15f`](https://github.com/stillwater-sc/mtl5-python/commit/93ce15fd7b804fd5f494975f2c1730a40a8fa97d))
+
+- **notebooks**: Hilbert's condition number; saturation is not zero digits
+  ([#173](https://github.com/stillwater-sc/mtl5-python/pull/173),
+  [`88a8bce`](https://github.com/stillwater-sc/mtl5-python/commit/88a8bceaeae7296337682df3e0cce390996028a9))
+
+- **notebooks**: Keep the error residual in quad-double
+  ([#175](https://github.com/stillwater-sc/mtl5-python/pull/175),
+  [`de98116`](https://github.com/stillwater-sc/mtl5-python/commit/de9811682ea482873cea0d21726fd5bccef0ed42))
+
+- **notebooks**: Krylov convergence and the shape of the spectrum
+  ([#172](https://github.com/stillwater-sc/mtl5-python/pull/172),
+  [`34afbf5`](https://github.com/stillwater-sc/mtl5-python/commit/34afbf503b240cd58f0cd5aa5e4c592af703cf4d))
+
+- **notebooks**: Measure the error without universal_dtypes
+  ([#174](https://github.com/stillwater-sc/mtl5-python/pull/174),
+  [`93ce15f`](https://github.com/stillwater-sc/mtl5-python/commit/93ce15fd7b804fd5f494975f2c1730a40a8fa97d))
+
+- **notebooks**: Measure the stability and componentwise errors in quad-double
+  ([#175](https://github.com/stillwater-sc/mtl5-python/pull/175),
+  [`de98116`](https://github.com/stillwater-sc/mtl5-python/commit/de9811682ea482873cea0d21726fd5bccef0ed42))
+
+- **notebooks**: Normwise and componentwise conditioning
+  ([#174](https://github.com/stillwater-sc/mtl5-python/pull/174),
+  [`93ce15f`](https://github.com/stillwater-sc/mtl5-python/commit/93ce15fd7b804fd5f494975f2c1730a40a8fa97d))
+
+- **notebooks**: Sampled precision estimates; power-of-2 scaling only
+  ([#173](https://github.com/stillwater-sc/mtl5-python/pull/173),
+  [`88a8bce`](https://github.com/stillwater-sc/mtl5-python/commit/88a8bceaeae7296337682df3e0cce390996028a9))
+
+- **notebooks**: Stability forward error without a rounded reference
+  ([#175](https://github.com/stillwater-sc/mtl5-python/pull/175),
+  [`de98116`](https://github.com/stillwater-sc/mtl5-python/commit/de9811682ea482873cea0d21726fd5bccef0ed42))
+
+- **notebooks**: State fp16's round-to-zero and overflow thresholds exactly
+  ([#173](https://github.com/stillwater-sc/mtl5-python/pull/173),
+  [`88a8bce`](https://github.com/stillwater-sc/mtl5-python/commit/88a8bceaeae7296337682df3e0cce390996028a9))
+
+- **notebooks**: Structure and dynamic range
+  ([#173](https://github.com/stillwater-sc/mtl5-python/pull/173),
+  [`88a8bce`](https://github.com/stillwater-sc/mtl5-python/commit/88a8bceaeae7296337682df3e0cce390996028a9))
+
+- **notebooks**: Subtract the quad-double reference before rounding
+  ([#174](https://github.com/stillwater-sc/mtl5-python/pull/174),
+  [`93ce15f`](https://github.com/stillwater-sc/mtl5-python/commit/93ce15fd7b804fd5f494975f2c1730a40a8fa97d))
+
+### Features
+
+- Mtl5.properties and mtl5.plot for the test-matrix notebooks
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+### Testing
+
+- Run the lazy-import check against the installed mtl5
+  ([#177](https://github.com/stillwater-sc/mtl5-python/pull/177),
+  [`b6a899b`](https://github.com/stillwater-sc/mtl5-python/commit/b6a899b94ab0a6a8261ef50e189b0dc422f3e0b9))
+
+
 ## v5.25.14 (2026-11-28)
 
 ### Bug Fixes
