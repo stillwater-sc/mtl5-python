@@ -324,6 +324,7 @@ g.hilbert(8)  # cond ~1.5e10 — the canonical ill-conditioned matrix
 g.clement(7)  # eigenvalues exactly -6,-4,-2,0,2,4,6
 g.randspd(4, [1, 10, 100, 1000])  # SPD with exactly that spectrum
 g.randsym(4, [-5, -1, 2, 7])  # controlled *indefinite* matrix
+g.randsym_indefinite(20, 1e6, num_negative=5)  # cond 1e6, 5 negative eigenvalues
 g.randsvd(20, 20, kappa=1e6)  # condition number exactly 1e6
 g.laplacian_2d(64, 64)  # sparse, the usual solver benchmark
 ```
@@ -333,7 +334,8 @@ Also `frank`, `pascal`, `wilkinson`, `rosser`, `magic`, `lehmer`, `lotkin`,
 `randorth`, `laplacian_1d`, `poisson2d`, and the published catalog via
 `testsuite_names()` / `testsuite_kappa(name)`.
 
-The random generators, `randorth`, `randspd`, `randsym` and `randsvd`, draw a
+The random generators, `randorth`, `randspd`, `randsym`, `randsym_indefinite`
+and `randsvd`, draw a
 fresh matrix on every call. Pass `seed=` for the same matrix every time:
 `g.randsym(4, [-5, -1, 2, 7], seed=42)`.
 

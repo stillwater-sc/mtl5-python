@@ -10,8 +10,8 @@ python/src/mtl5_krylov.cpp), which every MTL5 solver reports to through
   * the report's residual is the true ||b - A x||, and on convergence the
     relative residual is at most rtol; unpreconditioned, the history ends on
     it too;
-  * gmres's history is the preconditioned residual ||M^-1 r||, which is what
-    MTL5's left-preconditioned GMRES tests;
+  * gmres's history estimates the true residual ||b - A x||, which is what
+    MTL5's GMRES tests since 5.26 (MTL5 issue 936), with a preconditioner too;
   * the callback sees the same values as the history, in iteration order;
   * an exception raised in the callback stops the solve and propagates;
   * the default return stays SciPy's (x, info).
@@ -104,18 +104,24 @@ def test_breakdown_pads_the_history():
     assert report.residual == pytest.approx(np.linalg.norm(b - A @ x))
 
 
-def test_gmres_history_is_the_preconditioned_residual():
-    """MTL5's GMRES applies M on the left and tests ||M^-1 r||. On 100 * A
-    with the diagonal preconditioner, ||M^-1 b|| is far below ||b||, and the
-    report's residual, computed from x, is the unpreconditioned one."""
+def test_gmres_history_is_the_true_residual():
+    """Since MTL5 5.26 (issue 936) GMRES tests the true residual ||b - A x||,
+    with a preconditioner too: its Arnoldi steps report the preconditioned
+    estimate scaled to the true residual, and each cycle ends on the true one.
+    On 100 * A with the diagonal preconditioner, ||M^-1 b|| is far below
+    ||b||; testing it stopped GMRES with a true residual about 100 times the
+    tolerance. Now the history starts at ||b||, converges to rtol in the true
+    residual, and ends on the report's residual."""
     A, b = system(nonsym=True)
     A = (100.0 * A).tocsr()
     M = ms.diagonal(A)
+    assert np.linalg.norm(M.solve(b).to_numpy()) < 0.1 * np.linalg.norm(b)
     x, info, report = ms.gmres(A, b, M=M, rtol=1e-10, full_output=True)
     assert info == 0
-    assert report.history[0] == pytest.approx(np.linalg.norm(M.solve(b).to_numpy()), rel=1e-12)
-    assert report.history[0] < 0.1 * np.linalg.norm(b)
+    assert report.history[0] == pytest.approx(np.linalg.norm(b), rel=1e-12)
     assert report.residual == pytest.approx(np.linalg.norm(b - A @ x), rel=1e-10)
+    assert report.relative_residual <= 1e-10 * (1 + 1e-6)
+    assert report.history[-1] == pytest.approx(report.residual, rel=1e-6)
 
 
 def test_default_return_is_still_x_info():

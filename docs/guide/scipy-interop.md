@@ -129,9 +129,9 @@ through Python on every iteration.
 Two things go beyond SciPy's interface. `full_output=True` adds a third result,
 a `SolveReport` with the iteration count, the final residual and the residual
 norm of every iteration. And `callback(k, rnorm)` is called with each
-iteration's count and residual norm, the same values as the history. (GMRES
-reports the preconditioned residual ‖M⁻¹r‖, which is what it tests; the
-report's `residual` is always the true ‖b − Ax‖.) SciPy's
+iteration's count and residual norm, the same values as the history. (GMRES's
+inner steps report an estimate of the residual, and each restart cycle ends
+on the true one; the report's `residual` is always the true ‖b − Ax‖.) SciPy's
 callbacks differ from solver to solver: CG's receives the iterate xₖ. Here
 every solver's callback receives the residual norm, because the solver runs in
 C++ and xₖ isn't handed back to Python on every iteration.

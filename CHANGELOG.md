@@ -15,6 +15,36 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **MTL5 v5.26.0, and `generators.randsym_indefinite`** (for #166).
+  - **The pin:** MTL5 moves to v5.26.0, and the package version to 5.26.0,
+    since its MAJOR.MINOR tracks MTL5's. The `find_package` floor moves to
+    5.26.0 too, a compile-time floor: the new generator's header doesn't
+    exist in 5.25.
+  - **`randsym_indefinite(n, kappa, mode=3, *, num_negative, seed=None)`**
+    (MTL5 #970, issue 961): a symmetric matrix with cond₂ = κ and exactly
+    `num_negative` negative eigenvalues, the randsvd mode's spectrum with a
+    seeded random subset negated, as LAPACK's DLATMS does. `num_negative` is
+    keyword-only: `mode` and `num_negative` are both small integers, and a
+    positional call could swap them.
+  - **GMRES tests the true residual** (MTL5 issue 936). With a preconditioner
+    it stopped on ‖M⁻¹r‖, so the true residual could end far above `rtol`.
+    Its history now starts at ‖b‖ and ends on the true residual, and its
+    `relative_residual` is at most `rtol` on convergence, as for the other
+    solvers. `tests/test_krylov_history.py`, the `SolveReport` docstring and
+    the SciPy guide say so.
+  - **The examples follow MTL5 v5.26.0.** Their links move to the new tag, as
+    `tests/test_examples_index.py` requires. The index lists the five
+    programs new in 5.26, none ported yet. MTL5 rewrote several of the ported
+    programs, some taking up what the notebooks added, so the notebooks'
+    descriptions of the C++ are corrected:
+    - factorizations: the program uses the generators and sweeps Hilbert;
+    - Krylov solvers: 2-D systems, and MINRES's invalid preconditioner
+      stopping with info 7;
+    - multigrid: a full hierarchy;
+    - Poisson: no exact solution;
+    - vibrating string: the s sweep and the lopsided Laplacian;
+    - UKF: conclusions computed from the runs.
+
 - **`mtl5.properties` and `mtl5.plot`** (for #166): the measurements and
   figures of the test-matrix notebooks, for your own matrices.
   - **`mtl5.properties`** computes with NumPy alone:

@@ -294,20 +294,19 @@ class SolveReport(NamedTuple):
         The true residual norm ||b - A x|| of the returned x, computed once
         after the solve.
     relative_residual : float
-        `residual / ||b||`. For every solver but one it is at most `rtol`, up
-        to rounding, when `info == 0`. The exception is gmres with a preconditioner: MTL5's GMRES
-        is left-preconditioned and stops when ||M^-1 r|| <= rtol * ||b||, so
-        ||r|| itself can be larger.
+        `residual / ||b||`. It is at most `rtol`, up to rounding, when
+        `info == 0`. (gmres with a preconditioner too, since MTL5 5.26: it
+        tests the true residual, not ||M^-1 r||.)
     history : np.ndarray
         The norm the solver tests for convergence at each iteration, starting
         with iteration 0, so `len(history) == iterations + 1`. For most solvers
         it is the residual norm: the recurrence's residual during the
         iterations, the true residual where the solver computes one at the end,
         and ||b|| at iteration 0, since x0 = 0. tfqmr tests a quasi-residual
-        bound during its iterations. gmres tests ||M^-1 r||, so with a
-        preconditioner its history is the preconditioned residual, starting at
-        ||M^-1 b||; its inner steps report the least-squares estimate of that
-        norm. An iteration the solver didn't test holds NaN: after a breakdown
+        bound during its iterations. gmres's inner steps report its
+        least-squares estimate of the residual, scaled to the true residual
+        when there is a preconditioner, and each restart cycle ends on the
+        true residual. An iteration the solver didn't test holds NaN: after a breakdown
         (`info > 1`), the last one.
     """
 

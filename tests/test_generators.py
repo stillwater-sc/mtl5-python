@@ -256,8 +256,70 @@ class TestCatalog:
         assert not hasattr(g, "by_name")
 
 
+class TestRandsymIndefinite:
+    """randsym_indefinite (MTL5 #970, issue 961): symmetric, cond = kappa, and
+    num_negative negative eigenvalues, the signs on a seeded random subset."""
+
+    @pytest.mark.parametrize("mode", [1, 2, 3, 4, 5])
+    @pytest.mark.parametrize("p", [0, 1, 5, 12])
+    def test_inertia_and_condition(self, mode, p):
+        n, kappa = 12, 1e4
+        A = g.randsym_indefinite(n, kappa, mode, num_negative=p, seed=7).to_numpy()
+        assert np.array_equal(A, A.T)
+        lam = np.linalg.eigvalsh(A)
+        assert (int((lam > 0).sum()), int((lam < 0).sum())) == (n - p, p)
+        assert np.max(np.abs(lam)) / np.min(np.abs(lam)) == pytest.approx(kappa, rel=1e-8)
+
+    @pytest.mark.parametrize("p, value", [(0, 1.0), (1, -1.0)])
+    def test_n_equal_one_is_plus_or_minus_one(self, p, value):
+        # n = 1 has a single eigenvalue, 1 from randsvd's spectrum, so its
+        # condition number is 1 whatever kappa is.
+        A = g.randsym_indefinite(1, 100.0, num_negative=p, seed=3).to_numpy()
+        assert A.tolist() == [[value]]
+
+    def test_magnitudes_are_randsvds_spectrum(self):
+        # mode 3: |lambda| geometric from 1 down to 1/kappa, whatever the signs.
+        n, kappa = 8, 1e6
+        A = g.randsym_indefinite(n, kappa, 3, num_negative=3, seed=1).to_numpy()
+        mags = np.sort(np.abs(np.linalg.eigvalsh(A)))[::-1]
+        np.testing.assert_allclose(mags, kappa ** (-np.arange(n) / (n - 1)), rtol=1e-9)
+
+    def test_the_signs_fall_on_a_seeded_subset(self):
+        # Different seeds put the negative signs on different magnitudes.
+        def negated(seed):
+            lam = np.linalg.eigvalsh(
+                g.randsym_indefinite(10, 1e3, 3, num_negative=4, seed=seed).to_numpy()
+            )
+            return tuple(np.round(np.log10(np.sort(-lam[lam < 0])), 6))
+
+        assert len({negated(s) for s in range(6)}) > 1
+
+    def test_num_negative_is_keyword_only_and_required(self):
+        with pytest.raises(TypeError):
+            g.randsym_indefinite(6, 10.0, 3, 2)
+        with pytest.raises(TypeError):
+            g.randsym_indefinite(6, 10.0)
+
+    @pytest.mark.parametrize(
+        "args, kwargs, match",
+        [
+            ((6, 10.0), {"num_negative": 7}, "num_negative"),
+            ((6, 0.5), {"num_negative": 1}, "kappa"),
+            ((0, 10.0), {"num_negative": 0}, "randsym_indefinite"),
+        ],
+    )
+    def test_invalid_arguments(self, args, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            g.randsym_indefinite(*args, **kwargs)
+
+    def test_dtype(self):
+        a = g.randsym_indefinite(5, 1e2, num_negative=2, seed=3, dtype="posit32")
+        assert a.dtype == "posit32"
+
+
 class TestSeededRandomGenerators:
-    """randorth, randspd, randsym and randsvd take an optional keyword seed
+    """randorth, randspd, randsym, randsym_indefinite and randsvd take an
+    optional keyword seed
     (#154). The same seed gives the same matrix, bit for bit; without one,
     every call still draws a fresh matrix."""
 
@@ -265,6 +327,7 @@ class TestSeededRandomGenerators:
         "randorth": lambda **kw: g.randorth(6, **kw),
         "randspd": lambda **kw: g.randspd(4, [1.0, 2.0, 3.0, 4.0], **kw),
         "randsym": lambda **kw: g.randsym(4, [1.0, 2.0, 3.0, -4.0], **kw),
+        "randsym_indefinite": lambda **kw: g.randsym_indefinite(6, 1e3, num_negative=2, **kw),
         "randsvd": lambda **kw: g.randsvd(5, 3, 10.0, **kw),
         "randsvd-square": lambda **kw: g.randsvd(4, 4, 1e3, 2, **kw),
     }
@@ -325,5 +388,5 @@ class TestSeededRandomGenerators:
         np.testing.assert_array_equal(a.to_numpy(), b.to_numpy().astype(np.float32))
 
     def test_the_docstring_mentions_seed(self, call):
-        for name in ("randorth", "randspd", "randsym", "randsvd"):
+        for name in ("randorth", "randspd", "randsym", "randsym_indefinite", "randsvd"):
             assert "seed" in getattr(g, name).__doc__

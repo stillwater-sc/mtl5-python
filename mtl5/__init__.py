@@ -839,7 +839,7 @@ class _Generators:
     _DENSE = (
         "clement frank pascal wilkinson rosser magic hilbert lehmer lotkin minij "
         "ones forsythe kahan moler companion vandermonde randorth randspd randsym "
-        "randsvd"
+        "randsym_indefinite randsvd"
     ).split()
     # Sparse generators still go through the wrapper so `dtype=` produces the
     # explanatory TypeError rather than nanobind's arity error.

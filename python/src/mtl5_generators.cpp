@@ -241,6 +241,30 @@ void register_generators(nb::module_& m) {
        "so this is how to build a controlled indefinite matrix. seed: an int for "
        "a reproducible matrix, None (default) for a fresh one");
 
+    // MTL5 #970 (issue 961). num_negative is keyword-only: mode and
+    // num_negative are both small ints, and a positional call could swap them
+    // without an error.
+    g.def("randsym_indefinite", [](std::size_t n, double kappa, int mode,
+                                   std::size_t num_negative,
+                                   std::optional<std::uint64_t> seed) {
+        require_positive(n, "randsym_indefinite");
+        if (!(kappa >= 1.0))
+            throw std::invalid_argument("randsym_indefinite: kappa must be >= 1");
+        if (num_negative > n)
+            throw std::invalid_argument("randsym_indefinite: num_negative must be <= n");
+        nogil guard;
+        return wrap(seed ? gen::randsym_indefinite<double>(n, kappa, mode, num_negative, *seed)
+                         : gen::randsym_indefinite<double>(n, kappa, mode, num_negative));
+    }, "n"_a, "kappa"_a, "mode"_a = 3, nb::kw_only(), "num_negative"_a,
+       "seed"_a = nb::none(),
+       "Symmetric indefinite with condition number exactly kappa and exactly "
+       "num_negative negative eigenvalues: the eigenvalues of randsvd's mode, "
+       "with a random seeded subset of them negated, as LAPACK's DLATMS does. "
+       "The inertia is (n - num_negative, num_negative, 0). The condition number "
+       "holds for n >= 2: n = 1 gives [1], or [-1] with one negative, so its "
+       "condition number is 1 whatever kappa is. seed: an int for a "
+       "reproducible matrix, None (default) for a fresh one");
+
     g.def("randsvd", [](std::size_t rows, std::size_t cols, double kappa, int mode,
                         std::optional<std::uint64_t> seed) {
         require_positive(rows, "randsvd");
