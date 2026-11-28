@@ -618,6 +618,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **The stability and componentwise notebooks measure errors with the
+  residual in quad-double** (for #166).
+  - **Stability:** f64's forward error subtracted a quad-double solution
+    rounded to float64, which adds up to u of rounding to the error being
+    measured. It now solves A e = b − Ax̂ instead.
+  - **Componentwise:** it already solved for e, but from a residual rounded
+    to float64, which can perturb e by up to cond(A)·u of itself.
+  - **Both:** the residual [I | −A]·[b; x̂] and the solve now stay in
+    `qd_cascade`, and only e is rounded to float64. The stability medians move
+    by at most 0.4% (at κ = 10¹⁶), and the componentwise notebook's printed
+    output is unchanged, so the published conclusions stand.
+
 - **NumPy input to the dense solvers no longer drops to float32** (#152).
   When an array's dtype or layout matched no overload exactly, nanobind's
   converting pass gave it to the first overload that accepts a cast, the
