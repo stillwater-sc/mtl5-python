@@ -270,6 +270,13 @@ class TestRandsymIndefinite:
         assert (int((lam > 0).sum()), int((lam < 0).sum())) == (n - p, p)
         assert np.max(np.abs(lam)) / np.min(np.abs(lam)) == pytest.approx(kappa, rel=1e-8)
 
+    @pytest.mark.parametrize("p, value", [(0, 1.0), (1, -1.0)])
+    def test_n_equal_one_is_plus_or_minus_one(self, p, value):
+        # n = 1 has a single eigenvalue, 1 from randsvd's spectrum, so its
+        # condition number is 1 whatever kappa is.
+        A = g.randsym_indefinite(1, 100.0, num_negative=p, seed=3).to_numpy()
+        assert A.tolist() == [[value]]
+
     def test_magnitudes_are_randsvds_spectrum(self):
         # mode 3: |lambda| geometric from 1 down to 1/kappa, whatever the signs.
         n, kappa = 8, 1e6

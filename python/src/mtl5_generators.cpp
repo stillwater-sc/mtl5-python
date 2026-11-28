@@ -260,7 +260,9 @@ void register_generators(nb::module_& m) {
        "Symmetric indefinite with condition number exactly kappa and exactly "
        "num_negative negative eigenvalues: the eigenvalues of randsvd's mode, "
        "with a random seeded subset of them negated, as LAPACK's DLATMS does. "
-       "The inertia is (n - num_negative, num_negative, 0). seed: an int for a "
+       "The inertia is (n - num_negative, num_negative, 0). The condition number "
+       "holds for n >= 2: n = 1 gives [1], or [-1] with one negative, so its "
+       "condition number is 1 whatever kappa is. seed: an int for a "
        "reproducible matrix, None (default) for a fresh one");
 
     g.def("randsvd", [](std::size_t rows, std::size_t cols, double kappa, int mode,
