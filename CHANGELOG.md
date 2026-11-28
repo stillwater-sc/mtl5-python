@@ -1957,6 +1957,53 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.25.17 (2026-11-28)
+
+### Bug Fixes
+
+- **bench**: Reject a definition version beyond the int64 range
+  ([#182](https://github.com/stillwater-sc/mtl5-python/pull/182),
+  [`b6b160d`](https://github.com/stillwater-sc/mtl5-python/commit/b6b160df14fd3a4b15ab6d724c7a759133e06934))
+
+- **bench**: Reject a timing given but not a finite number
+  ([#182](https://github.com/stillwater-sc/mtl5-python/pull/182),
+  [`b6b160d`](https://github.com/stillwater-sc/mtl5-python/commit/b6b160df14fd3a4b15ab6d724c7a759133e06934))
+
+### Chores
+
+- **deps**: Bump MTL5 to v5.26.0, with generators.randsym_indefinite
+  ([#179](https://github.com/stillwater-sc/mtl5-python/pull/179),
+  [`7df17d2`](https://github.com/stillwater-sc/mtl5-python/commit/7df17d20614b9c1d1b22d5dd902639b8687fce7e))
+
+### Documentation
+
+- Session log for 2026-11-27 and 2026-11-28
+  ([#181](https://github.com/stillwater-sc/mtl5-python/pull/181),
+  [`d8e4a6b`](https://github.com/stillwater-sc/mtl5-python/commit/d8e4a6bc5751057b45fb8bc96cb6c88c19517ad3))
+
+- **examples**: Constant forcing doesn't excite every Laplacian mode
+  ([#179](https://github.com/stillwater-sc/mtl5-python/pull/179),
+  [`7df17d2`](https://github.com/stillwater-sc/mtl5-python/commit/7df17d20614b9c1d1b22d5dd902639b8687fce7e))
+
+- **examples**: F = 1 excites the symmetric Laplacian modes, not all
+  ([#179](https://github.com/stillwater-sc/mtl5-python/pull/179),
+  [`7df17d2`](https://github.com/stillwater-sc/mtl5-python/commit/7df17d20614b9c1d1b22d5dd902639b8687fce7e))
+
+- **generators**: Randsym_indefinite's condition number holds for n >= 2
+  ([#179](https://github.com/stillwater-sc/mtl5-python/pull/179),
+  [`7df17d2`](https://github.com/stillwater-sc/mtl5-python/commit/7df17d20614b9c1d1b22d5dd902639b8687fce7e))
+
+- **notebooks**: The indefinite sections, with randsym_indefinite
+  ([#180](https://github.com/stillwater-sc/mtl5-python/pull/180),
+  [`e1c53f9`](https://github.com/stillwater-sc/mtl5-python/commit/e1c53f931018fd6c31df3a9c59fb6ceb85e22497))
+
+### Features
+
+- **bench**: MTL5 5.26's definition versions and sample spread (#121 P7)
+  ([#182](https://github.com/stillwater-sc/mtl5-python/pull/182),
+  [`b6b160d`](https://github.com/stillwater-sc/mtl5-python/commit/b6b160df14fd3a4b15ab6d724c7a759133e06934))
+
+
 ## v5.25.16 (2026-11-28)
 
 ### Bug Fixes
