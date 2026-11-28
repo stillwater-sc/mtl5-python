@@ -323,9 +323,11 @@ g = mtl5.generators
 g.hilbert(8)  # cond ~1.5e10 — the canonical ill-conditioned matrix
 g.clement(7)  # eigenvalues exactly -6,-4,-2,0,2,4,6
 g.randspd(4, [1, 10, 100, 1000])  # SPD with exactly that spectrum
+g.randspd(20, kappa=1e6, mode=3)  # SPD, cond 1e6, geometric spectrum
 g.randsym(4, [-5, -1, 2, 7])  # controlled *indefinite* matrix
 g.randsym_indefinite(20, 1e6, num_negative=5)  # cond 1e6, 5 negative eigenvalues
 g.randsvd(20, 20, kappa=1e6)  # condition number exactly 1e6
+g.randsvd(30, 10, sigma=[1] * 9 + [1e-8])  # these singular values exactly
 g.laplacian_2d(64, 64)  # sparse, the usual solver benchmark
 ```
 
