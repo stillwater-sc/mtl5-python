@@ -22,7 +22,13 @@ Tables
     The run's machine probes (FMA peak, bandwidths), in long form, so a probe
     added upstream needs no schema change.
 ``results``
-    One row per benchmark entry per run, with its series key.
+    One row per benchmark entry per run, with its series key and its timing:
+    the median, and the spread over the run's samples (``min_s``, ``p10_s``,
+    ``p25_s``, ``p75_s``, ``p90_s``, ``max_s``), which MTL5 writes from 5.26
+    (MTL5 #929) and older files leave NULL.
+``samples``
+    A result's sorted sample times, when the run was made with
+    ``mtl5_bench --samples``: one row per sample.
 ``measurements``
     The legacy formats' values (MTL5's CSVs, ``bench_blas.py`` JSON), one row
     per file row and metric, with the parameters as JSON. See
@@ -30,8 +36,11 @@ Tables
 ``skipped``
     The entries a run skipped, and why.
 ``entry_definitions``
-    Each entry and its definition version. MTL5's JSON carries no version yet,
-    so every entry is version 0 (unversioned) until it does.
+    Each entry and its definition version. MTL5 writes ``version`` from 5.26
+    (MTL5 #928). A result without one gets the version its entry had on the
+    run's date, from MTL5's list of definition changes, and is marked
+    ``version_inferred``, so an unchanged benchmark's series doesn't break
+    where the versions start.
 
 Views
 -----
@@ -50,9 +59,10 @@ from __future__ import annotations
 __all__ = ["SCHEMA_VERSION", "DDL"]
 
 #: Bumped when a table changes shape or a column its meaning (3: git_dirty
-#: covers tree_git_dirty too). A database with another version is
-#: rebuilt rather than migrated: it is a cache of the files.
-SCHEMA_VERSION = 3
+#: covers tree_git_dirty too; 4: the sample spread, the samples table and
+#: inferred definition versions). A database with another version is rebuilt
+#: rather than migrated: it is a cache of the files.
+SCHEMA_VERSION = 4
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -133,6 +143,7 @@ CREATE TABLE IF NOT EXISTS results (
     run_id              VARCHAR NOT NULL,
     entry_id            VARCHAR NOT NULL,   -- area/op/dtype/shape
     definition_version  BIGINT NOT NULL,
+    version_inferred    BOOLEAN NOT NULL,   -- the file had no version (before MTL5 5.26)
     series_key          VARCHAR NOT NULL,
     area                VARCHAR,
     op                  VARCHAR,
@@ -140,6 +151,11 @@ CREATE TABLE IF NOT EXISTS results (
     shape               VARCHAR,
     median_s            DOUBLE,
     min_s               DOUBLE,
+    p10_s               DOUBLE,             -- the spread over the run's samples, each
+    p25_s               DOUBLE,             -- one of the samples (MTL5 #929); NULL
+    p75_s               DOUBLE,             -- in files from before MTL5 5.26
+    p90_s               DOUBLE,
+    max_s               DOUBLE,
     samples             BIGINT,
     flops               DOUBLE,
     bytes               DOUBLE,
@@ -156,6 +172,14 @@ CREATE TABLE IF NOT EXISTS results (
     check_tolerance     DOUBLE,
     check_metric        VARCHAR,
     PRIMARY KEY (run_id, entry_id)
+);
+
+CREATE TABLE IF NOT EXISTS samples (
+    run_id   VARCHAR NOT NULL,
+    entry_id VARCHAR NOT NULL,
+    k        BIGINT NOT NULL,     -- 0-based position in the sorted samples
+    seconds  DOUBLE NOT NULL,
+    PRIMARY KEY (run_id, entry_id, k)
 );
 
 CREATE TABLE IF NOT EXISTS measurements (

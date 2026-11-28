@@ -24,6 +24,16 @@ parts of the key are stored on each run (``machine_fingerprint``,
 ``state_class``, ``backend``, ``build_config``, ``threads``), so a series break
 can say which one changed.
 
+MTL5 writes the definition version (``version``) from 5.26 on (MTL5 #928). A
+result from an older file has none, and gets the version its entry had on the
+run's date, from MTL5's list of definition changes, marked
+``version_inferred``. Read as a separate "unversioned" value instead, it would
+start a new series for every benchmark at the upgrade. From 5.26 a result also
+carries the spread of the run's own samples, ``p10_s`` to ``p90_s`` and
+``max_s`` (MTL5 #929), each one of the samples; ``mtl5_bench --samples`` adds
+the samples themselves, stored in the ``samples`` table. A result whose spread
+is out of order or disagrees with its samples is rejected.
+
 Legacy formats (MTL5's CSVs, ``bench_blas.py`` JSON) go to the long
 ``measurements`` table and the ``trend_measurements`` view instead, one row
 per file row and metric; :mod:`mtl5.bench.formats` describes each dialect.
