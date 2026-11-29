@@ -398,7 +398,7 @@ void register_sparse_lu(nb::module_& m) {
         .def("rcond", [](const Wrap& s) {
             std::shared_lock lock(s.mtx);
             return static_cast<double>(s.num.rcond());
-        }, "min |u_kk| / max |u_kk| over U's diagonal, as SuiteSparse's klu_rcond "
+        }, "``min |u_kk| / max |u_kk|`` over U's diagonal, as SuiteSparse's klu_rcond "
            "(MTL5 #951). O(n). A crude first check, not a bound on the condition "
            "number: a small value means the pivots span many orders of magnitude. "
            "1.0 for n = 0; NaN if a pivot is NaN.")
@@ -412,7 +412,7 @@ void register_sparse_lu(nb::module_& m) {
             return g;
         }, "A"_a,
            "The reciprocal pivot growth, as SuiteSparse's klu_rgrowth (MTL5 #951): "
-           "the minimum over U's columns k of max_i |A(i, q[k])| / max_i |U(i, k)|, "
+           "the minimum over U's columns k of ``max_i |A(i, q[k])| / max_i |U(i, k)|``, "
            "capped at 1. A must be the matrix last factored or refactored. Near 1 "
            "means the pivots fit A; a tiny value means U's entries grew far past "
            "A's, as after a refactor() whose new values made a kept pivot small, "
@@ -523,7 +523,7 @@ void register_klu(nb::module_& m) {
         .def("rcond", [](const Wrap& s) {
             std::shared_lock lock(s.mtx);
             return static_cast<double>(s.num.rcond());
-        }, "min |u_kk| / max |u_kk| over the diagonals of every block's U, as "
+        }, "``min |u_kk| / max |u_kk|`` over the diagonals of every block's U, as "
            "SuiteSparse's klu_rcond (MTL5 #951). O(n). A crude first check, not a "
            "bound on the condition number. 1.0 for n = 0; NaN if a pivot is NaN.")
         .def("rgrowth", [](const Wrap& s) {
@@ -536,7 +536,7 @@ void register_klu(nb::module_& m) {
             return g;
         }, "The reciprocal pivot growth, as SuiteSparse's klu_rgrowth (MTL5 #951): "
            "the minimum, over the columns j of every diagonal block, of "
-           "max |B_bb(:, j)| / max |U_b(:, j)|, capped at 1, where B is the "
+           "``max |B_bb(:, j)| / max |U_b(:, j)|``, capped at 1, where B is the "
            "row-scaled, permuted matrix factored last. Near 1 means the pivots fit "
            "the values; a tiny value, typically after a refactor() whose new values "
            "made a kept pivot small, means the solve can't be trusted: factor "
