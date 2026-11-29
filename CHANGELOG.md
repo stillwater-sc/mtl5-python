@@ -2046,6 +2046,55 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.1 (2026-11-29)
+
+### Bug Fixes
+
+- **properties**: Growth_factor reads a NaN in U as overflow
+  ([#193](https://github.com/stillwater-sc/mtl5-python/pull/193),
+  [`d1d0dd5`](https://github.com/stillwater-sc/mtl5-python/commit/d1d0dd54f58b3a697126971983c289ce191001ca))
+
+- **properties**: Growth_factor rejects an A that overflows the format
+  ([#193](https://github.com/stillwater-sc/mtl5-python/pull/193),
+  [`d1d0dd5`](https://github.com/stillwater-sc/mtl5-python/commit/d1d0dd54f58b3a697126971983c289ce191001ca))
+
+### Documentation
+
+- Session log for the evening of 2026-11-28
+  ([#185](https://github.com/stillwater-sc/mtl5-python/pull/185),
+  [`6f87271`](https://github.com/stillwater-sc/mtl5-python/commit/6f87271166d38559076acf73c9fb64ccb7657fc3))
+
+- **examples**: Cuthill-McKee, renumbering a mesh (MTL5 example 2B)
+  ([#192](https://github.com/stillwater-sc/mtl5-python/pull/192),
+  [`78bf0d3`](https://github.com/stillwater-sc/mtl5-python/commit/78bf0d31ebe1b855835493817c6d2805402e8dec))
+
+- **examples**: Dürer's magic square, through views (MTL5 example 2A)
+  ([#191](https://github.com/stillwater-sc/mtl5-python/pull/191),
+  [`cb81d44`](https://github.com/stillwater-sc/mtl5-python/commit/cb81d441f9d327e4de3f802ed610bef7ed6e84e2))
+
+- **examples**: Kirchhoff's laws and the Wheatstone bridge (MTL5 example 1B)
+  ([#190](https://github.com/stillwater-sc/mtl5-python/pull/190),
+  [`b97c867`](https://github.com/stillwater-sc/mtl5-python/commit/b97c867bf0e65287017b017b5904cdada59fe319))
+
+- **examples**: Leontief's economy, rounds of production (MTL5 example 1A)
+  ([#189](https://github.com/stillwater-sc/mtl5-python/pull/189),
+  [`f1d4217`](https://github.com/stillwater-sc/mtl5-python/commit/f1d4217c38b0ac1412657be75111002f9e04f58b))
+
+- **examples**: Skyline storage is N + profile, not the profile alone
+  ([#192](https://github.com/stillwater-sc/mtl5-python/pull/192),
+  [`78bf0d3`](https://github.com/stillwater-sc/mtl5-python/commit/78bf0d31ebe1b855835493817c6d2805402e8dec))
+
+- **properties**: Growth_factor's docstring has no |...| substitution
+  ([#193](https://github.com/stillwater-sc/mtl5-python/pull/193),
+  [`d1d0dd5`](https://github.com/stillwater-sc/mtl5-python/commit/d1d0dd54f58b3a697126971983c289ce191001ca))
+
+### Features
+
+- **lu**: Bind the dense LU factors and add properties.growth_factor
+  ([#193](https://github.com/stillwater-sc/mtl5-python/pull/193),
+  [`d1d0dd5`](https://github.com/stillwater-sc/mtl5-python/commit/d1d0dd54f58b3a697126971983c289ce191001ca))
+
+
 ## v5.25.17 (2026-11-28)
 
 ### Bug Fixes
