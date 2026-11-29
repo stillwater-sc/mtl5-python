@@ -820,6 +820,21 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **Examples: Kirchhoff's laws and the Wheatstone bridge**
+  (`notebooks/examples/kirchhoff.ipynb`, for #186), the port of MTL5 5.26's
+  example 1B.
+  - **Assembly:** the conductance matrix is assembled from resistor stamps
+    with `coo_matrix.insert`, which adds repeated entries as MTL5's
+    `update_plus` inserter does.
+  - **Storage:** the notebook shows the CSR arrays `to_csr_arrays()` returns.
+  - **Amending:** a finished matrix is amended with `tocoo()`, one more
+    stamp, and `tocsr()`.
+  - **The bridge:** solved balanced (v1 = v2, no galvanometer current) and
+    unbalanced (1.98 mA at R4 = 250 Ω). A sweep shows the current crossing
+    zero only at R4 = R2·R3/R1.
+  - **Meshes:** for a growing resistor mesh, the stored entries follow
+    N + 4m(m − 1).
+
 - **Examples: Leontief's economy** (`notebooks/examples/leontief.ipynb`, for
   #186), the port of MTL5 5.26's example 1A. It solves (I − A)x = d as rounds
   of production, x = d + Ad + A²d + …, with `mtl5.matvec` and `+=`. The
