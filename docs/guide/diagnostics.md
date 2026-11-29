@@ -544,7 +544,10 @@ After a factorization, and before trusting its solve:
    `rgrowth()` for `klu`, as SuiteSparse's `klu_rgrowth`. A refactor keeps
    the pivot sequence chosen for the earlier values. Near 1, the pivots
    still fit; a tiny value means U's entries grew far past A's, so factor
-   afresh.
+   afresh. For `klu`, `refactor(A, min_rgrowth=1e-8)` makes the check
+   itself: below the threshold it raises `ms.GrowthError`, whose `rgrowth`
+   is the measured growth, and keeps the previous factor, so a transient
+   loop can catch it and call `ms.klu(A)`.
 4. **The residual** of the solve you care about, in float64. It is cheap,
    and it is what refinement minimizes. It bounds the forward error only
    through κ (error ≲ κ × residual), so weigh it against the conditioning and

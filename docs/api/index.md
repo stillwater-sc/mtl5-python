@@ -84,6 +84,7 @@ suffixes.
    SupernodalLDLT_f64
    SparseQR_f64
    KLU_f64
+   GrowthError
 ```
 
 ## Sparse iterative solvers
