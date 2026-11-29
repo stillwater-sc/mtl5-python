@@ -2103,6 +2103,33 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.5 (2026-11-29)
+
+### Bug Fixes
+
+- **sparse**: Round KLU_f32's min_rgrowth up, never weakening the check
+  ([#199](https://github.com/stillwater-sc/mtl5-python/pull/199),
+  [`33395c1`](https://github.com/stillwater-sc/mtl5-python/commit/33395c10e1b302ef10e3b6058005a4811aaba3c9))
+
+### Documentation
+
+- Session log for #197 (condest and solve_transpose)
+  ([#198](https://github.com/stillwater-sc/mtl5-python/pull/198),
+  [`de084ff`](https://github.com/stillwater-sc/mtl5-python/commit/de084ffca2369dafa76e8147dadb774079619caa))
+
+### Features
+
+- **sparse**: Bind KLU's checked refactor, raising GrowthError
+  ([#199](https://github.com/stillwater-sc/mtl5-python/pull/199),
+  [`33395c1`](https://github.com/stillwater-sc/mtl5-python/commit/33395c10e1b302ef10e3b6058005a4811aaba3c9))
+
+### Testing
+
+- **sparse**: Store the zero pivot explicitly in the zero-pivot refactor test
+  ([#199](https://github.com/stillwater-sc/mtl5-python/pull/199),
+  [`33395c1`](https://github.com/stillwater-sc/mtl5-python/commit/33395c10e1b302ef10e3b6058005a4811aaba3c9))
+
+
 ## v5.26.4 (2026-11-29)
 
 ### Documentation
