@@ -192,8 +192,12 @@ class TestCheckedKLURefactor:
 
     def test_a_zero_pivot_is_not_a_growth_error(self):
         k = ms.klu(self.mat(self.A0), scale=False)
+        # A0's pattern, with the kept pivot stored as an explicit 0.0:
+        # sp.csr_matrix from a dense array would drop it.
+        zero = sp.csr_matrix(([0.0, 1.0, 1.0, 1.0], [0, 1, 0, 1], [0, 2, 4]), shape=(2, 2))
+        assert zero.nnz == 4
         with pytest.raises(RuntimeError, match="zero pivot") as info:
-            k.refactor(self.mat([[0.0, 1.0], [1.0, 1.0]]), min_rgrowth=1e-8)
+            k.refactor(ms.from_scipy(zero), min_rgrowth=1e-8)
         assert not isinstance(info.value, ms.GrowthError)
 
     def test_f32(self):
