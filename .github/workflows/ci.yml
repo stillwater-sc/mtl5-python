@@ -3,8 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+    # Session logs and design notes are not on the site and hold no code:
+    # a change to them alone runs nothing.
+    paths-ignore:
+      - 'docs/sessions/**'
+      - 'docs/designs/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/sessions/**'
+      - 'docs/designs/**'
 
 jobs:
   lint:
