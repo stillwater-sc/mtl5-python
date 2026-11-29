@@ -21,6 +21,12 @@ name: Build wheels
 on:
   push:
     branches: [main]
+    # Session logs and design notes (off the site, no code) release nothing:
+    # their commits are docs:, which semantic-release doesn't bump for. A
+    # releasing commit confined to these paths would wait for the next push.
+    paths-ignore:
+      - 'docs/sessions/**'
+      - 'docs/designs/**'
   release:
     types: [published]
   workflow_dispatch:
