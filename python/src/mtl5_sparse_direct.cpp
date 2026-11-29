@@ -301,13 +301,15 @@ struct KLU {
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
 
-/// Shared solve body: run the factorization's triangular solves on a copy of b.
-template <typename Fac, typename T>
+/// Shared solve body: run the factorization's triangular solves on a copy of b,
+/// for A x = b, or for A^T x = b when Transpose is set.
+template <typename Fac, typename T, bool Transpose = false>
 VectorView<T> solve_with(const Fac& fac, std::shared_mutex& mtx, std::size_t n,
                          const double* bp, std::size_t blen) {
+    const char* what = Transpose ? "solve_transpose" : "solve";
     if (blen != n)
         throw std::invalid_argument(
-            "solve: RHS length " + std::to_string(blen) +
+            std::string(what) + ": RHS length " + std::to_string(blen) +
             " does not match factor size " + std::to_string(n));
     mtl::vec::dense_vector<T> x(n);
     {
@@ -315,10 +317,38 @@ VectorView<T> solve_with(const Fac& fac, std::shared_mutex& mtx, std::size_t n,
         std::shared_lock lock(mtx);   // after the GIL is released: see FactorLock
         mtl::vec::dense_vector<T> b(n);
         for (std::size_t i = 0; i < n; ++i) b[i] = static_cast<T>(bp[i]);
-        fac.solve(x, b);
+        if constexpr (Transpose) fac.solve_transpose(x, b);
+        else                     fac.solve(x, b);
     }
     return VectorView<T>(std::move(x));
 }
+
+/// Shared condest body: MTL5's klu_condest-style estimate, without the GIL.
+template <typename Fac, typename SMat>
+double condest_with(const Fac& fac, std::shared_mutex& mtx, const SMat& A) {
+    double c;
+    {
+        nogil guard;
+        std::shared_lock lock(mtx);   // after the GIL is released: see FactorLock
+        c = static_cast<double>(fac.condest(A));
+    }
+    return c;
+}
+
+const char* const kSolveTransposeDoc =
+    "Solve ``A^T x = b`` (the transpose, not the conjugate transpose) with the "
+    "stored factors (MTL5 issue 946): an adjoint or sensitivity solve, at the "
+    "cost of a solve. A is the matrix last factored or refactored.";
+
+const char* const kCondestDoc =
+    "An estimate of the 1-norm condition number ``||A||_1 ||inv(A)||_1``, as "
+    "SuiteSparse's klu_condest (MTL5 issue 946): Hager's method with Higham's "
+    "refinements, from at most 11 solves with A and its transpose, so about the "
+    "cost of a few solves. A lower bound, exact or within a factor of 3 in "
+    "practice. A must be the matrix last factored or refactored. Unlike rcond(), "
+    "it is a condition number: a value near 1 / eps of the element type means "
+    "the solve may have no correct digits. 1.0 for n = 0; NaN if A or a solve "
+    "holds a NaN. Raises ValueError if A is not n x n.";
 
 template <typename T>
 void register_sparse_lu(nb::module_& m) {
@@ -424,6 +454,15 @@ void register_sparse_lu(nb::module_& m) {
                                      nb::device::cpu> b) {
             return solve_with<fact::lu_numeric<T>, T>(s.num, s.mtx, s.n, b.data(), b.shape(0));
         }, "b"_a, "Solve A x = b using the stored factors")
+        .def("solve_transpose", [](const Wrap& s,
+                                   nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
+                                               nb::device::cpu> b) {
+            return solve_with<fact::lu_numeric<T>, T, /*Transpose=*/true>(
+                s.num, s.mtx, s.n, b.data(), b.shape(0));
+        }, "b"_a, kSolveTransposeDoc)
+        .def("condest", [](const Wrap& s, const SMat& A) {
+            return condest_with(s.num, s.mtx, A);
+        }, "A"_a, kCondestDoc)
         .def("refactor", [](Wrap& s, const SMat& A) {
             if (A.num_rows() != s.n || A.num_cols() != s.n)
                 throw std::invalid_argument(
@@ -600,6 +639,15 @@ void register_klu(nb::module_& m) {
                                      nb::device::cpu> b) {
             return solve_with<fact::klu_numeric<T>, T>(s.num, s.mtx, s.n, b.data(), b.shape(0));
         }, "b"_a, "Solve A x = b by block back-substitution")
+        .def("solve_transpose", [](const Wrap& s,
+                                   nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
+                                               nb::device::cpu> b) {
+            return solve_with<fact::klu_numeric<T>, T, /*Transpose=*/true>(
+                s.num, s.mtx, s.n, b.data(), b.shape(0));
+        }, "b"_a, kSolveTransposeDoc)
+        .def("condest", [](const Wrap& s, const SMat& A) {
+            return condest_with(s.num, s.mtx, A);
+        }, "A"_a, kCondestDoc)
         .def("refactor", [](Wrap& s, const SMat& A) {
             if (A.num_rows() != s.n || A.num_cols() != s.n)
                 throw std::invalid_argument(

@@ -41,6 +41,26 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`condest(A)` and `solve_transpose(b)` on `splu` and `klu`**, MTL5 issue
+  946's remaining checks, after #188's `rcond()` and `rgrowth`.
+  - `condest(A)` estimates the 1-norm condition number ‖A‖₁‖A⁻¹‖₁, as
+    SuiteSparse's `klu_condest`: Hager's method with Higham's refinements, in
+    at most 11 solves. It is a lower bound, and the tests check it against
+    NumPy's exact κ₁: equal on the order-200 1-D Laplacian (2.02·10⁴), and
+    within a factor of 3 on the unsymmetric and block-reducible matrices. It
+    is scale-invariant down to entries of 10⁻²⁰⁰.
+  - Unlike `rcond()`, it is a condition number. A unit upper bidiagonal
+    matrix with −2 above the diagonal has `rcond() == 1` and κ₁ ≈ 3.2·10⁹ at order 30,
+    and `condest` finds it.
+  - `solve_transpose(b)` solves Aᵀx = b, the transpose, not the conjugate
+    transpose: the solve `condest` needs, and the one an adjoint or
+    sensitivity solve needs. For KLU, the row scaling is undone.
+  - The diagnostics guide now reports the condition estimate of its singular
+    Neumann Laplacian (about 10¹⁷), and its checklist names `condest(A)` as
+    the follow-up to a small pivot ratio.
+  - Not bound: MTL5's checked refactor, `native_klu_refactor(A, prev,
+    {.min_rgrowth = g})`. `rgrowth()` after `refactor()` does the same check.
+
 - **`rcond()` and the reciprocal pivot growth on `splu` and `klu`** (#188),
   MTL5 #951's SuiteSparse-style checks.
   - `rcond()` is the smallest pivot over the largest, as `klu_rcond`. For KLU,

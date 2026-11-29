@@ -233,18 +233,21 @@ F = ms.splu(L)
 pivots = np.abs(ms.to_scipy(F.U).diagonal())
 pivot_ratio = F.rcond()  # min / max |u_kk|
 assert pivot_ratio == pivots.min() / pivots.max()
+kappa = F.condest(ms.from_scipy(L))  # ||L||_1 ||L^-1||_1, estimated
 x = F.solve(np.ones(n)).to_numpy()
 print(report(F))
 print(f"smallest / largest pivot: {pivot_ratio:.1e}")
+print(f"condition estimate:       {kappa:.1e}")
 print(f"max |x| for b = ones:     {np.abs(x).max():.1e}")
 
 assert F.num_perturbed == 0
 assert pivot_ratio < 1e-12
+assert kappa > 1e15
 assert np.abs(x).max() > 1e12
 ```
 
 The factor reports `num_perturbed=0`, and `solve` returns a vector of size
-10¹⁶ for a right-hand side of ones. Two cheap checks flag it:
+10¹⁶ for a right-hand side of ones. Three cheap checks flag it:
 
 - **The pivot ratio.** `F.rcond()` is the smallest pivot over the largest,
   as SuiteSparse's `klu_rcond`, on `splu` and `klu`. For `supernodal_lu`,
@@ -255,6 +258,13 @@ The factor reports `num_perturbed=0`, and `solve` returns a vector of size
   conditioned, has pivots from 1 to 2⁵⁹ under partial pivoting. A large ratio
   does not prove good conditioning either. When the ratio is small, estimate
   the condition number before concluding anything.
+- **The condition estimate.** `F.condest(A)` estimates the 1-norm condition
+  number ‖A‖₁‖A⁻¹‖₁, as SuiteSparse's `klu_condest`, on `splu` and `klu`.
+  It takes at most 11 solves with A and Aᵀ (`solve_transpose`), so it costs
+  a few solves, not an inverse. The estimate is a lower bound, exact or
+  within a factor of 3 in practice. Here it is about 10¹⁷, past 1/ε for
+  float64: the solve may have no correct digits, which is what an exactly
+  singular matrix in rounding looks like.
 - **A small `pivot_perturb` as a detector.** It compares each pivot with
   the largest entry of its own column, so it catches a pivot that has
   cancelled. It does not catch a badly scaled matrix: in diag(1, 10⁻¹⁶)
@@ -524,8 +534,8 @@ After a factorization, and before trusting its solve:
    `ms.to_scipy(F.U).diagonal()` for `supernodal_lu`, and from `diagonal()`
    for `ldlt` and `supernodal_ldlt`. A ratio near
    the unit roundoff is a warning, whether or not anything raised. Follow it
-   up with a condition estimate, because the ratio alone does not establish
-   singularity. On the LU factorizations (`splu`, `klu`, `supernodal_lu`),
+   up with a condition estimate, `condest(A)` for `splu` and `klu`, because
+   the ratio alone does not establish singularity. On the LU factorizations (`splu`, `klu`, `supernodal_lu`),
    a quick detector is a small `pivot_perturb`, then reading `num_perturbed`.
    It flags pivots that cancelled within their column; a count of zero does
    not rule out a badly scaled or ill-conditioned matrix.
