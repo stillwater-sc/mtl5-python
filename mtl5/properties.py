@@ -478,9 +478,10 @@ def growth_factor(A, dtype: str = "f64") -> float:
     and both maxima are taken of the format's values: the rounded A, and U.
     This is ρ_U, a lower bound on Wilkinson's growth factor ρ, which takes
     the largest entry at every step of the elimination: an intermediate entry
-    can exceed every entry of the final U. Partial pivoting keeps |lᵢⱼ| ≤ 1,
-    and ρ ≤ 2ⁿ⁻¹; Wilkinson's matrix (ones on the diagonal and in the last
-    column, −1 below the diagonal) attains it, with ρ_U = ρ.
+    can exceed every entry of the final U. Partial pivoting keeps every entry
+    of L at most 1 in magnitude, and ρ ≤ 2ⁿ⁻¹. Wilkinson's matrix (ones on
+    the diagonal and in the last column, −1 below the diagonal) attains it,
+    with ρ_U = ρ.
 
     It is 1.0 for an empty matrix, and infinite if an entry of U overflows
     the format. :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is
