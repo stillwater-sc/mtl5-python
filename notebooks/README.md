@@ -35,6 +35,7 @@ index.
 | Notebook | Ports | What it covers |
 |---|---|---|
 | `examples/basics.ipynb` | `intro/hello_mtl5`, `phase01_core_types/vectors_and_matrices`, `phase02_basic_operations/*` | Containers over NumPy memory, norms and their unit balls, products, and dense against sparse storage. |
+| `examples/leontief.ipynb` | `phase01_core_types/leontief_economy` | Leontief's input–output economy solved as rounds of production; copies, `is_view` and storage order; the residual shrinking by ρ(A) each round. |
 | `examples/views.ipynb` | `phase07_sparse_formats/structured_views`, `phase10_matrix_views/*` | Triangular, banded, Hermitian and mapped views; triangular solves; permutations as index vectors; block-diagonal systems. |
 | `examples/backends.ipynb` | `phase09_advanced_types/blas_dispatch` | What the build dispatches to, and `mtl5.matmul` against NumPy's BLAS. |
 | `examples/factorizations.ipynb` | `phase05_dense_decompositions/*` | LU, Cholesky and QR on one system; Cholesky refusing an indefinite matrix, and LDLᵀ's inertia; a polynomial fit by QR and by the normal equations, against a quad-double reference. |

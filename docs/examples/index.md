@@ -24,6 +24,7 @@ against.
 :caption: First steps
 
 ../notebooks/examples/basics
+../notebooks/examples/leontief
 ../notebooks/examples/views
 ../notebooks/examples/backends
 ```
@@ -72,7 +73,7 @@ against.
 | [`intro/hello_mtl5.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/intro/hello_mtl5.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
 | [`phase01_core_types/vectors_and_matrices.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase01_core_types/vectors_and_matrices.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
 | [`phase01_core_types/concepts_and_traits.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase01_core_types/concepts_and_traits.cpp) | Not ported: C++20 concepts are compile-time checks |
-| [`phase01_core_types/leontief_economy.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase01_core_types/leontief_economy.cpp) | Not ported yet: the Neumann-series solve of a Leontief economy; the containers are in [Basics](../notebooks/examples/basics.ipynb) |
+| [`phase01_core_types/leontief_economy.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase01_core_types/leontief_economy.cpp) | [Leontief's economy](../notebooks/examples/leontief.ipynb) |
 | [`phase01_core_types/kirchhoff_network.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase01_core_types/kirchhoff_network.cpp) | Not ported yet: the Wheatstone bridge; stamp assembly and the CRS arrays are in [Sparse formats](../notebooks/examples/sparse_formats.ipynb) |
 | [`phase02_basic_operations/norms_and_products.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_basic_operations/norms_and_products.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
 | [`phase02_basic_operations/matrix_arithmetic.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_basic_operations/matrix_arithmetic.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
