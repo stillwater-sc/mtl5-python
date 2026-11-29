@@ -820,6 +820,15 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **Examples: Leontief's economy** (`notebooks/examples/leontief.ipynb`, for
+  #186), the port of MTL5 5.26's example 1A. It solves (I − A)x = d as rounds
+  of production, x = d + Ad + A²d + …, with `mtl5.matvec` and `+=`. The
+  rounds reach a 10⁻¹⁰ residual in 30 steps, each shrinking it by ρ(A) =
+  0.48, and the result agrees with `mtl5.solve`. The C++ example's points
+  about the containers come out differently in Python: assignment only binds
+  a name, `copy()` makes an owning copy, `is_view` tells them apart, and
+  `mtl5.matrix` refuses a column-major array rather than copying it.
+
 - **Session log for 2026-11-27 and 2026-11-28** (`docs/sessions/2026-11-28.md`):
   #166 from tracking issue to its last checkbox (#167 to #180), the
   measurement corrections found in review, the seven review rounds of
