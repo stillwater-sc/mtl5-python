@@ -337,6 +337,10 @@ class TestGrowthFactor:
             P.growth_factor(np.array([[1.0, np.nan], [0.0, 1.0]]))
         with pytest.raises(ValueError, match="zero"):
             P.growth_factor(np.zeros((3, 3)))
+        with pytest.raises(ValueError, match="overflows f32"):
+            P.growth_factor(np.array([[1e40]]), "f32")  # inf / inf would be NaN
+        with pytest.raises(ValueError, match="zero"):
+            P.growth_factor(np.array([[1e-50]]), "f32")
         with pytest.raises(ValueError, match="unknown dtype"):
             P.growth_factor(np.eye(2), "f128")
         with pytest.raises(RuntimeError, match="singular"):

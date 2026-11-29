@@ -484,8 +484,8 @@ def growth_factor(A, dtype: str = "f64") -> float:
 
     It is 1.0 for an empty matrix, and infinite if U overflows the format.
     :func:`mtl5.lu` raises ``RuntimeError`` for a matrix it finds singular
-    (an exactly zero pivot), and ``ValueError`` is raised for an A that is all
-    zero or not finite.
+    (an exactly zero pivot), and ``ValueError`` is raised for an A that is not
+    finite, or is not finite or all zero once rounded to the format.
     """
     _check_dtype(dtype)
     A = _square(A)
@@ -494,7 +494,10 @@ def growth_factor(A, dtype: str = "f64") -> float:
     if A.shape[0] == 0:
         return 1.0
     Af = mtl5.convert(A, dtype)
-    amax = np.abs(np.asarray(Af.to_numpy(), dtype=np.float64)).max()
+    a = np.asarray(Af.to_numpy(), dtype=np.float64)
+    if not np.isfinite(a).all():
+        raise ValueError(f"A overflows {dtype}: it is not finite in the format")
+    amax = np.abs(a).max()
     if amax == 0:
         raise ValueError(f"A is zero in {dtype}, so its growth factor is undefined")
     U = np.asarray(mtl5.lu(Af).U.to_numpy(), dtype=np.float64)
