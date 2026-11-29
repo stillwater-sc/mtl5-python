@@ -345,6 +345,18 @@ class TestGrowthFactor:
             P.growth_factor(np.eye(2), "f128")
         with pytest.raises(RuntimeError, match="singular"):
             P.growth_factor(np.array([[1.0, 2.0], [2.0, 4.0]]))
+        # Finite in f32, but the second pivot overflows to inf - inf = NaN.
+        A = 2e38 * np.array([[1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [-1.0, 1.0, 0.0]])
+        with pytest.raises(RuntimeError, match="pivot"):
+            P.growth_factor(A, "f32")
+
+    def test_a_nan_in_u_reads_as_overflow(self, monkeypatch):
+        # inf - inf off the pivots leaves a NaN in U, which max() would return.
+        class Factor:
+            U = mtl5.matrix(np.array([[1.0, np.nan], [0.0, np.inf]]))
+
+        monkeypatch.setattr(mtl5, "lu", lambda A: Factor())
+        assert P.growth_factor(np.eye(2)) == np.inf
 
 
 class TestSpectra:

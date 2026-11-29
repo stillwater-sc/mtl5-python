@@ -482,9 +482,10 @@ def growth_factor(A, dtype: str = "f64") -> float:
     and ρ ≤ 2ⁿ⁻¹; Wilkinson's matrix (ones on the diagonal and in the last
     column, −1 below the diagonal) attains it, with ρ_U = ρ.
 
-    It is 1.0 for an empty matrix, and infinite if U overflows the format.
-    :func:`mtl5.lu` raises ``RuntimeError`` for a matrix it finds singular
-    (an exactly zero pivot), and ``ValueError`` is raised for an A that is not
+    It is 1.0 for an empty matrix, and infinite if an entry of U overflows
+    the format. :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is
+    unusable: exactly zero (a matrix it finds singular), or itself overflowed
+    to inf or NaN. And ``ValueError`` is raised for an A that is not
     finite, or is not finite or all zero once rounded to the format.
     """
     _check_dtype(dtype)
@@ -501,6 +502,10 @@ def growth_factor(A, dtype: str = "f64") -> float:
     if amax == 0:
         raise ValueError(f"A is zero in {dtype}, so its growth factor is undefined")
     U = np.asarray(mtl5.lu(Af).U.to_numpy(), dtype=np.float64)
+    if not np.isfinite(U).all():
+        # A is finite in the format, so an inf in U, or a NaN made from one
+        # (inf - inf), is overflow: the growth exceeds the format's range.
+        return float("inf")
     return float(np.abs(U).max() / amax)
 
 
