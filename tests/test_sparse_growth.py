@@ -206,6 +206,17 @@ class TestCheckedKLURefactor:
             k.refactor(self.mat([[1e-6, 1.0], [1.0, 1.0]], np.float32), min_rgrowth=1e-4)
         assert info.value.rgrowth == pytest.approx(1e-6, rel=1e-3)
 
+    def test_f32_rounds_the_threshold_up(self):
+        # 1.00000001 is 1.0 in float32, which a growth of exactly 1 passes.
+        k = ms.klu(self.mat(self.A0, np.float32), scale=False)
+        assert k.rgrowth() == 1.0
+        with pytest.raises(ms.GrowthError):
+            k.refactor(self.mat(self.A0, np.float32), min_rgrowth=1.00000001)
+        # 1e-50 is 0 in float32, which would check nothing and accept NaN.
+        with pytest.raises(ms.GrowthError):
+            k.refactor(self.mat([[np.nan, 1.0], [1.0, 1.0]], np.float32), min_rgrowth=1e-50)
+        assert k.rgrowth() == 1.0
+
     @pytest.mark.parametrize("bad", [-1e-8, float("nan")])
     def test_rejects_a_bad_threshold(self, bad):
         k = ms.klu(self.mat(self.A0), scale=False)

@@ -38,8 +38,10 @@
 #include <mtl/sparse/ordering/nested_dissection.hpp>
 #include <mtl/sparse/ordering/rcm.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -322,6 +324,17 @@ VectorView<T> solve_with(const Fac& fac, std::shared_mutex& mtx, std::size_t n,
         else                     fac.solve(x, b);
     }
     return VectorView<T>(std::move(x));
+}
+
+/// `t` in T, rounded up when T is narrower than double, so that a check
+/// against it is never weaker than the one asked for: 1.00000001 must not
+/// become float's 1.0, which a growth of exactly 1 passes, nor 1e-50 its 0,
+/// which turns the check off.
+template <typename T>
+T threshold_at_least(double t) {
+    T r = static_cast<T>(t);
+    if (static_cast<double>(r) < t) r = std::nextafter(r, std::numeric_limits<T>::infinity());
+    return r;
 }
 
 /// Shared condest body: MTL5's klu_condest-style estimate, without the GIL.
@@ -663,7 +676,7 @@ void register_klu(nb::module_& m) {
             // throws klu_growth_error before it is returned, so a rejected
             // refactor leaves s.num as it was, still solvable with the old values.
             fact::klu_refactor_options<T> opt;
-            opt.min_rgrowth = static_cast<T>(min_rgrowth);
+            opt.min_rgrowth = threshold_at_least<T>(min_rgrowth);
             auto fresh = fact::native_klu_refactor(A, s.num, opt);
             s.num = std::move(fresh);
         }, "A"_a, "min_rgrowth"_a = 0.0,
