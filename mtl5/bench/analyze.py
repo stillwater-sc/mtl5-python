@@ -961,21 +961,60 @@ def tracking_check(db, machine: str | None = None):
     return pd.DataFrame(rows)
 
 
+def _step_between(hist, cps, entry: str, base_run: str, new_run: str):
+    """Whether the trend has a step between two runs of one entry's history.
+
+    ``hist`` is the entry's trend frame and ``cps`` the change points of
+    :func:`mtl5.bench.trends.change_points` on it. Each run is located at its
+    own point and segment (by :func:`mtl5.bench.trends._assign`, which
+    numbers them), so a commit that has a point in two stretches of the
+    series is not mistaken for the other one. Returns None when either run is
+    not in the history, else ``(series_break, change_point)``: the largest
+    change point after the first run's point and at or before the second's,
+    or None.
+    """
+    import math
+
+    from . import trends as tr
+
+    d = tr._assign(hist)
+    where = {
+        run: (int(seg), int(pt)) for run, seg, pt in zip(d["run_id"], d["_segment"], d["_point"])
+    }
+    if base_run not in where or new_run not in where:
+        return None
+    (seg_b, pt_b), (seg_n, pt_n) = where[base_run], where[new_run]
+    if seg_b != seg_n:
+        return True, None
+    # change_points' index counts the points of its segment, in order.
+    seg_points = sorted(set(d.loc[d["_segment"] == seg_b, "_point"].astype(int)))
+    c = cps[(cps["entry_id"] == entry) & (cps["segment"] == seg_b)]
+    after = c["index"].map(lambda i: seg_points[int(i)])
+    c = c[(after > pt_b) & (after <= pt_n)]
+    if c.empty:
+        return False, None
+    return False, c.loc[c["ratio"].map(lambda x: abs(math.log(x))).idxmax()]
+
+
 def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.02):
     """MTL5's tracking verdicts beside :mod:`mtl5.bench.trends`' change points.
 
     One row per entry that one of ``machine``'s tracking reports compared
     (in both sessions, with a timing and a passed check), for each run of the
-    report whose two sessions are complete runs. MTL5 calls an entry
-    ``mtl5_outside`` when its ratio, new / baseline ``median_s``
-    (``mtl5_ratio``), is outside the entry band. The trend side is the
-    entry's whole ``median_s`` history on the machine at the run's label and
-    thread count, with :func:`mtl5.bench.trends.change_points` at ``k`` and
-    ``min_effect``: ``trend_change`` is true when a change point falls after
-    the baseline session's commit and at or before the new session's, and
-    ``trend_ratio``, ``trend_t`` and ``trend_kind`` describe it (the largest,
-    if several do). ``series_break`` marks an entry whose series key changed
-    between the two commits, where the trend compares nothing. ``agrees`` is
+    report whose two sessions are complete runs. ``mtl5_outside`` is the
+    report's own classification: the entry is in its list of entries outside
+    the entry band. ``ratio`` is new / baseline ``median_s`` recomputed from
+    the two runs, which :func:`tracking_check` compares with the report. The
+    trend side is the entry's whole ``median_s`` history on the machine at
+    the run's label and thread count, with
+    :func:`mtl5.bench.trends.change_points` at ``k`` and ``min_effect``:
+    ``trend_change`` is true when a change point falls after the baseline
+    session's point and at or before the new session's, and ``trend_ratio``,
+    ``trend_t`` and ``trend_kind`` describe it (the largest, if several do).
+    Each session's point is the one its own run belongs to, so a commit that
+    recurs in the history is not confused with its other point.
+    ``series_break`` marks an entry whose two sessions lie in different
+    stretches of the series, where the trend compares nothing. ``agrees`` is
     ``mtl5_outside == trend_change``, missing across a break.
 
     The two need not agree, and the frame is for seeing where they don't.
@@ -1000,9 +1039,6 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
             ratios, outside, _, _ = _compare_sessions(base, new, r.entry_band_pct)
             if not ratios:
                 continue
-            base_commit = con.execute(
-                "SELECT git_commit FROM runs WHERE run_id = ?", [r.baseline_run_id]
-            ).fetchone()[0]
             hist = trend(
                 con,
                 r.machine_dir,
@@ -1011,51 +1047,40 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
                 label=r.label,
                 threads=int(r.threads),
             )
-            pts = tr.points(hist)
             cps = tr.change_points(hist, k=k, min_effect=min_effect)
+            listed = {
+                e
+                for (e,) in con.execute(
+                    "SELECT entry_id FROM tracking_outside WHERE report_id = ? AND run = ?",
+                    [r.report_id, r.run],
+                ).fetchall()
+            }
             for e, ratio in ratios.items():
-                p = pts[pts["entry_id"] == e]
-                at = {c: i for c, i in zip(p["git_commit"], p["point"])}
-                seg = dict(zip(p["git_commit"], p["segment"]))
+                step = _step_between(
+                    hist[hist["entry_id"] == e], cps, e, r.baseline_run_id, r.new_run_id
+                )
+                if step is None:
+                    continue  # not in the trend: a result the trend view excludes
+                broken, best = step
                 row = {c: getattr(r, c) for c in _TRACKING_ID}
                 row.update(
                     {
                         "entry_id": e,
-                        "mtl5_ratio": ratio,
-                        "mtl5_outside": e in outside,
-                        "series_break": False,
-                        "trend_change": False,
-                        "trend_ratio": math.nan,
-                        "trend_t": math.nan,
-                        "trend_kind": "",
+                        "ratio": ratio,
+                        "mtl5_outside": e in listed,
+                        "series_break": broken,
+                        "trend_change": best is not None,
+                        "trend_ratio": math.nan if best is None else best["ratio"],
+                        "trend_t": math.nan if best is None else best["t"],
+                        "trend_kind": "" if best is None else best["kind"],
                     }
                 )
-                if base_commit not in at or r.git_commit not in at:
-                    # Not in the trend: a result the trend view excludes.
-                    continue
-                if seg[base_commit] != seg[r.git_commit]:
-                    row.update({"series_break": True, "agrees": None})
-                    rows.append(row)
-                    continue
-                lo, hi = at[base_commit], at[r.git_commit]
-                c = cps[(cps["entry_id"] == e) & cps["after"].isin(list(at))]
-                c = c[c["after"].map(lambda a: lo < at[a] <= hi)]
-                if not c.empty:
-                    best = c.loc[c["ratio"].map(lambda x: abs(math.log(x))).idxmax()]
-                    row.update(
-                        {
-                            "trend_change": True,
-                            "trend_ratio": best["ratio"],
-                            "trend_t": best["t"],
-                            "trend_kind": best["kind"],
-                        }
-                    )
-                row["agrees"] = row["mtl5_outside"] == row["trend_change"]
+                row["agrees"] = None if broken else row["mtl5_outside"] == row["trend_change"]
                 rows.append(row)
     cols = [
         *_TRACKING_ID,
         "entry_id",
-        "mtl5_ratio",
+        "ratio",
         "mtl5_outside",
         "series_break",
         "trend_change",

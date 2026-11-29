@@ -158,7 +158,7 @@ class TestTrackingTrends:
             con.execute("SELECT entry_id FROM tracking_outside WHERE run = 'native-t1'").fetchall()
         )
         assert set(f.loc[f["mtl5_outside"], "entry_id"]) == {e for (e,) in listed}
-        assert ((f["mtl5_ratio"] - 1).abs() > 0.10).eq(f["mtl5_outside"]).all()
+        assert ((f["ratio"] - 1).abs() > 0.10).eq(f["mtl5_outside"]).all()
 
     def test_the_trend_side(self, con):
         f = analyze.tracking_trends(con, "i7-12700k")
@@ -166,10 +166,25 @@ class TestTrackingTrends:
         flagged = f[f["trend_change"]]
         assert not flagged.empty
         # A change point between the two commits measures the same step.
-        assert (flagged["trend_ratio"] / flagged["mtl5_ratio"]).between(0.8, 1.25).all()
+        assert (flagged["trend_ratio"] / flagged["ratio"]).between(0.8, 1.25).all()
         assert set(flagged["trend_kind"]) <= {"regression", "improvement"}
         assert flagged["trend_t"].abs().ge(4).all()
         assert f.loc[~f["trend_change"], "trend_ratio"].isna().all()
+
+    def test_mtl5_outside_is_the_reports_not_the_recomputation(self, root):
+        # An edited run moves an entry outside the band. The report did not
+        # list it, and mtl5_outside says what the report said.
+        doc = json.loads((root / NEW).read_text())
+        r = next(x for x in doc["results"] if x["op"] == "dot" and x["dtype"] == "f64")
+        for k in ("min_s", "p10_s", "p25_s", "median_s", "p75_s", "p90_s", "max_s"):
+            if isinstance(r.get(k), (int, float)):
+                r[k] = r[k] * 1.2
+        (root / NEW).write_text(json.dumps(doc))
+        con, _ = bench.ingest(root, time_from_git=False)
+        f = analyze.tracking_trends(con, "i7-12700k").set_index("entry_id")
+        edited = f.loc[next(e for e in f.index if e.startswith("blas1/dot/f64/"))]
+        assert edited["ratio"] > 1.1
+        assert not edited["mtl5_outside"]
 
     def test_a_stricter_threshold_flags_fewer(self, con):
         loose = analyze.tracking_trends(con, "i7-12700k")["trend_change"].sum()
@@ -177,3 +192,66 @@ class TestTrackingTrends:
         assert strict < loose
         none = analyze.tracking_trends(con, "i7-12700k", min_effect=math.inf)
         assert not none["trend_change"].any()
+
+
+def _history(rows):
+    """A trend frame: (run_id, commit, series_key, value) in time order."""
+    return pd.DataFrame(
+        {
+            "entry_id": "e",
+            "run_id": [r[0] for r in rows],
+            "git_commit": [r[1] for r in rows],
+            "series_key": [r[2] for r in rows],
+            "value": [r[3] for r in rows],
+            "run_timestamp": pd.date_range("2026-11-01", periods=len(rows), freq="D"),
+            "metric": "median_s",
+        }
+    )
+
+
+class TestStepBetween:
+    """Each session is located at its own point, not at its commit's."""
+
+    def test_a_commit_in_two_stretches_of_the_series(self):
+        # A and B in series X, then A rerun in series Y, then C in Y. The
+        # baseline is A's X session and the new one C's: they cross the break.
+        # By commit, A's last point (in Y) would put both in one stretch.
+        hist = _history(
+            [
+                ("a1", "A", "X", 1.00),
+                ("a2", "A", "X", 1.01),
+                ("b1", "B", "X", 1.00),
+                ("b2", "B", "X", 1.01),
+                ("a3", "A", "Y", 2.00),
+                ("a4", "A", "Y", 2.02),
+                ("c1", "C", "Y", 1.00),
+                ("c2", "C", "Y", 1.01),
+            ]
+        )
+        from mtl5.bench import trends as tr
+
+        cps = tr.change_points(hist)
+        assert analyze._step_between(hist, cps, "e", "a1", "c1") == (True, None)
+        broken, best = analyze._step_between(hist, cps, "e", "a3", "c1")
+        assert not broken and best["ratio"] == pytest.approx(0.5, rel=0.02)
+
+    def test_only_the_steps_between_the_two_sessions(self):
+        # A step from A to B, none from B to C: comparing B with C finds none.
+        hist = _history(
+            [
+                ("a1", "A", "X", 1.00),
+                ("a2", "A", "X", 1.01),
+                ("b1", "B", "X", 2.00),
+                ("b2", "B", "X", 2.02),
+                ("c1", "C", "X", 2.00),
+                ("c2", "C", "X", 2.02),
+            ]
+        )
+        from mtl5.bench import trends as tr
+
+        cps = tr.change_points(hist)
+        assert len(cps) == 1
+        assert analyze._step_between(hist, cps, "e", "b1", "c1") == (False, None)
+        broken, best = analyze._step_between(hist, cps, "e", "a2", "c2")
+        assert not broken and best["after"] == "B"
+        assert analyze._step_between(hist, cps, "e", "a1", "gone") is None

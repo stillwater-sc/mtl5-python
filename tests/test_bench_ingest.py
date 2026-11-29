@@ -1201,6 +1201,7 @@ class TestTrackingReports:
             (lambda d: d.update(entry_band_pct=0), "entry_band_pct is not a positive number"),
             (lambda d: d["runs"][0].update(verdict="worse"), "runs[0].verdict is not one of"),
             (lambda d: d["runs"][0].update(entries=-1), "runs[0].entries is not a count"),
+            (lambda d: d["runs"][0].update(skipped=2**63), "runs[0].skipped is not a count"),
             (lambda d: d["runs"][1].update(run=d["runs"][0]["run"]), "appears twice"),
             (lambda d: d["runs"][0]["outside"][0].pop("ratio"), "outside[0].ratio is not a"),
             (lambda d: d.update(runs_not_compared="none"), "runs_not_compared is not a list"),
@@ -1231,6 +1232,24 @@ class TestTrackingReports:
             shutil.copy(tree526 / (TRACK + suffix), tree526 / (copy + suffix))
         con, report = bench.ingest(tree526, time_from_git=False)
         assert _status(report, copy).status == "ingested"
+        assert _status(report, copy).run_id == _status(report, TRACK).run_id
+        assert _scalar(con, "SELECT count(*) FROM tracking_reports") == 1
+
+    def test_the_same_report_added_in_two_commits_is_one_report(self, tree526, monkeypatch):
+        # With git dating, a file outside a timestamp directory hashes with
+        # the commit that added it. A report's identity must not.
+        import importlib
+        from datetime import datetime
+
+        ing = importlib.import_module("mtl5.bench.ingest")  # the package re-exports ingest()
+
+        copy = "i7-12700k/tracking/copy/20261127T125653Z.json"
+        (tree526 / copy).parent.mkdir()
+        for suffix in ("", ".sysinfo"):
+            shutil.copy(tree526 / (TRACK + suffix), tree526 / (copy + suffix))
+        times = {TRACK: datetime(2026, 11, 27), copy: datetime(2026, 11, 28)}
+        monkeypatch.setattr(ing, "_git_add_times", lambda root: (times, None))
+        con, report = bench.ingest(tree526)
         assert _status(report, copy).run_id == _status(report, TRACK).run_id
         assert _scalar(con, "SELECT count(*) FROM tracking_reports") == 1
 

@@ -473,7 +473,10 @@ def _parse_tracking(rel: str, report_id: str, doc: dict, sidecar: str | None) ->
         return f
 
     def count(v: Any, where: str) -> int:
-        need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, f"{where} is not a count")
+        need(
+            isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _INT64[1],
+            f"{where} is not a count",
+        )
         return v
 
     for key in ("machine", "class"):
@@ -1436,12 +1439,15 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             )
             continue
         if doc.get("schema") == _TRACKING_SCHEMA:
-            # The report id is its content and sidecar, as a run's is, so the
-            # same report at a second path is recorded once.
-            if run_id not in known_reports:
+            # The report id is its bytes and its sidecar's only: unlike a run,
+            # a report's path and the commit that added it carry no
+            # provenance, so the same report at a second path, added in
+            # another commit, is recorded once.
+            report_id = _sha256(data, b"\x00" if sidecar is None else b"\x01" + sidecar)[:32]
+            if report_id not in known_reports:
                 try:
                     text = None if sidecar is None else sidecar.decode("utf-8")
-                    parsed = _parse_tracking(rel, run_id, doc, text)
+                    parsed = _parse_tracking(rel, report_id, doc, text)
                 except UnicodeDecodeError:
                     record(
                         FileOutcome(rel, "tracking", "rejected", ["sidecar is not UTF-8"]),
@@ -1452,9 +1458,9 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
                     record(FileOutcome(rel, "tracking", "rejected", [str(exc)]), content_hash)
                     continue
                 reports.append(parsed)
-                known_reports.add(run_id)
+                known_reports.add(report_id)
             o = FileOutcome(rel, "tracking", "ingested", [])
-            o.run_id = run_id
+            o.run_id = report_id
             record(o, content_hash)
             continue
         if "schema" not in doc:
