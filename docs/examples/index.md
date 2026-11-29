@@ -55,6 +55,7 @@ against.
 :caption: Sparse structure
 
 ../notebooks/examples/sparse_formats
+../notebooks/examples/bandwidth
 ../notebooks/examples/fem_assembly
 ../notebooks/examples/circuit_klu
 ```
@@ -80,7 +81,7 @@ against.
 | [`phase02_basic_operations/norms_and_products.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_basic_operations/norms_and_products.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
 | [`phase02_basic_operations/matrix_arithmetic.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_basic_operations/matrix_arithmetic.cpp) | [Basics](../notebooks/examples/basics.ipynb) |
 | [`phase02_views_permutations/durer_magic_square.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_views_permutations/durer_magic_square.cpp) | [Dürer's magic square, through views](../notebooks/examples/durer.ipynb) |
-| [`phase02_views_permutations/bandwidth_reduction.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_views_permutations/bandwidth_reduction.cpp) | Not ported yet: RCM on a shuffled 2-D grid; [FEM assembly and reordering](../notebooks/examples/fem_assembly.ipynb) does the same on a renumbered mesh |
+| [`phase02_views_permutations/bandwidth_reduction.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase02_views_permutations/bandwidth_reduction.cpp) | [Cuthill–McKee: renumbering a mesh](../notebooks/examples/bandwidth.ipynb) |
 | [`phase03_iterative_solvers/heat_equation_1d.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase03_iterative_solvers/heat_equation_1d.cpp) | [Heat and transport in 1D](../notebooks/examples/heat_transport.ipynb) |
 | [`phase03_iterative_solvers/convection_diffusion.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase03_iterative_solvers/convection_diffusion.cpp) | [Heat and transport in 1D](../notebooks/examples/heat_transport.ipynb) |
 | [`phase04_sparse_assembly/laplacian_2d.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase04_sparse_assembly/laplacian_2d.cpp) | [Poisson in 2D, and relaxation](../notebooks/examples/poisson_relaxation.ipynb) |
@@ -120,5 +121,5 @@ against.
 
 The examples that are not ported teach C++ itself (concepts, expression
 templates, compile-time traversal), do what NumPy already does in Python, or
-test the examples' own infrastructure. Those not ported *yet* are new in MTL5
-5.26 or wait on a binding.
+test the examples' own infrastructure. Those not ported *yet* wait on a
+binding.

@@ -820,6 +820,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **Examples: Cuthill–McKee, renumbering a mesh**
+  (`notebooks/examples/bandwidth.ipynb`, for #186), the port of MTL5 5.26's
+  example 2B and the last of #186's four.
+  - **Permutations:** they are index vectors (inverse `np.argsort`,
+    composition `p[q]`). P A Pᵀ comes from SciPy's index arrays, and
+    `mtl5.view.map(A, p, p)` gives the same matrix.
+  - **RCM:** on a shuffled 12 × 12 grid, `mtl5.sparse.rcm` brings the
+    bandwidth from 140 back to 12, and beats the natural numbering's profile,
+    1210 against 1595.
+  - **The index:** the examples index no longer has programs "new in MTL5
+    5.26" waiting for a port.
+
 - **Examples: Dürer's magic square, through views**
   (`notebooks/examples/durer.ipynb`, for #186), the port of MTL5 5.26's
   example 2A.
