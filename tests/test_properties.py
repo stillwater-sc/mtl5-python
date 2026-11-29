@@ -292,6 +292,73 @@ class TestConditioning:
             P.componentwise_cond(np.eye(2), b=np.ones(2))
 
 
+class TestGrowthFactor:
+    @staticmethod
+    def wilkinson(n):
+        W = np.eye(n) - np.tril(np.ones((n, n)), -1)
+        W[:, -1] = 1.0
+        return W
+
+    @pytest.mark.parametrize("n", [2, 5, 20, 40])
+    def test_wilkinson_reaches_two_to_the_n_minus_one(self, n):
+        assert P.growth_factor(self.wilkinson(n)) == 2.0 ** (n - 1)
+
+    def test_identity_and_permutation_have_growth_one(self):
+        assert P.growth_factor(np.eye(7)) == 1.0
+        assert P.growth_factor(np.eye(7)[[3, 0, 6, 1, 5, 2, 4]]) == 1.0
+
+    def test_matches_the_factors(self):
+        A = np.random.default_rng(11).standard_normal((30, 30))
+        U = mtl5.lu(mtl5.matrix(A)).U.to_numpy()
+        assert P.growth_factor(A) == np.abs(U).max() / np.abs(A).max()
+
+    def test_is_scale_invariant_in_float64(self):
+        A = np.random.default_rng(12).standard_normal((12, 12))
+        rho = P.growth_factor(A)
+        for e in (-500, 500):
+            assert P.growth_factor(np.ldexp(A, e)) == rho
+
+    @pytest.mark.parametrize("dtype", ["f32", "posit32", "dd_cascade"])
+    def test_in_another_format(self, dtype):
+        # Wilkinson's matrix is exact in every format, and so is its U, up to 2**(n-1).
+        assert P.growth_factor(self.wilkinson(12), dtype) == 2.0**11
+
+    def test_a_format_that_overflows_reads_infinite(self):
+        # fp16's largest finite value is 65504 < 2**17.
+        assert P.growth_factor(self.wilkinson(18), "fp16") == np.inf
+
+    def test_empty_is_one(self):
+        assert P.growth_factor(np.zeros((0, 0))) == 1.0
+
+    def test_rejects(self):
+        with pytest.raises(ValueError, match="square"):
+            P.growth_factor(np.ones((2, 3)))
+        with pytest.raises(ValueError, match="finite"):
+            P.growth_factor(np.array([[1.0, np.nan], [0.0, 1.0]]))
+        with pytest.raises(ValueError, match="zero"):
+            P.growth_factor(np.zeros((3, 3)))
+        with pytest.raises(ValueError, match="overflows f32"):
+            P.growth_factor(np.array([[1e40]]), "f32")  # inf / inf would be NaN
+        with pytest.raises(ValueError, match="zero"):
+            P.growth_factor(np.array([[1e-50]]), "f32")
+        with pytest.raises(ValueError, match="unknown dtype"):
+            P.growth_factor(np.eye(2), "f128")
+        with pytest.raises(RuntimeError, match="singular"):
+            P.growth_factor(np.array([[1.0, 2.0], [2.0, 4.0]]))
+        # Finite in f32, but the second pivot overflows to inf - inf = NaN.
+        A = 2e38 * np.array([[1.0, 1.0, 1.0], [-1.0, 1.0, 1.0], [-1.0, 1.0, 0.0]])
+        with pytest.raises(RuntimeError, match="pivot"):
+            P.growth_factor(A, "f32")
+
+    def test_a_nan_in_u_reads_as_overflow(self, monkeypatch):
+        # inf - inf off the pivots leaves a NaN in U, which max() would return.
+        class Factor:
+            U = mtl5.matrix(np.array([[1.0, np.nan], [0.0, np.inf]]))
+
+        monkeypatch.setattr(mtl5, "lu", lambda A: Factor())
+        assert P.growth_factor(np.eye(2)) == np.inf
+
+
 class TestSpectra:
     def test_inertia(self):
         assert P.inertia(np.diag([-2.0, 0.0, 3.0, 5.0])) == (2, 1, 1)

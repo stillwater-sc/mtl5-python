@@ -12,8 +12,8 @@ Errors of a computed solution
     :func:`residual`, :func:`backward_error`,
     :func:`componentwise_backward_error`, :func:`solution_error`,
     :func:`forward_error`
-Conditioning
-    :func:`componentwise_cond`
+Conditioning and stability
+    :func:`componentwise_cond`, :func:`growth_factor`
 Spectra
     :func:`inertia`, :func:`ldlt_inertia`, :func:`pseudospectrum`,
     :func:`field_of_values`, :func:`eigenvalue_condition_numbers`,
@@ -48,6 +48,7 @@ __all__ = [
     "solution_error",
     "forward_error",
     "componentwise_cond",
+    "growth_factor",
     "inertia",
     "ldlt_inertia",
     "pseudospectrum",
@@ -468,6 +469,45 @@ def componentwise_cond(A, x=None, b=None) -> float:
 
 # ---------------------------------------------------------------------------
 # Spectra
+
+
+def growth_factor(A, dtype: str = "f64") -> float:
+    """The final-U growth max|U| / max|A| of LU with partial pivoting in ``dtype``.
+
+    A is rounded to the format, factored by :func:`mtl5.lu` in its arithmetic,
+    and both maxima are taken of the format's values: the rounded A, and U.
+    This is ρ_U, a lower bound on Wilkinson's growth factor ρ, which takes
+    the largest entry at every step of the elimination: an intermediate entry
+    can exceed every entry of the final U. Partial pivoting keeps every entry
+    of L at most 1 in magnitude, and ρ ≤ 2ⁿ⁻¹. Wilkinson's matrix (ones on
+    the diagonal and in the last column, −1 below the diagonal) attains it,
+    with ρ_U = ρ.
+
+    It is 1.0 for an empty matrix, and infinite if an entry of U overflows
+    the format. :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is
+    unusable: exactly zero (a matrix it finds singular), or itself overflowed
+    to inf or NaN. And ``ValueError`` is raised for an A that is not
+    finite, or is not finite or all zero once rounded to the format.
+    """
+    _check_dtype(dtype)
+    A = _square(A)
+    if not np.isfinite(A).all():
+        raise ValueError("A must be finite")
+    if A.shape[0] == 0:
+        return 1.0
+    Af = mtl5.convert(A, dtype)
+    a = np.asarray(Af.to_numpy(), dtype=np.float64)
+    if not np.isfinite(a).all():
+        raise ValueError(f"A overflows {dtype}: it is not finite in the format")
+    amax = np.abs(a).max()
+    if amax == 0:
+        raise ValueError(f"A is zero in {dtype}, so its growth factor is undefined")
+    U = np.asarray(mtl5.lu(Af).U.to_numpy(), dtype=np.float64)
+    if not np.isfinite(U).all():
+        # A is finite in the format, so an inf in U, or a NaN made from one
+        # (inf - inf), is overflow: the growth exceeds the format's range.
+        return float("inf")
+    return float(np.abs(U).max() / amax)
 
 
 def inertia(A, tol=None) -> tuple[int, int, int]:

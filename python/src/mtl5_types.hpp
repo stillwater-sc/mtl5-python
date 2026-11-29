@@ -23,9 +23,12 @@
 
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -216,6 +219,39 @@ mtl::mat::dense2D<T> lower_factor(const mtl::mat::dense2D<T>& F, bool unit_diago
         for (std::size_t c = 0; c < n; ++c)
             L(r, c) = c < r ? F(r, c) : (c == r ? (unit_diagonal ? T(1) : F(r, c)) : T(0));
     return L;
+}
+
+// upper_factor -- U from an in-place LU (lu_factor), its upper triangle with
+// the diagonal; the strict lower triangle, which holds L, is zeroed.
+template <typename T>
+mtl::mat::dense2D<T> upper_factor(const mtl::mat::dense2D<T>& F) {
+    const std::size_t n = F.num_rows();
+    mtl::mat::dense2D<T> U(n, n);
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c)
+            U(r, c) = c >= r ? F(r, c) : T(0);
+    return U;
+}
+
+// lu_row_permutation -- lu_factor's interchanges (pivot[k] is the row swapped
+// with row k at step k) as one permutation p[new] = old, so A[p] == L U.
+inline std::vector<std::size_t> lu_row_permutation(const std::vector<std::size_t>& pivot) {
+    std::vector<std::size_t> p(pivot.size());
+    for (std::size_t i = 0; i < p.size(); ++i) p[i] = i;
+    for (std::size_t k = 0; k < pivot.size(); ++k) std::swap(p[k], p[pivot[k]]);
+    return p;
+}
+
+// perm_array -- an index vector (a permutation, or a pivot record) as a NumPy
+// int64 array.
+inline nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>
+perm_array(const std::vector<std::size_t>& p) {
+    const std::size_t n = p.size();
+    int64_t* buf = new int64_t[n];
+    for (std::size_t i = 0; i < n; ++i) buf[i] = static_cast<int64_t>(p[i]);
+    std::size_t shape[1] = { n };
+    nb::capsule owner(buf, [](void* q) noexcept { delete[] static_cast<int64_t*>(q); });
+    return nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(buf, 1, shape, owner);
 }
 
 // ===========================================================================

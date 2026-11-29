@@ -92,17 +92,6 @@ std::vector<std::size_t> permutation_for(const mtl::mat::compressed2D<T>& A,
 // scipy names are not reused here.
 // ---------------------------------------------------------------------------
 
-/// A permutation as a NumPy int64 array.
-inline nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>
-perm_array(const std::vector<std::size_t>& p) {
-    const std::size_t n = p.size();
-    int64_t* buf = new int64_t[n];
-    for (std::size_t i = 0; i < n; ++i) buf[i] = static_cast<int64_t>(p[i]);
-    std::size_t shape[1] = { n };
-    nb::capsule owner(buf, [](void* q) noexcept { delete[] static_cast<int64_t*>(q); });
-    return nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(buf, 1, shape, owner);
-}
-
 /// A vector of factor values as a NumPy float64 array.
 template <typename T>
 nb::ndarray<nb::numpy, double, nb::ndim<1>> f64_array(const std::vector<T>& v) {

@@ -182,6 +182,7 @@ subtracted from a rounded reference.
    solution_error
    forward_error
    componentwise_cond
+   growth_factor
    inertia
    ldlt_inertia
    pseudospectrum

@@ -619,6 +619,19 @@ void register_complex_lu(nb::module_& m) {
             return std::pair<std::size_t, std::size_t>(f.n, f.n);
         })
         .def_prop_ro("dtype", [](const LU&) { return type_suffix<T>(); })
+        .def_prop_ro("L", [](const LU& self) {
+            return MatrixView<T>(lower_factor(self.LU, true));
+        }, "The unit lower triangular factor L of A[perm] = L U, as a new matrix")
+        .def_prop_ro("U", [](const LU& self) {
+            return MatrixView<T>(upper_factor(self.LU));
+        }, "The upper triangular factor U of A[perm] = L U, as a new matrix")
+        .def_prop_ro("pivots", [](const LU& self) { return perm_array(self.pivot); },
+                     nb::rv_policy::move,
+           "The row interchanges, LAPACK's ipiv numbered from 0: step k swapped "
+           "row k with row pivots[k]")
+        .def_prop_ro("perm", [](const LU& self) {
+            return perm_array(lu_row_permutation(self.pivot));
+        }, nb::rv_policy::move, "The row permutation p[new] = old of partial pivoting: A[perm] == L @ U")
         .def("solve", [](const LU& f, const VectorView<T>& b) {
             if (b.vec.size() != f.n)
                 throw std::invalid_argument("b length must match the factorization");
