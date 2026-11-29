@@ -2092,6 +2092,21 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.4 (2026-11-29)
+
+### Documentation
+
+- Session log for the night of 2026-11-28 (#186, #188, #187)
+  ([#196](https://github.com/stillwater-sc/mtl5-python/pull/196),
+  [`b0235ce`](https://github.com/stillwater-sc/mtl5-python/commit/b0235ce5f85ecf10ab3175d6a75b1406ea854d73))
+
+### Features
+
+- **sparse**: Bind condest and solve_transpose on splu and klu
+  ([#197](https://github.com/stillwater-sc/mtl5-python/pull/197),
+  [`ddefa4c`](https://github.com/stillwater-sc/mtl5-python/commit/ddefa4c6481a4e3a9501f212809b291751e0fdae))
+
+
 ## v5.26.3 (2026-11-29)
 
 ### Features
