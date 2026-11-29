@@ -231,7 +231,8 @@ n = L.shape[0]
 
 F = ms.splu(L)
 pivots = np.abs(ms.to_scipy(F.U).diagonal())
-pivot_ratio = pivots.min() / pivots.max()
+pivot_ratio = F.rcond()  # min / max |u_kk|
+assert pivot_ratio == pivots.min() / pivots.max()
 x = F.solve(np.ones(n)).to_numpy()
 print(report(F))
 print(f"smallest / largest pivot: {pivot_ratio:.1e}")
@@ -245,7 +246,9 @@ assert np.abs(x).max() > 1e12
 The factor reports `num_perturbed=0`, and `solve` returns a vector of size
 10¹⁶ for a right-hand side of ones. Two cheap checks flag it:
 
-- **The pivot ratio.** `ms.to_scipy(F.U).diagonal()` holds the pivots. A
+- **The pivot ratio.** `F.rcond()` is the smallest pivot over the largest,
+  as SuiteSparse's `klu_rcond`, on `splu` and `klu`. For `supernodal_lu`,
+  `ms.to_scipy(F.U).diagonal()` holds the pivots. A
   smallest-to-largest ratio near the unit roundoff is a warning, not a proof
   of singularity. The ratio is not a condition number, and it can mislead in
   both directions. Wilkinson's growth example, a 60×60 matrix that is well
@@ -517,10 +520,9 @@ After a factorization, and before trusting its solve:
 
 1. **`num_perturbed`** (LU family). If it is nonzero, the factor is of a
    perturbed matrix: check the refinement's `converged` and `rel_residual`.
-2. **The pivot ratio**, from `ms.to_scipy(F.U).diagonal()` for `splu` and
-   `supernodal_lu`, and from `diagonal()` for `ldlt` and `supernodal_ldlt`.
-   KLU exposes no factors, so for KLU use the detector below, together with
-   a condition estimate. A ratio near
+2. **The pivot ratio**, `rcond()` for `splu` and `klu`, from
+   `ms.to_scipy(F.U).diagonal()` for `supernodal_lu`, and from `diagonal()`
+   for `ldlt` and `supernodal_ldlt`. A ratio near
    the unit roundoff is a warning, whether or not anything raised. Follow it
    up with a condition estimate, because the ratio alone does not establish
    singularity. On the LU factorizations (`splu`, `klu`, `supernodal_lu`),
@@ -528,16 +530,21 @@ After a factorization, and before trusting its solve:
    It flags pivots that cancelled within their column; a count of zero does
    not rule out a badly scaled or ill-conditioned matrix.
    The LDLᵀ factorizations have no `pivot_perturb`; read their diagonal.
-3. **The residual** of the solve you care about, in float64. It is cheap,
+3. **The pivot growth after a `refactor()`**, `rgrowth(A)` for `splu` and
+   `rgrowth()` for `klu`, as SuiteSparse's `klu_rgrowth`. A refactor keeps
+   the pivot sequence chosen for the earlier values. Near 1, the pivots
+   still fit; a tiny value means U's entries grew far past A's, so factor
+   afresh.
+4. **The residual** of the solve you care about, in float64. It is cheap,
    and it is what refinement minimizes. It bounds the forward error only
    through κ (error ≲ κ × residual), so weigh it against the conditioning and
    the accuracy you need.
-4. **`nnz`** against `A.nnz`, and **`nblocks`** or **`nsuper`** for KLU and
+5. **`nnz`** against `A.nnz`, and **`nblocks`** or **`nsuper`** for KLU and
    supernodal LU. These tell you whether the ordering, the threshold and the
    block structure did what you expected. The
    [orderings guide](../notebooks/sparse_direct_orderings) shows what good
    and bad fill look like.
-5. **`dtype` and `accumulator`**, when the factor came from code you did
+6. **`dtype` and `accumulator`**, when the factor came from code you did
    not write. The repr shows the accumulator, and the class name's suffix
    shows the dtype.
 

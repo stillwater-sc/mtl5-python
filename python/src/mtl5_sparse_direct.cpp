@@ -395,6 +395,30 @@ void register_sparse_lu(nb::module_& m) {
             return perm_array(s.num.symbolic.col_perm);
         }, nb::rv_policy::move,
            "Column permutation from the fill-reducing ordering, q[new] = old")
+        .def("rcond", [](const Wrap& s) {
+            std::shared_lock lock(s.mtx);
+            return static_cast<double>(s.num.rcond());
+        }, "min |u_kk| / max |u_kk| over U's diagonal, as SuiteSparse's klu_rcond "
+           "(MTL5 #951). O(n). A crude first check, not a bound on the condition "
+           "number: a small value means the pivots span many orders of magnitude. "
+           "1.0 for n = 0; NaN if a pivot is NaN.")
+        .def("rgrowth", [](const Wrap& s, const SMat& A) {
+            double g;
+            {
+                nogil guard;
+                std::shared_lock lock(s.mtx);   // after the GIL is released: see FactorLock
+                g = static_cast<double>(s.num.rgrowth(A));
+            }
+            return g;
+        }, "A"_a,
+           "The reciprocal pivot growth, as SuiteSparse's klu_rgrowth (MTL5 #951): "
+           "the minimum over U's columns k of max_i |A(i, q[k])| / max_i |U(i, k)|, "
+           "capped at 1. A must be the matrix last factored or refactored. Near 1 "
+           "means the pivots fit A; a tiny value means U's entries grew far past "
+           "A's, as after a refactor() whose new values made a kept pivot small, "
+           "and the solve can't be trusted: factor afresh. O(nnz(A) + nnz(U)). "
+           "1.0 for n = 0; NaN if A or U holds a NaN. Raises ValueError if A is "
+           "not n x n.")
         .def("solve", [](const Wrap& s,
                          nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
                                      nb::device::cpu> b) {
@@ -496,6 +520,27 @@ void register_klu(nb::module_& m) {
             std::shared_lock lock(s.mtx);
             return s.num.num_perturbed;
         }, "Pivots replaced by perturbation across all blocks")
+        .def("rcond", [](const Wrap& s) {
+            std::shared_lock lock(s.mtx);
+            return static_cast<double>(s.num.rcond());
+        }, "min |u_kk| / max |u_kk| over the diagonals of every block's U, as "
+           "SuiteSparse's klu_rcond (MTL5 #951). O(n). A crude first check, not a "
+           "bound on the condition number. 1.0 for n = 0; NaN if a pivot is NaN.")
+        .def("rgrowth", [](const Wrap& s) {
+            double g;
+            {
+                nogil guard;
+                std::shared_lock lock(s.mtx);   // after the GIL is released: see FactorLock
+                g = static_cast<double>(s.num.rgrowth());
+            }
+            return g;
+        }, "The reciprocal pivot growth, as SuiteSparse's klu_rgrowth (MTL5 #951): "
+           "the minimum, over the columns j of every diagonal block, of "
+           "max |B_bb(:, j)| / max |U_b(:, j)|, capped at 1, where B is the "
+           "row-scaled, permuted matrix factored last. Near 1 means the pivots fit "
+           "the values; a tiny value, typically after a refactor() whose new values "
+           "made a kept pivot small, means the solve can't be trusted: factor "
+           "afresh. O(nnz(B) + nnz(U)). 1.0 for n = 0; NaN if B or U holds a NaN.")
         .def_prop_ro("row_perm", [](const Wrap& s) {
             std::shared_lock lock(s.mtx);
             return perm_array(s.num.btf.row_perm);

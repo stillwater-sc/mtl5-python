@@ -26,6 +26,17 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`rcond()` and the reciprocal pivot growth on `splu` and `klu`** (#188),
+  MTL5 #951's SuiteSparse-style checks.
+  - `rcond()` is the smallest pivot over the largest, as `klu_rcond`. For KLU,
+    it runs over every diagonal block's U.
+  - `rgrowth` is the minimum over U's columns of A's largest entry in the
+    column over U's, capped at 1, as `klu_rgrowth`. `splu` takes the matrix
+    last factored or refactored, `F.rgrowth(A)`. `klu` reads its own scaled,
+    permuted B, `F.rgrowth()`.
+  - A tiny `rgrowth` after `refactor()` says that the kept pivots no longer
+    fit the values. The diagnostics guide's checklist and the orderings
+    notebook now show it, and the guide reads the pivot ratio from `rcond()`.
 - **The factors of the dense LU** (#188): `mtl5.lu(A)` now exposes `L` (unit
   lower), `U`, `pivots` and `perm`, for every element type it supports:
   f32, f64, c64, c128 and the Universal formats. `pivots` is LAPACK's
