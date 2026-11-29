@@ -9,6 +9,10 @@ Every frame carries the provenance columns (:data:`PROVENANCE_COLUMNS`): the
 run, its machine, its commit, its time and its provenance tier. The figures'
 provenance footers are computed from them.
 
+MTL5's tracking reports, its own comparison of two sessions, are read by
+:func:`tracking`, recomputed from the runs by :func:`tracking_check`, and set
+beside :mod:`mtl5.bench.trends` by :func:`tracking_trends`.
+
 A database of another schema version is refused with ``ValueError``: it is
 a cache, rebuilt with ``mtl5-bench ingest --rebuild``.
 
@@ -41,6 +45,9 @@ __all__ = [
     "roofline",
     "thread_scaling",
     "rate_vs_size",
+    "tracking",
+    "tracking_check",
+    "tracking_trends",
 ]
 
 #: The columns every frame carries, for the provenance footer.
@@ -737,3 +744,324 @@ def trend(
     df["metric"] = metric
     df["unit"] = METRICS[metric]
     return df.reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# MTL5's tracking reports (mtl5-track/1, MTL5 #962)
+# ---------------------------------------------------------------------------
+
+_TRACKING_ID = ("report_id", "machine", "machine_dir", "baseline_session", "new_session", "run")
+
+
+def _split_run(run: str) -> tuple[str, int | None]:
+    """A tracking run name, ``native-fast-t8``, as its label and thread count."""
+    label, sep, threads = run.rpartition("-t")
+    if sep and threads.isdigit():
+        return label, int(threads)
+    return run, None
+
+
+def tracking(db, machine: str | None = None):
+    """MTL5's tracking reports, one row per (report, run) they compared.
+
+    Each report is MTL5's comparison of two sessions of one machine, at its
+    own bands (``run_band_pct``, ``entry_band_pct``): the median over the
+    run's entries of new / baseline ``median_s``, its ``verdict`` (``slower``
+    or ``faster`` outside the run band, else ``steady``), and the number of
+    entries ``outside`` the entry band. ``baseline_run_id`` and
+    ``new_run_id`` are the two runs it compared, found by their paths in the
+    tree, or missing when that file was not ingested. The provenance columns
+    are the new session's run. ``env_changes`` lists the sidecar keys the
+    report says changed between the sessions besides the commit.
+    """
+    import json
+
+    with _Db(db) as con:
+        df = con.execute(
+            """
+            WITH runfile AS (
+                SELECT f.path, f.run_id FROM current_files f
+                WHERE f.run_id IS NOT NULL AND f.status IN ('ingested', 'incomplete', 'duplicate')
+            )
+            SELECT t.report_id, t.path, t.machine, t.machine_dir, t.class,
+                   t.baseline_session, t.baseline_commit, t.new_session, t.new_commit,
+                   t.run_band_pct, t.entry_band_pct, t.env_changes,
+                   x.run, x.entries, x.skipped, x.median_ratio, x.min_ratio, x.max_ratio,
+                   x.verdict, x.outside,
+                   b.run_id AS baseline_run_id, rb.tier AS baseline_tier,
+                   n.run_id AS run_id, rn.git_commit, rn.run_timestamp, rn.tier
+            FROM current_tracking t
+            JOIN tracking_runs x USING (report_id)
+            LEFT JOIN runfile b
+              ON b.path = t.machine_dir || '/mtl5_bench/' || t.baseline_session || '/'
+                          || x.run || '.json'
+            LEFT JOIN runfile n
+              ON n.path = t.machine_dir || '/mtl5_bench/' || t.new_session || '/'
+                          || x.run || '.json'
+            LEFT JOIN runs rb ON rb.run_id = b.run_id
+            LEFT JOIN runs rn ON rn.run_id = n.run_id
+            WHERE ? IS NULL OR ? IN (t.machine, t.machine_dir)
+            ORDER BY t.machine, t.new_session, x.run
+            """,
+            [machine, machine],
+        ).df()
+        if df.empty and machine is not None:
+            known = [
+                m
+                for (m,) in con.execute(
+                    "SELECT DISTINCT machine FROM current_tracking ORDER BY 1"
+                ).fetchall()
+            ]
+    if df.empty and machine is not None:
+        raise LookupError(
+            f"no tracking report of {machine!r}; machines with one: {', '.join(known) or 'none'}"
+        )
+    df["new_run_id"] = df["run_id"]
+    split = df["run"].map(_split_run)
+    df["label"] = split.map(lambda t: t[0])
+    df["threads"] = split.map(lambda t: t[1])
+    df["env_changes"] = df["env_changes"].map(lambda j: ", ".join(sorted(json.loads(j))))
+    return df.reset_index(drop=True)
+
+
+def _compare_sessions(base, new, entry_band: float):
+    """MTL5's track_sessions.py compare_run, on the results of two runs.
+
+    ``base`` and ``new`` map an entry id to (median_s, check_ok, version),
+    the version None when the file had none (an inferred one is not
+    recorded). The same rules: an entry in only one run, one whose two
+    recorded versions differ, one that failed its check in either run, and
+    one without a timing are not compared.
+    """
+    import statistics
+
+    ratios, outside, skipped = {}, {}, 0
+    for e in sorted(set(base) | set(new)):
+        if e not in base or e not in new:
+            skipped += 1
+            continue
+        (tb, okb, vb), (tn, okn, vn) = base[e], new[e]
+        if vb is not None and vn is not None and vb != vn:
+            skipped += 1
+            continue
+        if not (okb and okn) or tb is None or tn is None:
+            skipped += 1
+            continue
+        r = tn / tb
+        ratios[e] = r
+        if abs(r - 1.0) * 100.0 > entry_band:
+            outside[e] = r
+    med = statistics.median(ratios.values()) if ratios else None
+    return ratios, outside, skipped, med
+
+
+def _session_results(con, run_id: str) -> dict:
+    rows = con.execute(
+        """
+        SELECT entry_id, median_s, check_ok IS TRUE,
+               CASE WHEN version_inferred THEN NULL ELSE definition_version END
+        FROM results WHERE run_id = ?
+        """,
+        [run_id],
+    ).fetchall()
+    return {e: (t if t is not None and t > 0 else None, ok, v) for e, t, ok, v in rows}
+
+
+def _verdict(median: float | None, run_band: float) -> str:
+    if median is None:
+        return "no entries"
+    dev = (median - 1.0) * 100.0
+    return "slower" if dev > run_band else "faster" if dev < -run_band else "steady"
+
+
+def tracking_check(db, machine: str | None = None):
+    """Each tracking report's numbers, recomputed from the two runs it compared.
+
+    One row per (report, run) of :func:`tracking`, with MTL5's ``entries``,
+    ``skipped``, ``median_ratio``, ``min_ratio``, ``max_ratio``, ``outside``
+    and ``verdict`` beside the same quantities recomputed from the ingested
+    results (suffix ``_recomputed``), by the rules of MTL5's
+    ``track_sessions.py``. ``outside_only_mtl5`` and
+    ``outside_only_recomputed`` name the entries outside the entry band on one
+    side only. ``agrees`` is true when everything matches; it is missing when
+    either run was not ingested, and the frame then says which in
+    ``missing``. A disagreement means the report and the tree differ: a run
+    was edited or replaced after the report was written, or the two read the
+    files differently.
+    """
+    import math
+
+    import pandas as pd
+
+    df = tracking(db, machine)
+    with _Db(db) as con:
+        listed = con.execute("SELECT report_id, run, entry_id FROM tracking_outside").fetchall()
+        mtl5_outside: dict = {}
+        for rid, run, e in listed:
+            mtl5_outside.setdefault((rid, run), set()).add(e)
+        rows = []
+        for r in df.itertuples(index=False):
+            row = {c: getattr(r, c) for c in _TRACKING_ID}
+            row.update(
+                {
+                    "entries": r.entries,
+                    "skipped": r.skipped,
+                    "median_ratio": r.median_ratio,
+                    "min_ratio": r.min_ratio,
+                    "max_ratio": r.max_ratio,
+                    "outside": r.outside,
+                    "verdict": r.verdict,
+                }
+            )
+            gone = [
+                side
+                for side, rid in (("baseline", r.baseline_run_id), ("new", r.new_run_id))
+                if not isinstance(rid, str)
+            ]
+            if gone:
+                row.update({"missing": ", ".join(gone), "agrees": None})
+                rows.append(row)
+                continue
+            base = _session_results(con, r.baseline_run_id)
+            new = _session_results(con, r.new_run_id)
+            ratios, outside, skipped, med = _compare_sessions(base, new, r.entry_band_pct)
+            theirs = mtl5_outside.get((r.report_id, r.run), set())
+            rec = {
+                "entries_recomputed": len(ratios),
+                "skipped_recomputed": skipped,
+                "median_ratio_recomputed": med,
+                "min_ratio_recomputed": min(ratios.values()) if ratios else None,
+                "max_ratio_recomputed": max(ratios.values()) if ratios else None,
+                "outside_recomputed": len(outside),
+                "verdict_recomputed": _verdict(med, r.run_band_pct),
+            }
+            row.update(rec)
+            row["outside_only_mtl5"] = "; ".join(sorted(theirs - set(outside)))
+            row["outside_only_recomputed"] = "; ".join(sorted(set(outside) - theirs))
+
+            def same(a, b) -> bool:
+                if a is None or b is None or (isinstance(a, float) and math.isnan(a)):
+                    return (a is None or a != a) and (b is None or b != b)
+                return math.isclose(a, b, rel_tol=1e-12)
+
+            row["missing"] = ""
+            row["agrees"] = bool(
+                row["entries"] == rec["entries_recomputed"]
+                and row["skipped"] == rec["skipped_recomputed"]
+                and row["outside"] == rec["outside_recomputed"]
+                and row["verdict"] == rec["verdict_recomputed"]
+                and all(
+                    same(row[k], rec[f"{k}_recomputed"])
+                    for k in ("median_ratio", "min_ratio", "max_ratio")
+                )
+                and not row["outside_only_mtl5"]
+                and not row["outside_only_recomputed"]
+            )
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.02):
+    """MTL5's tracking verdicts beside :mod:`mtl5.bench.trends`' change points.
+
+    One row per entry that one of ``machine``'s tracking reports compared
+    (in both sessions, with a timing and a passed check), for each run of the
+    report whose two sessions are complete runs. MTL5 calls an entry
+    ``mtl5_outside`` when its ratio, new / baseline ``median_s``
+    (``mtl5_ratio``), is outside the entry band. The trend side is the
+    entry's whole ``median_s`` history on the machine at the run's label and
+    thread count, with :func:`mtl5.bench.trends.change_points` at ``k`` and
+    ``min_effect``: ``trend_change`` is true when a change point falls after
+    the baseline session's commit and at or before the new session's, and
+    ``trend_ratio``, ``trend_t`` and ``trend_kind`` describe it (the largest,
+    if several do). ``series_break`` marks an entry whose series key changed
+    between the two commits, where the trend compares nothing. ``agrees`` is
+    ``mtl5_outside == trend_change``, missing across a break.
+
+    The two need not agree, and the frame is for seeing where they don't.
+    MTL5 compares one session with another at a fixed band; the trend weighs
+    a step against the run-to-run noise of that entry's own history, from the
+    repeated sessions at each commit.
+    """
+    import math
+
+    import pandas as pd
+
+    from . import trends as tr
+
+    df = tracking(db, machine)
+    df = df[df["baseline_tier"].eq("complete") & df["tier"].eq("complete")]
+    df = df[df["threads"].notna()]
+    rows = []
+    with _Db(db) as con:
+        for r in df.itertuples(index=False):
+            base = _session_results(con, r.baseline_run_id)
+            new = _session_results(con, r.new_run_id)
+            ratios, outside, _, _ = _compare_sessions(base, new, r.entry_band_pct)
+            if not ratios:
+                continue
+            base_commit = con.execute(
+                "SELECT git_commit FROM runs WHERE run_id = ?", [r.baseline_run_id]
+            ).fetchone()[0]
+            hist = trend(
+                con,
+                r.machine_dir,
+                list(ratios),
+                metric="median_s",
+                label=r.label,
+                threads=int(r.threads),
+            )
+            pts = tr.points(hist)
+            cps = tr.change_points(hist, k=k, min_effect=min_effect)
+            for e, ratio in ratios.items():
+                p = pts[pts["entry_id"] == e]
+                at = {c: i for c, i in zip(p["git_commit"], p["point"])}
+                seg = dict(zip(p["git_commit"], p["segment"]))
+                row = {c: getattr(r, c) for c in _TRACKING_ID}
+                row.update(
+                    {
+                        "entry_id": e,
+                        "mtl5_ratio": ratio,
+                        "mtl5_outside": e in outside,
+                        "series_break": False,
+                        "trend_change": False,
+                        "trend_ratio": math.nan,
+                        "trend_t": math.nan,
+                        "trend_kind": "",
+                    }
+                )
+                if base_commit not in at or r.git_commit not in at:
+                    # Not in the trend: a result the trend view excludes.
+                    continue
+                if seg[base_commit] != seg[r.git_commit]:
+                    row.update({"series_break": True, "agrees": None})
+                    rows.append(row)
+                    continue
+                lo, hi = at[base_commit], at[r.git_commit]
+                c = cps[(cps["entry_id"] == e) & cps["after"].isin(list(at))]
+                c = c[c["after"].map(lambda a: lo < at[a] <= hi)]
+                if not c.empty:
+                    best = c.loc[c["ratio"].map(lambda x: abs(math.log(x))).idxmax()]
+                    row.update(
+                        {
+                            "trend_change": True,
+                            "trend_ratio": best["ratio"],
+                            "trend_t": best["t"],
+                            "trend_kind": best["kind"],
+                        }
+                    )
+                row["agrees"] = row["mtl5_outside"] == row["trend_change"]
+                rows.append(row)
+    cols = [
+        *_TRACKING_ID,
+        "entry_id",
+        "mtl5_ratio",
+        "mtl5_outside",
+        "series_break",
+        "trend_change",
+        "trend_ratio",
+        "trend_t",
+        "trend_kind",
+        "agrees",
+    ]
+    return pd.DataFrame(rows, columns=cols)

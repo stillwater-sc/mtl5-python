@@ -4,12 +4,17 @@
 gives every file found there a row in the ``files`` table, so every file is
 accounted for: ingested, ingested as incomplete, rejected with a reason, or
 set aside with a reason (a report, a figure, a CSV header no format
-matches). MTL5's ``mtl5-track/1`` tracking reports, and their sidecars, are
-set aside the same way: each is MTL5's comparison of two sessions that are
-themselves runs in the tree, not new timings. It reads ``mtl5-bench/1`` JSON,
+matches). It reads ``mtl5-bench/1`` JSON,
 the output of ``mtl5_bench``, and the legacy formats in
 :mod:`mtl5.bench.formats` (MTL5's CSVs and ``bench_blas.py`` JSON), each with
 its ``.sysinfo`` sidecar.
+
+MTL5's ``mtl5-track/1`` tracking reports (MTL5 #962) are ingested too, into
+the ``tracking_*`` tables: each is MTL5's verdict on two sessions that are
+themselves runs in the tree, not new timings, so it adds no run. A report is
+rejected when a field is missing or of the wrong type, or when its sidecar
+disagrees with it; :func:`mtl5.bench.analyze.tracking_check` recomputes its
+numbers from the two sessions' runs.
 
 The rules that decide a run's provenance tier:
 
@@ -56,15 +61,13 @@ __all__ = [
 
 #: The status a file row can have, and what it means.
 INGEST_STATUSES = {
-    "ingested": "an mtl5-bench/1 run with complete provenance",
+    "ingested": "an mtl5-bench/1 run with complete provenance, or a tracking report",
     "incomplete": "an mtl5-bench/1 run ingested without complete provenance; excluded from trends",
     "rejected": "a data file that could not be ingested",
     "duplicate": "the same content as a run already ingested from another path",
     "paired": "a .sysinfo sidecar, read with its data file",
     "deferred": "a CSV whose header no format in mtl5.bench.formats matches",
-    "ignored": (
-        "not benchmark data (a report, tracking report, figure, manifest or model-only table)"
-    ),
+    "ignored": "not benchmark data (a report, figure, manifest or model-only table)",
     "removed": "a file a previous ingest saw that is no longer there",
 }
 
@@ -72,9 +75,19 @@ _SCHEMA = "mtl5-bench/1"
 # MTL5's benchmarks/tracking/track_sessions.py compare writes these (MTL5 #962):
 # a verdict on a pair of sessions, at MTL5's own noise bands, not timings.
 _TRACKING_SCHEMA = "mtl5-track/1"
-_TRACKING_REASON = (
-    "a tracking report (mtl5-track/1): MTL5's comparison of two sessions in the tree, not timings"
-)
+_TRACKING_VERDICTS = ("steady", "slower", "faster", "no entries")
+# The sidecar keys that repeat a report field, and how to read the field.
+_TRACKING_SIDECAR = {
+    "schema": lambda d: d["schema"],
+    "machine": lambda d: d["machine"],
+    "class": lambda d: d["class"],
+    "baseline_session": lambda d: d["baseline"]["session"],
+    "baseline_commit": lambda d: d["baseline"]["commit"],
+    "new_session": lambda d: d["new"]["session"],
+    "new_commit": lambda d: d["new"]["commit"],
+    "run_band_pct": lambda d: d["run_band_pct"],
+    "entry_band_pct": lambda d: d["entry_band_pct"],
+}
 _APPLICATION = "mtl5.bench"  # the meta marker that says this package created a database
 _SIDECAR = ".sysinfo"
 _REPORT_SUFFIXES = {".md", ".txt", ".rst", ".log"}
@@ -420,6 +433,153 @@ def _check_text(doc: Any) -> None:
 
 def _entry_id(r: dict) -> str:
     return "/".join(r[k] for k in _RESULT_FIELDS)
+
+
+@dataclass
+class _Tracking:
+    """A parsed tracking report: its rows for the three tracking tables."""
+
+    report: dict
+    runs: list[dict]
+    outside: list[dict]
+
+
+def _tracking_entry_id(label: str) -> str:
+    """mtl5.bench's entry id for MTL5's label of it, ``area/op/dtype shape``."""
+    head, _, shape = label.partition(" ")
+    return f"{head}/{shape}"
+
+
+def _sidecar_value(v: Any) -> str:
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))  # the sidecar writes 2, the JSON 2.0
+    return str(v)
+
+
+def _parse_tracking(rel: str, report_id: str, doc: dict, sidecar: str | None) -> _Tracking:
+    """Validate an mtl5-track/1 report and its sidecar, and build its rows."""
+    _check_text(doc)
+
+    def need(cond: bool, what: str) -> None:
+        if not cond:
+            raise _Rejected(what)
+
+    def number(v: Any, where: str, *, positive: bool = False, nullable: bool = False):
+        if v is None and nullable:
+            return None
+        f = _num(v)
+        kind = "positive number" if positive else "number"
+        need(f is not None and (f > 0 or not positive), f"{where} is not a {kind}")
+        return f
+
+    def count(v: Any, where: str) -> int:
+        need(isinstance(v, int) and not isinstance(v, bool) and v >= 0, f"{where} is not a count")
+        return v
+
+    for key in ("machine", "class"):
+        need(isinstance(doc.get(key), str), f"missing or non-string field {key!r}")
+    sides = {}
+    for side in ("baseline", "new"):
+        s = doc.get(side)
+        need(isinstance(s, dict), f"missing or non-object field {side!r}")
+        need(
+            isinstance(s.get("session"), str) and _TIMESTAMP_RE.fullmatch(s["session"]) is not None,
+            f"{side}.session is not a UTC timestamp",
+        )
+        need(isinstance(s.get("commit"), str), f"missing or non-string field {side}.commit")
+        sides[side] = s
+    run_band = number(doc.get("run_band_pct"), "run_band_pct", positive=True)
+    entry_band = number(doc.get("entry_band_pct"), "entry_band_pct", positive=True)
+    not_compared = doc.get("runs_not_compared")
+    need(
+        isinstance(not_compared, list) and all(isinstance(x, str) for x in not_compared),
+        "runs_not_compared is not a list of run file names",
+    )
+    env = doc.get("env_changes")
+    need(isinstance(env, dict), "env_changes is not an object")
+    runs_doc = doc.get("runs")
+    need(isinstance(runs_doc, list), "runs is not a list")
+
+    runs, outside, seen = [], [], set()
+    for i, r in enumerate(runs_doc):
+        where = f"runs[{i}]"
+        need(isinstance(r, dict), f"{where} is not an object")
+        name = r.get("run")
+        need(isinstance(name, str) and name != "", f"{where}.run is not a run name")
+        need(name not in seen, f"run {name!r} appears twice")
+        seen.add(name)
+        need(
+            r.get("verdict") in _TRACKING_VERDICTS,
+            f"{where}.verdict is not one of {', '.join(_TRACKING_VERDICTS)}",
+        )
+        none = r["verdict"] == "no entries"
+        ratios = {
+            k: number(r.get(k), f"{where}.{k}", positive=True, nullable=none)
+            for k in ("median_ratio", "min_ratio", "max_ratio")
+        }
+        listed = r.get("outside")
+        need(isinstance(listed, list), f"{where}.outside is not a list")
+        entries = set()
+        for j, o in enumerate(listed):
+            w = f"{where}.outside[{j}]"
+            need(isinstance(o, dict), f"{w} is not an object")
+            need(isinstance(o.get("entry"), str), f"{w}.entry is not an entry")
+            need(o["entry"] not in entries, f"{w}: entry {o['entry']!r} appears twice")
+            entries.add(o["entry"])
+            outside.append(
+                {
+                    "report_id": report_id,
+                    "run": name,
+                    "entry": o["entry"],
+                    "entry_id": _tracking_entry_id(o["entry"]),
+                    "baseline_s": number(o.get("baseline_s"), f"{w}.baseline_s", positive=True),
+                    "new_s": number(o.get("new_s"), f"{w}.new_s", positive=True),
+                    "ratio": number(o.get("ratio"), f"{w}.ratio", positive=True),
+                }
+            )
+        runs.append(
+            {
+                "report_id": report_id,
+                "run": name,
+                "entries": count(r.get("entries"), f"{where}.entries"),
+                "skipped": count(r.get("skipped"), f"{where}.skipped"),
+                **ratios,
+                "verdict": r["verdict"],
+                "outside": len(listed),
+            }
+        )
+
+    if sidecar is not None:
+        # The sidecar repeats the report's fields; a disagreement means one of
+        # the two was edited or swapped.
+        values = {}
+        for line in sidecar.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                values.setdefault(k.strip(), v.strip())
+        for key, read in _TRACKING_SIDECAR.items():
+            if key in values and values[key] != _sidecar_value(read(doc)):
+                raise _Rejected(
+                    f"the sidecar's {key} is {values[key]!r}, the report's {read(doc)!r}"
+                )
+
+    parts = rel.split("/")
+    report = {
+        "report_id": report_id,
+        "path": rel,
+        "machine": doc["machine"],
+        "machine_dir": parts[0] if len(parts) > 1 else "",
+        "class": doc["class"],
+        "baseline_session": sides["baseline"]["session"],
+        "baseline_commit": sides["baseline"]["commit"],
+        "new_session": sides["new"]["session"],
+        "new_commit": sides["new"]["commit"],
+        "run_band_pct": run_band,
+        "entry_band_pct": entry_band,
+        "runs_not_compared": list(not_compared),
+        "env_changes": json.dumps(env, sort_keys=True, ensure_ascii=False),
+    }
+    return _Tracking(report, runs, outside)
 
 
 @dataclass
@@ -1116,9 +1276,10 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
     outcomes: list[FileOutcome] = []
     file_rows: list[dict] = []
     runs: list[_Run] = []
-    # Tracking reports seen so far. paths is sorted, so x.json precedes its
-    # sidecar x.json.sysinfo, which is set aside with it.
-    tracking: set[str] = set()
+    reports: list[_Tracking] = []
+    known_reports = {
+        rid for (rid,) in con.execute("SELECT report_id FROM tracking_reports").fetchall()
+    }
 
     def record(o: FileOutcome, content_hash: str) -> None:
         prev = current.get(o.path)
@@ -1169,8 +1330,6 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         classified = _classify(rel, path_set)
         if classified is not None:
             kind, status, reasons = classified
-            if kind == "sidecar" and status == "paired" and rel[: -len(_SIDECAR)] in tracking:
-                status, reasons = "ignored", ["the sidecar of a tracking report"]
             record(FileOutcome(rel, kind, status, reasons), _sha256(full.read_bytes()))
             continue
 
@@ -1190,8 +1349,6 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
 
         prev = current.get(rel)
         if prev is not None and prev[0] == content_hash and prev[2] != "removed":
-            if prev[1] == "tracking":
-                tracking.add(rel)
             record(FileOutcome(rel, "?", "?"), content_hash)
             continue
 
@@ -1279,8 +1436,26 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             )
             continue
         if doc.get("schema") == _TRACKING_SCHEMA:
-            tracking.add(rel)
-            record(FileOutcome(rel, "tracking", "ignored", [_TRACKING_REASON]), content_hash)
+            # The report id is its content and sidecar, as a run's is, so the
+            # same report at a second path is recorded once.
+            if run_id not in known_reports:
+                try:
+                    text = None if sidecar is None else sidecar.decode("utf-8")
+                    parsed = _parse_tracking(rel, run_id, doc, text)
+                except UnicodeDecodeError:
+                    record(
+                        FileOutcome(rel, "tracking", "rejected", ["sidecar is not UTF-8"]),
+                        content_hash,
+                    )
+                    continue
+                except _Rejected as exc:
+                    record(FileOutcome(rel, "tracking", "rejected", [str(exc)]), content_hash)
+                    continue
+                reports.append(parsed)
+                known_reports.add(run_id)
+            o = FileOutcome(rel, "tracking", "ingested", [])
+            o.run_id = run_id
+            record(o, content_hash)
             continue
         if "schema" not in doc:
             if "meta" in doc and "probes" not in doc:
@@ -1320,7 +1495,15 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             )
             outcomes.append(o)
 
-    _write(con, file_rows, runs, root=str(root_path), bind_root=row is None, generation=generation)
+    _write(
+        con,
+        file_rows,
+        runs,
+        reports,
+        root=str(root_path),
+        bind_root=row is None,
+        generation=generation,
+    )
     return IngestReport(str(root_path), outcomes)
 
 
@@ -1353,6 +1536,7 @@ def _write(
     con,
     file_rows: list[dict],
     runs: list[_Run],
+    reports: list[_Tracking],
     *,
     root: str,
     bind_root: bool,
@@ -1407,6 +1591,9 @@ def _write(
         _insert_columns(con, "measurements", [m for r in runs for m in r.measurements])
         entries = {(e["entry_id"], e["definition_version"]): e for r in runs for e in r.entries}
         _insert_columns(con, "entry_definitions", list(entries.values()), ignore=True)
+        _insert_columns(con, "tracking_reports", [t.report for t in reports])
+        _insert_columns(con, "tracking_runs", [x for t in reports for x in t.runs])
+        _insert_columns(con, "tracking_outside", [x for t in reports for x in t.outside])
         for f in file_rows:
             con.execute(
                 "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, nextval('ingest_seq'), ?)",
