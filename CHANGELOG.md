@@ -20,7 +20,9 @@ against, and semantic-release manages only the **patch** component.
   minor bump wasn't made. So the next `feat` (#182) made semantic-release
   count on from v5.25.16: it published 5.25.17, built against MTL5 5.26, and
   rewrote the version. This commit sets 5.26.0 again, under a non-releasing
-  type, and v5.26.0 is cut by hand from it.
+  type. v5.26.0 was then cut by hand from its merge commit (bc122f3) and
+  published. The two queued runs that would have released 5.25.18, after
+  #183 reached main first, were cancelled before their release job.
 
 ### Added
 
@@ -821,7 +823,9 @@ against, and semantic-release manages only the **patch** component.
 - **Session log for 2026-11-27 and 2026-11-28** (`docs/sessions/2026-11-28.md`):
   #166 from tracking issue to its last checkbox (#167 to #180), the
   measurement corrections found in review, the seven review rounds of
-  `mtl5.properties`, and the MTL5 v5.26.0 bump.
+  `mtl5.properties`, and the MTL5 v5.26.0 bump. An evening section covers
+  #121 P7 (#182), #165 (#183) and how the 5.26.0 release was recovered
+  (#184).
 
 - **The indefinite sections of the spectra and convergence notebooks** (for
   #166), with `generators.randsym_indefinite` from MTL5 5.26.
