@@ -820,6 +820,21 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **Examples: Dürer's magic square, through views**
+  (`notebooks/examples/durer.ipynb`, for #186), the port of MTL5 5.26's
+  example 2A.
+  - **The square's claims:** every row, column, diagonal and block sums to 34,
+    read through `mtl5.view.map` and `view.transposed`, and the date reads
+    15 14.
+  - **Views and copies:** MTL5's `mapped` and `trans` are live views, but
+    their mtl5 bindings return copies. NumPy's transposes and slices are live,
+    and its index-array selections copy. The notebook shows which is which.
+  - **Rearrangements:** they are checked as the C++ example does: the
+    symmetries stay magic, and a row swap doesn't.
+  - **Beyond the C++ example:** all 24 symmetric reorderings P M Pᵀ keep the
+    square magic, because each of the three ways to pair the indices picks
+    four cells summing to 34.
+
 - **Examples: Kirchhoff's laws and the Wheatstone bridge**
   (`notebooks/examples/kirchhoff.ipynb`, for #186), the port of MTL5 5.26's
   example 1B.
