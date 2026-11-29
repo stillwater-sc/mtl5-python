@@ -21,6 +21,8 @@ This submodule provides:
   solvers returning (x, info), or (x, info, report) with `full_output=True`;
   `callback=` sees the residual norm of every iteration
 - `ilu0`, `ic0` — incomplete LU/Cholesky preconditioners
+- `GrowthError` — raised by `klu(...).refactor(A, min_rgrowth=g)` when the
+  kept pivots no longer fit the new values; `.rgrowth` is the measured growth
 
 scipy is an optional dependency: importing this module without scipy installed
 yields the bare MTL5 SparseMatrix bindings, but the conversion helpers raise
@@ -46,6 +48,7 @@ from mtl5._core import (
     BlockDiagonal_f64,
     Diagonal_f32,
     Diagonal_f64,
+    GrowthError,
     IC0_f32,
     IC0_f64,
     Identity_f32,
@@ -836,6 +839,7 @@ def as_preconditioner_lo(precond, n: int, dtype=None):
 
 
 __all__ = [
+    "GrowthError",
     "HAS_SCIPY",
     "IC0_f32",
     "IC0_f64",

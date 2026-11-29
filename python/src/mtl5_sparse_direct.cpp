@@ -38,7 +38,10 @@
 #include <mtl/sparse/ordering/nested_dissection.hpp>
 #include <mtl/sparse/ordering/rcm.hpp>
 
+#include <cmath>
 #include <cstddef>
+#include <exception>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -321,6 +324,17 @@ VectorView<T> solve_with(const Fac& fac, std::shared_mutex& mtx, std::size_t n,
         else                     fac.solve(x, b);
     }
     return VectorView<T>(std::move(x));
+}
+
+/// `t` in T, rounded up when T is narrower than double, so that a check
+/// against it is never weaker than the one asked for: 1.00000001 must not
+/// become float's 1.0, which a growth of exactly 1 passes, nor 1e-50 its 0,
+/// which turns the check off.
+template <typename T>
+T threshold_at_least(double t) {
+    T r = static_cast<T>(t);
+    if (static_cast<double>(r) < t) r = std::nextafter(r, std::numeric_limits<T>::infinity());
+    return r;
 }
 
 /// Shared condest body: MTL5's klu_condest-style estimate, without the GIL.
@@ -648,19 +662,34 @@ void register_klu(nb::module_& m) {
         .def("condest", [](const Wrap& s, const SMat& A) {
             return condest_with(s.num, s.mtx, A);
         }, "A"_a, kCondestDoc)
-        .def("refactor", [](Wrap& s, const SMat& A) {
+        .def("refactor", [](Wrap& s, const SMat& A, double min_rgrowth) {
             if (A.num_rows() != s.n || A.num_cols() != s.n)
                 throw std::invalid_argument(
                     "refactor: matrix dimensions do not match the factorization");
+            if (!(min_rgrowth >= 0.0))
+                throw std::invalid_argument(
+                    "refactor: min_rgrowth must be >= 0 (0 checks nothing)");
             nogil guard;
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
             require_default_acc_for_refactor(s.accumulator, "native_klu_refactor");
-            auto fresh = fact::native_klu_refactor(A, s.num);
+            // The checked form (MTL5 issue 946) computes into a new factor and
+            // throws klu_growth_error before it is returned, so a rejected
+            // refactor leaves s.num as it was, still solvable with the old values.
+            fact::klu_refactor_options<T> opt;
+            opt.min_rgrowth = threshold_at_least<T>(min_rgrowth);
+            auto fresh = fact::native_klu_refactor(A, s.num, opt);
             s.num = std::move(fresh);
-        }, "A"_a,
+        }, "A"_a, "min_rgrowth"_a = 0.0,
            "Recompute the numeric factors for a matrix with the SAME sparsity "
            "pattern, reusing the BTF permutation, per-block ordering and pivot "
-           "sequence — the SPICE transient path")
+           "sequence — the SPICE transient path.\n\n"
+           "With ``min_rgrowth > 0`` the refactor is checked (MTL5 issue 946): if "
+           "its rgrowth() is below min_rgrowth, or NaN, it raises "
+           "mtl5.sparse.GrowthError, whose ``rgrowth`` attribute is the measured "
+           "growth, and the factorization keeps its previous values. The kept "
+           "pivots no longer fit the new values, so factor afresh with klu(A). "
+           "A threshold such as 1e-8 rejects only such a refactor. The default, "
+           "0, checks nothing.")
         .def("__repr__", [name](const Wrap& s) {
             std::shared_lock lock(s.mtx);
             std::size_t nnz = 0;
@@ -1219,6 +1248,32 @@ void register_orderings(nb::module_& m) {
 
 // ===========================================================================
 void register_sparse_direct(nb::module_& m) {
+    // mtl5.sparse.GrowthError: a checked KLU refactor whose pivot growth is
+    // below min_rgrowth. A RuntimeError, as MTL5's klu_growth_error is a
+    // std::runtime_error, carrying the measured growth as `rgrowth`. The
+    // translator registered after nb::exception's own is tried first, and
+    // sets that attribute; the module attribute keeps the type alive.
+    nb::exception<fact::klu_growth_error> growth_error(m, "GrowthError", PyExc_RuntimeError);
+    growth_error.attr("__doc__") =
+        "Raised by ``klu(...).refactor(A, min_rgrowth=g)`` when the refactor's "
+        "reciprocal pivot growth is below g, or NaN (MTL5 issue 946). The pivots "
+        "kept from the earlier factorization no longer fit the new values, so "
+        "factor afresh with klu(A). ``rgrowth`` is the measured growth. The "
+        "factorization keeps its previous values. A RuntimeError; a kept pivot "
+        "that is exactly zero raises a plain RuntimeError instead.";
+    nb::register_exception_translator(
+        [](const std::exception_ptr& p, void* type) {
+            try {
+                std::rethrow_exception(p);
+            } catch (const fact::klu_growth_error& e) {
+                nb::handle cls(static_cast<PyObject*>(type));
+                nb::object exc = cls(e.what());
+                exc.attr("rgrowth") = e.rgrowth;
+                PyErr_SetObject(cls.ptr(), exc.ptr());
+            }
+        },
+        growth_error.ptr());
+
     register_sparse_lu<float>(m);
     register_sparse_lu<double>(m);
     register_klu<float>(m);

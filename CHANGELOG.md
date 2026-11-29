@@ -41,6 +41,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **A checked refactor for `klu`: `refactor(A, min_rgrowth=g)`**, the last
+  part of MTL5 issue 946 (`native_klu_refactor(A, prev, {.min_rgrowth = g})`).
+  - Below g, or for NaN values, it raises the new `mtl5.sparse.GrowthError`,
+    a `RuntimeError` whose `rgrowth` attribute is the measured growth, and
+    the factor keeps its previous values. A transient loop catches it and
+    factors afresh with `ms.klu(A)`; the tests run that loop.
+  - The default, 0, checks nothing, as before. A negative or NaN threshold
+    raises ValueError. A kept pivot that is exactly zero still raises a plain
+    RuntimeError, not a GrowthError.
+  - `splu` has no checked form upstream: its refactor works in place, so
+    check `rgrowth(A)` afterwards. The diagnostics guide's checklist says so.
+
 - **`condest(A)` and `solve_transpose(b)` on `splu` and `klu`**, MTL5 issue
   946's remaining checks, after #188's `rcond()` and `rgrowth`.
   - `condest(A)` estimates the 1-norm condition number ‖A‖₁‖A⁻¹‖₁, as
@@ -58,8 +70,7 @@ against, and semantic-release manages only the **patch** component.
   - The diagnostics guide now reports the condition estimate of its singular
     Neumann Laplacian (about 10¹⁷), and its checklist names `condest(A)` as
     the follow-up to a small pivot ratio.
-  - Not bound: MTL5's checked refactor, `native_klu_refactor(A, prev,
-    {.min_rgrowth = g})`. `rgrowth()` after `refactor()` does the same check.
+  - MTL5's checked refactor is bound in the entry above.
 
 - **`rcond()` and the reciprocal pivot growth on `splu` and `klu`** (#188),
   MTL5 #951's SuiteSparse-style checks.
