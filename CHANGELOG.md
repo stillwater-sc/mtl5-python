@@ -15,6 +15,21 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5-bench ingest` sets aside MTL5's tracking reports** (#187).
+  MTL5 5.26 commits `benchmarks/data/<machine>/tracking/<timestamp>.json`,
+  schema `mtl5-track/1` (MTL5 #962): MTL5's verdict on a pair of sessions
+  that are themselves runs in the tree, not new timings.
+  - **Before:** ingest rejected all six ("schema is 'mtl5-track/1', not
+    'mtl5-bench/1'") and listed their `.sysinfo` sidecars as paired.
+  - **Now:** the report is kind `tracking`, status `ignored`, with that
+    reason, and its sidecar is `ignored` too. Ingesting MTL5 v5.26.0's tree
+    now rejects no file. Another tracking schema, such as `mtl5-track/2`, is
+    still rejected.
+  - **The database schema version is now 5**, because an unchanged file keeps
+    the status it was recorded with. A version-4 database is refused with
+    the `--rebuild` message.
+  - The fixture is one machine's tracking directory, copied unmodified from
+    MTL5 v5.26.0.
 - **The version returns to 5.26.0.** The MTL5 v5.26.0 bump (#179) set it, but
   the hand-cut v5.26.0 release that `docs/pypi-release.md` requires after a
   minor bump wasn't made. So the next `feat` (#182) made semantic-release

@@ -4,9 +4,12 @@
 gives every file found there a row in the ``files`` table, so every file is
 accounted for: ingested, ingested as incomplete, rejected with a reason, or
 set aside with a reason (a report, a figure, a CSV header no format
-matches). It reads ``mtl5-bench/1`` JSON, the output of ``mtl5_bench``, and
-the legacy formats in :mod:`mtl5.bench.formats` (MTL5's CSVs and
-``bench_blas.py`` JSON), each with its ``.sysinfo`` sidecar.
+matches). MTL5's ``mtl5-track/1`` tracking reports, and their sidecars, are
+set aside the same way: each is MTL5's comparison of two sessions that are
+themselves runs in the tree, not new timings. It reads ``mtl5-bench/1`` JSON,
+the output of ``mtl5_bench``, and the legacy formats in
+:mod:`mtl5.bench.formats` (MTL5's CSVs and ``bench_blas.py`` JSON), each with
+its ``.sysinfo`` sidecar.
 
 The rules that decide a run's provenance tier:
 
@@ -59,11 +62,19 @@ INGEST_STATUSES = {
     "duplicate": "the same content as a run already ingested from another path",
     "paired": "a .sysinfo sidecar, read with its data file",
     "deferred": "a CSV whose header no format in mtl5.bench.formats matches",
-    "ignored": "not benchmark data (a report, figure, manifest or model-only table)",
+    "ignored": (
+        "not benchmark data (a report, tracking report, figure, manifest or model-only table)"
+    ),
     "removed": "a file a previous ingest saw that is no longer there",
 }
 
 _SCHEMA = "mtl5-bench/1"
+# MTL5's benchmarks/tracking/track_sessions.py compare writes these (MTL5 #962):
+# a verdict on a pair of sessions, at MTL5's own noise bands, not timings.
+_TRACKING_SCHEMA = "mtl5-track/1"
+_TRACKING_REASON = (
+    "a tracking report (mtl5-track/1): MTL5's comparison of two sessions in the tree, not timings"
+)
 _APPLICATION = "mtl5.bench"  # the meta marker that says this package created a database
 _SIDECAR = ".sysinfo"
 _REPORT_SUFFIXES = {".md", ".txt", ".rst", ".log"}
@@ -1105,6 +1116,9 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
     outcomes: list[FileOutcome] = []
     file_rows: list[dict] = []
     runs: list[_Run] = []
+    # Tracking reports seen so far. paths is sorted, so x.json precedes its
+    # sidecar x.json.sysinfo, which is set aside with it.
+    tracking: set[str] = set()
 
     def record(o: FileOutcome, content_hash: str) -> None:
         prev = current.get(o.path)
@@ -1155,6 +1169,8 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         classified = _classify(rel, path_set)
         if classified is not None:
             kind, status, reasons = classified
+            if kind == "sidecar" and status == "paired" and rel[: -len(_SIDECAR)] in tracking:
+                status, reasons = "ignored", ["the sidecar of a tracking report"]
             record(FileOutcome(rel, kind, status, reasons), _sha256(full.read_bytes()))
             continue
 
@@ -1174,6 +1190,8 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
 
         prev = current.get(rel)
         if prev is not None and prev[0] == content_hash and prev[2] != "removed":
+            if prev[1] == "tracking":
+                tracking.add(rel)
             record(FileOutcome(rel, "?", "?"), content_hash)
             continue
 
@@ -1259,6 +1277,10 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             record(
                 FileOutcome(rel, "json", "rejected", ["the JSON is not an object"]), content_hash
             )
+            continue
+        if doc.get("schema") == _TRACKING_SCHEMA:
+            tracking.add(rel)
+            record(FileOutcome(rel, "tracking", "ignored", [_TRACKING_REASON]), content_hash)
             continue
         if "schema" not in doc:
             if "meta" in doc and "probes" not in doc:

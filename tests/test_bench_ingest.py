@@ -1087,3 +1087,64 @@ class TestMtl5V526:
     def test_samples_inconsistent_with_the_result_are_rejected(self, tree526, edit, reason):
         self._with_samples(tree526, edit)
         assert reason in _rejected_reason(tree526, V526)
+
+
+# MTL5 5.26's tracking reports (#187)
+TRACK = "i7-12700k/tracking/20261127T125653Z.json"
+
+
+class TestTrackingReports:
+    """`track_sessions.py compare` writes mtl5-track/1: MTL5's verdict on a pair
+    of sessions that are runs in the tree. It is set aside as a report, with its
+    sidecar, not rejected. The fixture is copied unmodified from MTL5 v5.26.0."""
+
+    def test_the_report_and_its_sidecar_are_set_aside(self, tree526):
+        con, report = bench.ingest(tree526, time_from_git=False)
+        o = _status(report, TRACK)
+        assert (o.kind, o.status) == ("tracking", "ignored")
+        assert "mtl5-track/1" in o.reasons[0] and "not timings" in o.reasons[0]
+        s = _status(report, TRACK + ".sysinfo")
+        assert (s.kind, s.status, s.reasons) == (
+            "sidecar",
+            "ignored",
+            ["the sidecar of a tracking report"],
+        )
+        assert _status(report, TRACK[: -len(".json")] + ".md").status == "ignored"
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        assert _status(report, V526 + ".sysinfo").status == "paired"  # a run's sidecar
+        assert _scalar(con, "SELECT count(*) FROM runs WHERE path LIKE '%tracking%'") == 0
+
+    def test_reingest_keeps_the_classification(self, tree526, tmp_path):
+        db = tmp_path / "bench.duckdb"
+        con, first = bench.ingest(tree526, db, time_from_git=False)
+        con.close()
+        con, second = bench.ingest(tree526, db, time_from_git=False)
+        assert second.new_rows == 0
+        for rel in (TRACK, TRACK + ".sysinfo"):
+            assert _status(second, rel).status == "ignored"
+        con.close()
+
+    def test_a_database_from_before_is_rebuilt(self, tree526, tmp_path):
+        # A schema-4 database holds the report as rejected and its sidecar as
+        # paired, and an unchanged file keeps its recorded status. So the
+        # schema version changed: such a database is refused, then rebuilt.
+        db = tmp_path / "bench.duckdb"
+        bench.ingest(tree526, db, time_from_git=False)[0].close()
+        import duckdb
+
+        with duckdb.connect(str(db)) as c:
+            c.execute("UPDATE meta SET value = '4' WHERE key = 'schema_version'")
+        with pytest.raises(RuntimeError, match="schema version 4.*--rebuild"):
+            bench.ingest(tree526, db, time_from_git=False)
+        con, report = bench.ingest(tree526, db, rebuild=True, time_from_git=False)
+        assert _status(report, TRACK).status == "ignored"
+        assert _status(report, TRACK + ".sysinfo").status == "ignored"
+        con.close()
+
+    def test_another_tracking_schema_is_rejected(self, tree526):
+        doc = _load(tree526, TRACK)
+        doc["schema"] = "mtl5-track/2"
+        _dump(tree526, TRACK, doc)
+        assert "mtl5-track/2" in _rejected_reason(tree526, TRACK)
+        _, report = bench.ingest(tree526, time_from_git=False)
+        assert _status(report, TRACK + ".sysinfo").status == "paired"
