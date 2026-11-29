@@ -2057,6 +2057,21 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.2 (2026-11-29)
+
+### Documentation
+
+- **sparse**: Rcond and rgrowth docstrings have no |...| substitution
+  ([#194](https://github.com/stillwater-sc/mtl5-python/pull/194),
+  [`700c92f`](https://github.com/stillwater-sc/mtl5-python/commit/700c92f4f53e46b6f2caa2d9a35bb38101a67f49))
+
+### Features
+
+- **sparse**: Bind rcond and the reciprocal pivot growth of splu and klu
+  ([#194](https://github.com/stillwater-sc/mtl5-python/pull/194),
+  [`700c92f`](https://github.com/stillwater-sc/mtl5-python/commit/700c92f4f53e46b6f2caa2d9a35bb38101a67f49))
+
+
 ## v5.26.1 (2026-11-29)
 
 ### Bug Fixes
