@@ -26,6 +26,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **The factors of the dense LU** (#188): `mtl5.lu(A)` now exposes `L` (unit
+  lower), `U`, `pivots` and `perm`, for every element type it supports:
+  f32, f64, c64, c128 and the Universal formats. `pivots` is LAPACK's
+  interchange record numbered from 0, so step k swapped row k with row
+  `pivots[k]`. `perm` is those interchanges applied in order, p[new] = old,
+  so `A[perm] == L @ U` up to rounding, the convention `splu`'s `row_perm`
+  already follows. L and U are new matrices, not views of the factorization.
+- **`properties.growth_factor(A, dtype="f64")`** (#188), the final-U growth
+  max|U| / max|A| of partial pivoting in a format. It is a lower bound on
+  Wilkinson's growth factor ρ, and equals it on Wilkinson's matrix, 2ⁿ⁻¹.
+  The stability notebook now measures its growth with it instead of SciPy
+  and `splu`, and prints the same figures.
 - **`generators.randsvd(m, n, sigma=...)` and `generators.randspd(n, kappa=...,
   mode=3)`** (#165), the generator forms #154 left out.
   - **`randsvd` with `sigma`:** a matrix U Σ Vᵀ with exactly the given

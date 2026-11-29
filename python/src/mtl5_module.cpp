@@ -754,6 +754,19 @@ void register_native_dense_ops(nb::module_& m) {
             return VV(std::move(x));
         }, "b"_a)
         .def_prop_ro("n", [](const LUF& self) { return self.n; })
+        .def_prop_ro("L", [](const LUF& self) {
+            return MV(lower_factor(self.LU, true));
+        }, "The unit lower triangular factor L of A[perm] = L U, as a new matrix")
+        .def_prop_ro("U", [](const LUF& self) {
+            return MV(upper_factor(self.LU));
+        }, "The upper triangular factor U of A[perm] = L U, as a new matrix")
+        .def_prop_ro("pivots", [](const LUF& self) { return perm_array(self.pivot); },
+                     nb::rv_policy::move,
+           "The row interchanges, LAPACK's ipiv numbered from 0: step k swapped "
+           "row k with row pivots[k]")
+        .def_prop_ro("perm", [](const LUF& self) {
+            return perm_array(lu_row_permutation(self.pivot));
+        }, nb::rv_policy::move, "The row permutation p[new] = old of partial pivoting: A[perm] == L @ U")
         .def("__repr__", [](const LUF& self) {
             return std::string("mtl5.LUFactor_") + type_suffix<T>() +
                    "(n=" + std::to_string(self.n) + ")";
@@ -1161,6 +1174,19 @@ void register_universal_lu(nb::module_& m) {
             return std::pair<std::size_t, std::size_t>(s.n, s.n);
         })
         .def_prop_ro("dtype", [](const LUF&) { return type_suffix<T>(); })
+        .def_prop_ro("L", [](const LUF& self) {
+            return Mat(lower_factor(self.LU, true));
+        }, "The unit lower triangular factor L of A[perm] = L U, as a new matrix")
+        .def_prop_ro("U", [](const LUF& self) {
+            return Mat(upper_factor(self.LU));
+        }, "The upper triangular factor U of A[perm] = L U, as a new matrix")
+        .def_prop_ro("pivots", [](const LUF& self) { return perm_array(self.pivot); },
+                     nb::rv_policy::move,
+           "The row interchanges, LAPACK's ipiv numbered from 0: step k swapped "
+           "row k with row pivots[k]")
+        .def_prop_ro("perm", [](const LUF& self) {
+            return perm_array(lu_row_permutation(self.pivot));
+        }, nb::rv_policy::move, "The row permutation p[new] = old of partial pivoting: A[perm] == L @ U")
         .def("__repr__", [name](const LUF& s) {
             return "mtl5." + name + "(n=" + std::to_string(s.n) + ")";
         });
