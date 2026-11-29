@@ -60,9 +60,10 @@ __all__ = ["SCHEMA_VERSION", "DDL"]
 
 #: Bumped when a table changes shape or a column its meaning (3: git_dirty
 #: covers tree_git_dirty too; 4: the sample spread, the samples table and
-#: inferred definition versions). A database with another version is rebuilt
-#: rather than migrated: it is a cache of the files.
-SCHEMA_VERSION = 4
+#: inferred definition versions; 5: mtl5-track/1 tracking reports and their
+#: sidecars are ignored, not rejected and paired). A database with another
+#: version is rebuilt rather than migrated: it is a cache of the files.
+SCHEMA_VERSION = 5
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
