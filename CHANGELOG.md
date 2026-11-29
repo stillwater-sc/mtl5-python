@@ -2072,6 +2072,15 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.3 (2026-11-29)
+
+### Features
+
+- **bench**: Set aside MTL5's mtl5-track/1 tracking reports
+  ([#195](https://github.com/stillwater-sc/mtl5-python/pull/195),
+  [`19ea66f`](https://github.com/stillwater-sc/mtl5-python/commit/19ea66f318f0f7049105dbccf5006ff6ce45c687))
+
+
 ## v5.26.2 (2026-11-29)
 
 ### Documentation
