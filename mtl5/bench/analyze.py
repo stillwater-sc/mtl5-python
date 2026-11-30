@@ -728,11 +728,13 @@ def sweep_gap(
     The sweeps record their thread count in the backend's name (``mkl-t8``;
     a plain name is one thread), and a backend is compared only with
     libraries at the same count, in ``threads``. A sweep is one run per
-    backend, so there is no spread between sessions. A machine is one
-    machine fingerprint, and each backend's latest run of an operation is
-    read. ``machine`` is the run's machine, else its CPU, else its
-    fingerprint, since the sweeps committed outside a machine directory name
-    neither; any of the names in the frame selects its rows. MTL5's sweeps
+    backend, so there is no spread between sessions. Runs are paired within
+    one machine fingerprint; a run whose sidecar names no hardware (all such
+    runs share one fingerprint) is paired only within its own directory.
+    Each backend's latest run of an operation is read. ``machine`` is the
+    run's machine, else its CPU, else its fingerprint, since the sweeps
+    committed outside a machine directory name neither; any of the names in
+    the frame selects every run paired with it. MTL5's sweeps
     record no commit, so they are in the ``incomplete`` tier: pass
     ``tiers=("complete", "incomplete")``.
     """
@@ -744,8 +746,22 @@ def sweep_gap(
                                "mtl5", "reference", "pct", "best", "mtl5_gflops",
                                "reference_gflops", *PROVENANCE_COLUMNS]))  # fmt: skip
     if not rates.empty:
+        import posixpath
+
         with _Db(db) as con:
             cpus = dict(con.execute("SELECT fingerprint, cpu_brand FROM machines").fetchall())
+            paths = dict(
+                con.execute(
+                    "SELECT run_id, path FROM runs WHERE list_contains(?::VARCHAR[], run_id)",
+                    [list(rates["run_id"].unique())],
+                ).fetchall()
+            )
+        # Where to pair: the machine, or, for a run whose sidecar names no
+        # hardware (every such run has one fingerprint), its directory.
+        origins = [
+            fp if cpus.get(fp) else "unidentified:" + posixpath.dirname(paths.get(run) or "")
+            for fp, run in zip(rates["machine_fingerprint"], rates["run_id"])
+        ]
         names = [
             m if isinstance(m, str) and m else (cpus.get(fp) or fp)
             for m, fp in zip(rates["machine"], rates["machine_fingerprint"])
@@ -757,8 +773,13 @@ def sweep_gap(
                     names, rates["machine"], rates["machine_dir"], rates["machine_fingerprint"]
                 )
             ]
-            rates, names = rates[hit], [n for n, h in zip(names, hit) if h]
-        rates = rates.assign(machine=names)
+            # Every row of the machines selected, as the pairing below sees them.
+            chosen = {o for o, h in zip(origins, hit) if h}
+            keep = [o in chosen for o in origins]
+            rates = rates[keep]
+            names = [n for n, k in zip(names, keep) if k]
+            origins = [o for o, k in zip(origins, keep) if k]
+        rates = rates.assign(machine=names, _origin=origins)
     if rates.empty:
         raise LookupError(
             f"no {'/'.join(tiers)} bench_all sweep of {', '.join(backends)}"
@@ -767,12 +788,12 @@ def sweep_gap(
             "tiers=('complete', 'incomplete')"
         )
     rates = rates.sort_values(["run_timestamp", "run_id"], na_position="first")
-    latest = rates.groupby(["machine_fingerprint", "backend", "operation"], dropna=False)[
-        "run_id"
-    ].transform("last")
+    latest = rates.groupby(["_origin", "backend", "operation"], dropna=False)["run_id"].transform(
+        "last"
+    )
     rates = rates[rates["run_id"] == latest].drop(columns=["threads"])
     rates["threads"] = rates["backend"].map(_sweep_threads)
-    point = ["machine_fingerprint", "threads", "operation", "size"]
+    point = ["_origin", "threads", "operation", "size"]
     mine = rates[rates["backend"].isin(list(mtl5))]
     libs = rates[rates["backend"].isin(list(references))]
     df = mine.merge(libs[[*point, "backend", "value"]], on=point, suffixes=("", "_ref"))

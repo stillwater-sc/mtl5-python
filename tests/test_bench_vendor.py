@@ -247,3 +247,29 @@ class TestSweepGapPairing:
         assert set(s["threads"]) == {1}
         eight = analyze.sweep_gap(con, mtl5=("mkl-t8",), references=("mkl-t1",), tiers=BOTH)
         assert eight.empty
+
+    def test_a_name_selects_every_run_of_its_machine(self, root):
+        # The same machine's MKL sweep, committed in another directory: the
+        # fingerprint pairs it, and selecting the machine by name keeps it.
+        ryzen, again = root / "ryzen-9-8945hs", root / "ryzen-again"
+        again.mkdir()
+        for name in ("blas_sweep_mkl.csv", "blas_sweep_mkl.csv.sysinfo"):
+            (ryzen / name).rename(again / name)
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+        gemm = s.query("operation == 'gemm' and mtl5 == 'native'")
+        assert "mkl" in set(gemm["reference"])
+
+    def test_runs_without_a_machine_identity_pair_only_in_their_directory(self, root):
+        # Two sweeps without sidecars share the empty identity's fingerprint;
+        # from two directories they are two machines, and are not compared.
+        for box, backend in (("box-a", "native"), ("box-b", "mkl")):
+            (root / box).mkdir()
+            src = root / "ryzen-9-8945hs" / f"blas_sweep_{backend}.csv"
+            (root / box / src.name).write_bytes(src.read_bytes())
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        # The identified machines' gemm pairs; the two boxes' does not.
+        machines = set(s.query("operation == 'gemm'")["machine"])
+        assert "ryzen-9-8945hs" in machines
+        assert all("i7-12700K" in m or m == "ryzen-9-8945hs" for m in machines)
