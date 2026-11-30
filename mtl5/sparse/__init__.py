@@ -178,8 +178,9 @@ def sparse_vector(size: int, indices=None, values=None, *, dtype="f64", accumula
 
     With ``indices`` and ``values``, entry ``indices[k]`` gets ``values[k]``.
     A repeated index keeps the last value, or with ``accumulate=True`` sums
-    them, through MTL5's ``vec_inserter`` with ``update_plus``. Negative
-    indices count from the end. ``dtype`` is ``"f64"`` or ``"f32"``.
+    them, through MTL5's ``vec_inserter`` with ``update_plus``. The indices
+    must be integers, of any integer type, and negative ones count from the
+    end. ``dtype`` is ``"f64"`` or ``"f32"``.
 
     Reads are O(log nnz) (``v[i]``, 0 when absent), ``v.dot(x)`` takes nnz
     multiply-adds against a dense ``x``, and ``crop(threshold)`` drops the
@@ -194,17 +195,24 @@ def sparse_vector(size: int, indices=None, values=None, *, dtype="f64", accumula
     if indices is None or values is None:
         raise ValueError("give both indices and values, or neither")
     np_dtype = np.float64 if dtype == "f64" else np.float32
-    idx = np.ascontiguousarray(indices, dtype=np.int64).reshape(-1)
+    raw = np.asarray(indices).reshape(-1)
+    if raw.size == 0:
+        raw = raw.astype(np.int64)
+    elif not np.issubdtype(raw.dtype, np.integer):
+        raise TypeError(f"indices must be integers, not {raw.dtype}")
     val = np.ascontiguousarray(values, dtype=np_dtype).reshape(-1)
+    if len(raw) != len(val):
+        raise ValueError("indices and values must have the same length")
+    # Range-check the indices as given, before int64: a uint64 2**64 - 1
+    # would otherwise wrap to -1, a valid index counted from the end.
+    n = int(size)
+    if raw.size and (int(raw.min()) < -n or int(raw.max()) >= n):
+        bad = raw[(raw < -n) | (raw >= n)][0] if raw.dtype.kind == "i" else raw[raw >= n][0]
+        raise IndexError(f"index {int(bad)} out of range for a sparse vector of size {n}")
+    idx = np.ascontiguousarray(raw, dtype=np.int64)
     if accumulate:
         v.accumulate(idx, val)
     else:
-        if len(idx) != len(val):
-            raise ValueError("indices and values must have the same length")
-        n = int(size)
-        if len(idx) and (idx.min() < -n or idx.max() >= n):
-            bad = idx[(idx < -n) | (idx >= n)][0]
-            raise IndexError(f"index {bad} out of range for a sparse vector of size {n}")
         for i, x in zip(idx.tolist(), val.tolist()):
             v.insert(i, x)
     return v

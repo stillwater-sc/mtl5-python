@@ -125,3 +125,23 @@ def test_f32():
 
 def test_repr():
     assert repr(ms.sparse_vector(10, [1], [1.0])) == "mtl5.sparse.SparseVector_f64(size=10, nnz=1)"
+
+
+def test_indices_are_checked_before_int64():
+    # A uint64 2**64 - 1 must not wrap to -1, the last entry.
+    huge = np.array([2**64 - 1], dtype=np.uint64)
+    for accumulate in (False, True):
+        with pytest.raises(IndexError, match="index 18446744073709551615 out of range"):
+            ms.sparse_vector(5, huge, [7.0], accumulate=accumulate)
+    ok = ms.sparse_vector(5, np.array([4, 0], dtype=np.uint64), [1.0, 2.0])
+    assert ok.items() == [(0, 2.0), (4, 1.0)]
+    assert ms.sparse_vector(5, np.array([-1], dtype=np.int8), [3.0]).items() == [(4, 3.0)]
+
+
+def test_indices_must_be_integers():
+    # 2.7 would truncate to 2 without a word.
+    with pytest.raises(TypeError, match="integers, not float64"):
+        ms.sparse_vector(5, [2.7], [1.0])
+    with pytest.raises(TypeError, match="integers, not bool"):
+        ms.sparse_vector(5, np.array([True]), [1.0])
+    assert ms.sparse_vector(5, [], []).nnz == 0
