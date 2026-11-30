@@ -145,3 +145,23 @@ def test_indices_must_be_integers():
     with pytest.raises(TypeError, match="integers, not bool"):
         ms.sparse_vector(5, np.array([True]), [1.0])
     assert ms.sparse_vector(5, [], []).nnz == 0
+
+
+def test_accumulate_takes_only_int64_indices():
+    # Converted implicitly, a uint64 2**64 - 1 would wrap to -1 and 1.9 to 1.
+    v = ms.sparse_vector(5)
+    with pytest.raises(TypeError):
+        v.accumulate(np.array([1, 2**64 - 1], dtype=np.uint64), np.ones(2))
+    with pytest.raises(TypeError):
+        v.accumulate(np.array([1.9]), np.ones(1))
+    assert v.nnz == 0
+    v.accumulate(np.array([1, -1], dtype=np.int64), np.ones(2))
+    assert v.items() == [(1, 1.0), (4, 1.0)]
+
+
+def test_a_size_beyond_int64_is_refused():
+    with pytest.raises(ValueError, match="exceeds the int64 index range"):
+        ms.SparseVector_f64(2**63)
+    v = ms.SparseVector_f64(2**63 - 1)
+    v.insert(0, 1.0)
+    assert v[0] == 1.0 and v[-1] == 0.0

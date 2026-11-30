@@ -49,6 +49,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -109,8 +110,14 @@ void register_sparse_vector(nb::module_& m) {
     };
 
     nb::class_<SV>(m, name.c_str())
-        .def(nb::init<size_type>(), "size"_a,
-             "An empty sparse vector of dimension `size`: no stored entries")
+        .def("__init__", [](SV* self, std::size_t n) {
+            // Indices are int64 here, negative ones counted from the end, so
+            // a dimension past INT64_MAX would have entries no index reaches.
+            if (n > static_cast<std::size_t>(std::numeric_limits<int64_t>::max()))
+                throw std::invalid_argument(
+                    "sparse_vector: size " + std::to_string(n) + " exceeds the int64 index range");
+            new (self) SV(static_cast<size_type>(n));
+        }, "size"_a, "An empty sparse vector of dimension `size`: no stored entries")
         .def_prop_ro("size", &SV::size, "The dimension, stored or not")
         .def("__len__", &SV::size)
         .def_prop_ro("shape", [](const SV& v) { return std::make_tuple(v.size()); })
@@ -150,10 +157,12 @@ void register_sparse_vector(nb::module_& m) {
                 ins[static_cast<size_type>(i < 0 ? i + static_cast<int64_t>(v.size()) : i)]
                     << val.data()[k];
             }
-        }, "indices"_a, "values"_a,
+        }, nb::arg("indices").noconvert(), "values"_a,
            "Add values[k] to entry indices[k] for every k, so a repeated index "
-           "sums: a histogram or a word count in one call. Every index is "
-           "checked before anything is added.")
+           "sums: a histogram or a word count in one call. `indices` must be an "
+           "int64 array, never converted, so an unsigned or float index can't "
+           "wrap or truncate into range. Every index is checked before "
+           "anything is added.")
         .def("crop", [](SV& v, T threshold) {
             if (!(threshold >= T{0}))
                 throw std::invalid_argument("crop: the threshold must be >= 0");
