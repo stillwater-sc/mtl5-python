@@ -409,3 +409,30 @@ fixed.
    tracking_check
    tracking_trends
 ```
+
+### Against tuned libraries
+
+How close MTL5 is to hand-tuned libraries, as MTL5's speed in percent of
+theirs (100 is parity). {func}`~mtl5.bench.analyze.vendor_gap` reads the
+mtl5-bench runs: each entry of MTL5's `native` and `native-fast` builds
+against the same entry of the `blas` build (OpenBLAS), and MTL5's sparse
+direct solvers against CHOLMOD and MKL PARDISO in the same run
+({data}`~mtl5.bench.analyze.DIRECT_REFERENCES`), with the spread between
+sessions. {func}`~mtl5.bench.analyze.sweep_gap` reads the `bench_all` size
+sweeps, the only measurements of MKL's and BLIS's BLAS; they are in the
+incomplete tier. The [vendor gap notebook](../notebooks/vendor_gap.ipynb)
+draws both.
+
+```{eval-rst}
+.. currentmodule:: mtl5.bench.analyze
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   vendor_gap
+   sweep_gap
+
+.. autodata:: DIRECT_REFERENCES
+   :no-value:
+```

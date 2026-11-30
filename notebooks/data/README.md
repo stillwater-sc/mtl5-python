@@ -55,3 +55,19 @@ chosen so every figure of the notebook has its data:
 The notebook reads a full MTL5 checkout instead when `MTL5_BENCH_DATA` names its
 `benchmarks/data` directory. To refresh the sample, copy the same paths from a
 newer MTL5 checkout and update the commit above.
+
+## `mtl5-bench-vendor/`: MTL5 against tuned libraries
+
+Read by `vendor_gap.ipynb` and by `tests/test_bench_vendor.py`. It's another
+subset of MTL5's committed `benchmarks/data`, in MTL5's layout, and the files
+are byte-for-byte copies from stillwater-sc/mtl5 at `3ca2b72`. They are
+unchanged there since `c80a138`.
+
+| Files | For |
+|---|---|
+| `i7-12700k/mtl5_bench/20261128T{014531Z,015732Z}/{native,native-fast,blas}-t1.json` | two sessions at `b2d0227` of MTL5's two builds and the OpenBLAS build; the `blas` runs also measure CHOLMOD and MKL PARDISO |
+| `blas_sweep_{native,native-fast,openblas,blis,mkl}.csv`, `lapack_sweep_{native,openblas,mkl}.csv` | the i7-12700K's `bench_all` sweeps, committed outside a machine directory: the only measurements of MKL and BLIS |
+| `ryzen-9-8945hs/{blas,lapack}_sweep_*.csv` | the Ryzen 9 8945HS's sweeps, in a machine directory, without BLIS or a `native-fast` LAPACK sweep |
+
+The sweeps record no commit, so they are in the incomplete tier. The i7's
+LAPACK sweeps have no sidecar.

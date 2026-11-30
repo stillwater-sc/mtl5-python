@@ -74,6 +74,28 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **How close MTL5 is to tuned libraries: `mtl5.bench.analyze.vendor_gap` and
+  `sweep_gap`**, and the notebook "How close is MTL5 to tuned libraries?".
+  Both give MTL5's speed in percent of the library's, so 100 is parity.
+  - **`vendor_gap`** reads the mtl5-bench runs at each machine's latest
+    commit with a `blas` run. Each entry of the `native` and `native-fast`
+    builds is paired with the same entry of the `blas` (OpenBLAS) build, and
+    MTL5's sparse direct solvers with CHOLMOD and MKL PARDISO on the same
+    matrix and phase (`DIRECT_REFERENCES`). The pairs are made per session,
+    and `pct_lo`/`pct_hi` are the spread between sessions.
+  - **`sweep_gap`** reads the `bench_all` size sweeps, the only measurements
+    of MKL and BLIS, against each library and the best of them. They record
+    no commit, so they are read only with `tiers=("complete", "incomplete")`.
+  - **The notebook**, on the i7-12700K at `b2d0227`, one thread:
+    - MTL5's SIMD build is at 92-99% of OpenBLAS on GEMM and the level-3
+      operations built on it, and about 70% on `trmm` and `trsm`.
+    - Its LU and Cholesky are under 30% of LAPACK's, QR 2.5% and the SVD 7%.
+    - Its supernodal LDLᵀ factorization reaches 85% of CHOLMOD on a 2D grid
+      and 15-20% on a 3D one. Its sparse LU is at 3-9% of PARDISO.
+    - MKL is a median 5% faster than OpenBLAS in the sweeps.
+  - It reads `notebooks/data/mtl5-bench-vendor`, a sample of MTL5's data
+    that the new `tests/test_bench_vendor.py` also uses.
+
 - **`mtl5.sparse.sparse_vector`: MTL5's sparse vector**, bound as
   `SparseVector_f32` and `SparseVector_f64` (`mtl::vec::sparse_vector`), and
   the last MTL5 example still unported, `phase09_advanced_types/sparse_vector.cpp`,

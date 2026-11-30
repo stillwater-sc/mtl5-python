@@ -56,4 +56,5 @@ computation:
 :caption: Benchmark data
 
 ../notebooks/benchmark_analysis
+../notebooks/vendor_gap
 ```
