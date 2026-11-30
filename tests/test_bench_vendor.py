@@ -329,3 +329,18 @@ def test_a_zero_rate_is_not_compared(root):
     assert s.query("operation == 'gemm' and size == 1025 and reference == 'mkl'").empty
     assert not s.query("operation == 'gemm' and size == 1025").empty  # openblas remains
     assert np.isfinite(s["pct"]).all()
+
+
+def test_an_inferred_version_is_compared_as_ingested(root):
+    # The native result has no version (ingest infers one from the date);
+    # the blas result says version 2. They are not one definition.
+    path = root / BENCH / SESSIONS[0] / "native-t1.json"
+    doc = json.loads(path.read_text())
+    for r in doc["results"]:
+        if (r["area"], r["op"], r["dtype"], r["shape"]) == ("blas3", "gemm", "f64", GEMM[2]):
+            del r["version"]
+    path.write_text(json.dumps(doc))
+    _edit(root, SESSIONS[0], "blas-t1", *GEMM, version=2)
+    con, _ = bench.ingest(root, time_from_git=False)
+    row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm", shape=GEMM[2])
+    assert row["sessions"] == 1

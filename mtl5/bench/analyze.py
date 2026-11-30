@@ -568,8 +568,7 @@ def _gap_results(con, run_ids):
     """Each run's passing results: (area, op, dtype, shape) -> (median_s, version)."""
     res = con.execute(
         """
-        SELECT run_id, area, op, dtype, shape, median_s,
-               CASE WHEN version_inferred THEN NULL ELSE definition_version END
+        SELECT run_id, area, op, dtype, shape, median_s, definition_version
         FROM results
         WHERE list_contains(?::VARCHAR[], run_id) AND check_ok IS TRUE AND median_s > 0
         """,
@@ -579,10 +578,6 @@ def _gap_results(con, run_ids):
     for run, area, op, dtype, shape, t, v in res:
         out[run][(area, op, dtype, shape)] = (t, v)
     return out
-
-
-def _same_version(a, b) -> bool:
-    return a is None or b is None or a == b
 
 
 def vendor_gap(
@@ -657,7 +652,9 @@ def vendor_gap(
                 m_res = res[run["run_id"]]
                 for key in sorted(m_res.keys() & r_res.keys()):
                     (t_m, v_m), (t_r, v_r) = m_res[key], r_res[key]
-                    if key[1].startswith("ref_") or not _same_version(v_m, v_r):
+                    # One definition: the versions as ingested, an inferred
+                    # one included, must be equal.
+                    if key[1].startswith("ref_") or v_m != v_r:
                         continue
                     add(run, "build", run["label"], ref["backend"], key, key[1], t_m, t_r)
         for _, run in group.iterrows():
