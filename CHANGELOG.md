@@ -2178,6 +2178,51 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.8 (2026-11-30)
+
+### Bug Fixes
+
+- **bench**: Sweep_gap falls back to the directory only for the empty identity
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Sweep_gap leaves out a point with a rate of 0
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Sweep_gap pairs one thread count and selects by its shown name; notebook checks
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Sweep_gap pairs runs without a machine identity only in their directory
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Vendor_gap compares a solver with its library at any versions
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Vendor_gap compares an entry across builds at its ingested version
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+### Documentation
+
+- Session log for #211, MTL5 against tuned libraries
+  ([#212](https://github.com/stillwater-sc/mtl5-python/pull/212),
+  [`1b1aac6`](https://github.com/stillwater-sc/mtl5-python/commit/1b1aac6cc045f8cfb0a25ecd4d4f687244a8b78b))
+
+### Features
+
+- **bench**: Vendor_gap and sweep_gap, and a notebook on how close MTL5 is to tuned libraries
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+- **bench**: Vendor_gap and sweep_gap: how close MTL5 is to tuned libraries
+  ([#211](https://github.com/stillwater-sc/mtl5-python/pull/211),
+  [`890267e`](https://github.com/stillwater-sc/mtl5-python/commit/890267e556c71737ab80930c1ebde8caaf228b04))
+
+
 ## v5.26.7 (2026-11-30)
 
 ### Bug Fixes
