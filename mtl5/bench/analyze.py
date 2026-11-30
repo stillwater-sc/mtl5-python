@@ -727,6 +727,7 @@ def sweep_gap(
     measurements of MKL's and BLIS's BLAS. One row per machine, operation,
     size, MTL5 backend and library: ``pct`` is ``100 * mtl5_gflops /
     reference_gflops``, and ``best`` marks the fastest library at that point.
+    A point with a rate of 0 is left out.
 
     The sweeps record their thread count in the backend's name (``mkl-t8``;
     a plain name is one thread), and a backend is compared only with
@@ -799,6 +800,8 @@ def sweep_gap(
         "last"
     )
     rates = rates[rates["run_id"] == latest].drop(columns=["threads"])
+    # A rate of 0 is no measurement to compare with.
+    rates = rates[rates["value"] > 0]
     rates["threads"] = rates["backend"].map(_sweep_threads)
     point = ["_origin", "threads", "operation", "size"]
     mine = rates[rates["backend"].isin(list(mtl5))]

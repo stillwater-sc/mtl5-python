@@ -14,6 +14,7 @@ import shutil
 import statistics
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 pytest.importorskip("duckdb")
@@ -310,3 +311,21 @@ def test_a_library_entry_at_another_version_is_still_compared(root):
     g = analyze.vendor_gap(con)
     row = _row(g, comparison="library", op=LDLT[1], shape=LDLT[2], reference="CHOLMOD")
     assert row["sessions"] == 2
+
+
+def test_a_zero_rate_is_not_compared(root):
+    path = root / "ryzen-9-8945hs" / "blas_sweep_mkl.csv"
+    lines = path.read_text().splitlines()
+    head = lines[0].split(",")
+    out = [lines[0]]
+    for line in lines[1:]:
+        v = line.split(",")
+        if v[head.index("operation")] == "gemm" and v[head.index("size")] == "1025":
+            v[head.index("gflops")] = "0"
+        out.append(",".join(v))
+    path.write_text("\n".join(out) + "\n")
+    con, _ = bench.ingest(root, time_from_git=False)
+    s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+    assert s.query("operation == 'gemm' and size == 1025 and reference == 'mkl'").empty
+    assert not s.query("operation == 'gemm' and size == 1025").empty  # openblas remains
+    assert np.isfinite(s["pct"]).all()
