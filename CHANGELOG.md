@@ -2156,6 +2156,30 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.7 (2026-11-30)
+
+### Bug Fixes
+
+- **sparse**: Check sparse_vector indices before int64; stored zeros in the notebook
+  ([#209](https://github.com/stillwater-sc/mtl5-python/pull/209),
+  [`be55904`](https://github.com/stillwater-sc/mtl5-python/commit/be55904da7bf7f29f2a2f36275d54ca6fa3be3fd))
+
+- **sparse**: Sparse_vector takes int64 indices only, and a size within int64
+  ([#209](https://github.com/stillwater-sc/mtl5-python/pull/209),
+  [`be55904`](https://github.com/stillwater-sc/mtl5-python/commit/be55904da7bf7f29f2a2f36275d54ca6fa3be3fd))
+
+### Documentation
+
+- Session log for #208 and #209 ([#210](https://github.com/stillwater-sc/mtl5-python/pull/210),
+  [`d66a946`](https://github.com/stillwater-sc/mtl5-python/commit/d66a94659cd8f56905dc7e74e5ed2f49a1c34b66))
+
+### Features
+
+- **sparse**: Bind MTL5's sparse_vector and port its sparse_vector example
+  ([#209](https://github.com/stillwater-sc/mtl5-python/pull/209),
+  [`be55904`](https://github.com/stillwater-sc/mtl5-python/commit/be55904da7bf7f29f2a2f36275d54ca6fa3be3fd))
+
+
 ## v5.26.6 (2026-11-30)
 
 ### Bug Fixes
