@@ -757,9 +757,13 @@ def sweep_gap(
                 ).fetchall()
             )
         # Where to pair: the machine, or, for a run whose sidecar names no
-        # hardware (every such run has one fingerprint), its directory.
+        # hardware and no host, its directory: every such run has the empty
+        # identity's fingerprint. Any other fingerprint names a machine.
+        from .sysinfo import machine_fingerprint
+
+        nobody = machine_fingerprint({})
         origins = [
-            fp if cpus.get(fp) else "unidentified:" + posixpath.dirname(paths.get(run) or "")
+            fp if fp != nobody else "unidentified:" + posixpath.dirname(paths.get(run) or "")
             for fp, run in zip(rates["machine_fingerprint"], rates["run_id"])
         ]
         names = [

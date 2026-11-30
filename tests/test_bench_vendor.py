@@ -273,3 +273,29 @@ class TestSweepGapPairing:
         machines = set(s.query("operation == 'gemm'")["machine"])
         assert "ryzen-9-8945hs" in machines
         assert all("i7-12700K" in m or m == "ryzen-9-8945hs" for m in machines)
+
+    def test_a_run_with_hardware_but_no_cpu_brand_keeps_its_machine(self, root):
+        # Two hosts in one directory whose sidecars name the hardware but no
+        # CPU brand: two fingerprints, so two machines, and never compared.
+        ryzen, shared = root / "ryzen-9-8945hs", root / "shared"
+        shared.mkdir()
+        for backend, host in (("native", "box-a"), ("mkl", "box-b")):
+            name = f"blas_sweep_{backend}.csv"
+            (shared / name).write_bytes((ryzen / name).read_bytes())
+            side = [
+                line
+                for line in (ryzen / f"{name}.sysinfo").read_text().splitlines()
+                if not line.startswith(("cpu_brand=", "preflight_host="))
+            ]
+            (shared / f"{name}.sysinfo").write_text(
+                "\n".join([*side, f"preflight_host={host}"]) + "\n"
+            )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        fps = set(
+            con.execute(
+                "SELECT machine_fingerprint FROM runs WHERE path LIKE 'shared/%'"
+            ).fetchall()
+        )
+        assert len(fps) == 2
+        assert not s["machine_fingerprint"].isin({fp for (fp,) in fps}).any()
