@@ -2186,6 +2186,27 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.9 (2026-11-30)
+
+### Chores
+
+- **notebooks**: Keep only the runs and sidecars of the new session
+  ([#213](https://github.com/stillwater-sc/mtl5-python/pull/213),
+  [`5542801`](https://github.com/stillwater-sc/mtl5-python/commit/55428012c2fda34a52088e686b5f005fc32098e3))
+
+### Documentation
+
+- Session log for #213, vendor_gap on the 2026-11-30 session
+  ([#214](https://github.com/stillwater-sc/mtl5-python/pull/214),
+  [`16bd0ad`](https://github.com/stillwater-sc/mtl5-python/commit/16bd0adf312ce628f9c0a33dc61229a61dda296f))
+
+### Features
+
+- **notebooks**: Vendor_gap reads MTL5's 2026-11-30 i7 session
+  ([#213](https://github.com/stillwater-sc/mtl5-python/pull/213),
+  [`5542801`](https://github.com/stillwater-sc/mtl5-python/commit/55428012c2fda34a52088e686b5f005fc32098e3))
+
+
 ## v5.26.8 (2026-11-30)
 
 ### Bug Fixes
