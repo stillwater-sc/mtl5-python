@@ -117,7 +117,7 @@ nb::ndarray<nb::numpy, double, nb::ndim<1>> f64_array(const std::vector<T>& v) {
 template <typename T, typename S>
 mtl::mat::compressed2D<T> factor_to_crs(const mtl::sparse::util::csc_matrix<T, S>& M,
                                         bool add_unit_diagonal = false) {
-    if (!add_unit_diagonal) return mtl::sparse::util::csc_to_crs(M);
+    if (!add_unit_diagonal) return mtl::sparse::util::csc_to_csr(M);
     mtl::sparse::util::csc_matrix<T, S> W;
     W.nrows = M.nrows;
     W.ncols = M.ncols;
@@ -138,7 +138,7 @@ mtl::mat::compressed2D<T> factor_to_crs(const mtl::sparse::util::csc_matrix<T, S
         }
         W.col_ptr[c + 1] = static_cast<S>(W.row_ind.size());
     }
-    return mtl::sparse::util::csc_to_crs(W);
+    return mtl::sparse::util::csc_to_csr(W);
 }
 
 /// Symbolic analysis under a named ordering.
