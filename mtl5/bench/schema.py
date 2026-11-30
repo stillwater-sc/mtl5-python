@@ -35,6 +35,13 @@ Tables
     :mod:`mtl5.bench.formats`.
 ``skipped``
     The entries a run skipped, and why.
+``tracking_reports``, ``tracking_runs``, ``tracking_outside``
+    MTL5's ``mtl5-track/1`` tracking reports (MTL5 #962): one row per report,
+    keyed like a run by its content and sidecar; one per run it compared, with
+    MTL5's ratios and verdict; and one per entry it listed outside its entry
+    band. Each is MTL5's verdict on two sessions that are themselves runs in
+    the tree, found by their paths
+    (``<machine_dir>/mtl5_bench/<session>/<run>.json``).
 ``entry_definitions``
     Each entry and its definition version. MTL5 writes ``version`` from 5.26
     (MTL5 #928). A result without one gets the version its entry had on the
@@ -46,6 +53,8 @@ Views
 -----
 ``current_runs``
     The runs that some current file row still points at.
+``current_tracking``
+    The tracking reports that some current file row still points at.
 ``trend_results``
     The results trend queries may use: current runs in the ``complete`` tier
     whose correctness check passed. A result with no check is left out too:
@@ -61,9 +70,10 @@ __all__ = ["SCHEMA_VERSION", "DDL"]
 #: Bumped when a table changes shape or a column its meaning (3: git_dirty
 #: covers tree_git_dirty too; 4: the sample spread, the samples table and
 #: inferred definition versions; 5: mtl5-track/1 tracking reports and their
-#: sidecars are ignored, not rejected and paired). A database with another
+#: sidecars are ignored, not rejected and paired; 6: they are ingested into
+#: the tracking tables, and their sidecars paired). A database with another
 #: version is rebuilt rather than migrated: it is a cache of the files.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -79,7 +89,8 @@ CREATE TABLE IF NOT EXISTS files (
     kind          VARCHAR NOT NULL,   -- mtl5-bench/1, sidecar, csv, report, ...
     status        VARCHAR NOT NULL,   -- see INGEST_STATUSES in ingest.py
     reasons       VARCHAR[],
-    run_id        VARCHAR,            -- the run this data file is (ingested, incomplete, duplicate)
+    run_id        VARCHAR,            -- the run this data file is (ingested, incomplete,
+                                      -- duplicate), or the tracking report's report_id
     ingest_seq    BIGINT NOT NULL,
     ingested_at   TIMESTAMP NOT NULL  -- UTC
 );
@@ -208,6 +219,43 @@ CREATE TABLE IF NOT EXISTS skipped (
     reason  VARCHAR
 );
 
+CREATE TABLE IF NOT EXISTS tracking_reports (
+    report_id          VARCHAR PRIMARY KEY,  -- the content hash of the report and sidecar
+    path               VARCHAR NOT NULL,     -- where it was first seen
+    machine            VARCHAR NOT NULL,     -- the label in the report
+    machine_dir        VARCHAR NOT NULL,     -- the data directory it was committed under
+    class              VARCHAR NOT NULL,
+    baseline_session   VARCHAR NOT NULL,     -- a UTC timestamp, the session directory
+    baseline_commit    VARCHAR NOT NULL,
+    new_session        VARCHAR NOT NULL,
+    new_commit         VARCHAR NOT NULL,
+    run_band_pct       DOUBLE NOT NULL,      -- a run is slower or faster outside it
+    entry_band_pct     DOUBLE NOT NULL,      -- an entry outside it is listed
+    runs_not_compared  VARCHAR[],            -- run files in only one session
+    env_changes        VARCHAR               -- JSON: key -> run file -> [baseline, new]
+);
+CREATE TABLE IF NOT EXISTS tracking_runs (
+    report_id     VARCHAR NOT NULL,
+    run           VARCHAR NOT NULL,   -- the run file's stem, e.g. native-t1
+    entries       BIGINT NOT NULL,    -- entries compared
+    skipped       BIGINT NOT NULL,    -- entries not compared
+    median_ratio  DOUBLE,             -- new / baseline median_s; NULL with no entries
+    min_ratio     DOUBLE,
+    max_ratio     DOUBLE,
+    verdict       VARCHAR NOT NULL,   -- steady, slower, faster or no entries
+    outside       BIGINT NOT NULL,    -- entries listed outside the entry band
+    PRIMARY KEY (report_id, run)
+);
+CREATE TABLE IF NOT EXISTS tracking_outside (
+    report_id   VARCHAR NOT NULL,
+    run         VARCHAR NOT NULL,
+    entry       VARCHAR NOT NULL,     -- MTL5's label, area/op/dtype shape
+    entry_id    VARCHAR NOT NULL,     -- the results table's, area/op/dtype/shape
+    baseline_s  DOUBLE NOT NULL,
+    new_s       DOUBLE NOT NULL,
+    ratio       DOUBLE NOT NULL,
+    PRIMARY KEY (report_id, run, entry)
+);
 CREATE OR REPLACE VIEW current_files AS
     SELECT * FROM files
     QUALIFY row_number() OVER (PARTITION BY path ORDER BY ingest_seq DESC) = 1;
@@ -216,6 +264,11 @@ CREATE OR REPLACE VIEW current_runs AS
     SELECT * FROM runs
     WHERE run_id IN (SELECT run_id FROM current_files WHERE run_id IS NOT NULL);
 
+CREATE OR REPLACE VIEW current_tracking AS
+    SELECT * FROM tracking_reports
+    WHERE report_id IN (
+        SELECT run_id FROM current_files WHERE kind = 'tracking' AND status = 'ingested'
+    );
 CREATE OR REPLACE VIEW trend_results AS
     SELECT res.*, r.run_timestamp, r.git_commit, r.machine_fingerprint,
            r.machine, r.label, r.threads, r.backend, r.build_config,

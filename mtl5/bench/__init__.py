@@ -56,6 +56,12 @@ Over time, :func:`mtl5.bench.analyze.trend` reads an entry's history, and
 :mod:`mtl5.bench.trends` finds its series breaks, confidence intervals and
 change points.
 
+MTL5's own tracking reports (``mtl5-track/1``) are ingested too:
+:func:`mtl5.bench.analyze.tracking` lists their verdicts,
+:func:`~mtl5.bench.analyze.tracking_check` recomputes them from the runs they
+compared, and :func:`~mtl5.bench.analyze.tracking_trends` sets them beside the
+trend's change points.
+
 The submodules ``sysinfo``, ``schema``, ``formats``, ``ingest``, ``analyze``,
 ``plot``, ``tables``, ``trends`` and ``style`` hold the details. Only the standard library is
 imported here; DuckDB, pandas and matplotlib are imported when a function

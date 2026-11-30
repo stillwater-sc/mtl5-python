@@ -15,6 +15,39 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5-bench ingest` now reads MTL5's tracking reports** (#187, its third
+  box). This reverses #195, which set them aside: each `mtl5-track/1` report
+  is MTL5's verdict on two sessions in the tree, and it can now be checked
+  against those sessions.
+  - **Ingest:** the report becomes rows in the new `tracking_reports`,
+    `tracking_runs` and `tracking_outside` tables, and the
+    `current_tracking` view. Its file status is `ingested`, and its sidecar
+    is `paired`.
+  - **Rejections:** a missing or mistyped field, a verdict MTL5 doesn't
+    write, a run listed twice, or a sidecar that disagrees with the report
+    on any field it repeats. The same report at two paths is one report.
+  - **The schema version is now 6.** A version-5 database holds the reports
+    as ignored, so it is refused with the `--rebuild` message.
+  - **`analyze.tracking(db, machine)`:** one row per (report, run), with
+    MTL5's ratios and verdict, and the two runs it compared, found by their
+    paths.
+  - **`analyze.tracking_check(db)`:** recomputes each report from those two
+    runs by the rules of MTL5's `track_sessions.py`. On MTL5 v5.26.0's whole
+    `benchmarks/data`, all 36 compared runs on the six machines agree
+    exactly: entry counts, skipped counts, the median, min and max ratios,
+    the entries outside the band, and the verdicts.
+  - **`analyze.tracking_trends(db, machine)`:** sets MTL5's verdict on each
+    entry beside the change points `mtl5.bench.trends` finds in that entry's
+    history between the two commits. Over the six machines they agree on
+    87.9% of 4498 entries. The trend finds a significant step in 425
+    entries that MTL5's ±10% band calls steady, typically 2–9%. It finds no
+    step in 118 that MTL5 lists outside the band, entries whose own sessions
+    scatter that much.
+  - **The fixture** adds four i7-12700k native-t1 runs, copied unmodified
+    from MTL5 v5.26.0 (`tests/data/bench_v526_track/`): the report's two
+    sessions, the baseline's repeat, and a second session of the later
+    commit whose run `bench_v526` already holds. The two repeated commits
+    give the trend its noise.
 - **`mtl5-bench ingest` sets aside MTL5's tracking reports** (#187).
   MTL5 5.26 commits `benchmarks/data/<machine>/tracking/<timestamp>.json`,
   schema `mtl5-track/1` (MTL5 #962): MTL5's verdict on a pair of sessions

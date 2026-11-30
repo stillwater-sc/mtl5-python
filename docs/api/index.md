@@ -378,3 +378,32 @@ prints the summary and the change points and draws the figure;
 
    trend
 ```
+
+### MTL5's tracking reports
+
+MTL5 tracks main's wall-clock times on its benchmark machines and commits
+each comparison as `<machine>/tracking/<timestamp>.json` (`mtl5-track/1`,
+MTL5 #962). It records MTL5's verdict on two sessions that are themselves
+runs in the tree, at MTL5's own bands: a run is slower or faster when the
+median of its entries' ratios, new over baseline `median_s`, is outside ±2%,
+and entries outside ±10% are listed. Ingest reads each report into the
+`tracking_*` tables, and its sidecar must agree with it.
+{func}`~mtl5.bench.analyze.tracking_check` recomputes every report from the
+two runs it compared, by MTL5's rules.
+{func}`~mtl5.bench.analyze.tracking_trends` sets MTL5's verdict on each
+entry beside the change points that {mod}`mtl5.bench.trends` finds in the
+entry's history. The two often disagree on small steps: the trend weighs a
+step against the noise of the entry's repeated sessions, and MTL5's band is
+fixed.
+
+```{eval-rst}
+.. currentmodule:: mtl5.bench.analyze
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   tracking
+   tracking_check
+   tracking_trends
+```

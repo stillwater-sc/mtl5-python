@@ -1095,50 +1095,96 @@ TRACK = "i7-12700k/tracking/20261127T125653Z.json"
 
 class TestTrackingReports:
     """`track_sessions.py compare` writes mtl5-track/1: MTL5's verdict on a pair
-    of sessions that are runs in the tree. It is set aside as a report, with its
-    sidecar, not rejected. The fixture is copied unmodified from MTL5 v5.26.0."""
+    of sessions that are runs in the tree. It is ingested into the tracking
+    tables, and its sidecar paired. The fixture is copied unmodified from MTL5
+    v5.26.0."""
 
-    def test_the_report_and_its_sidecar_are_set_aside(self, tree526):
+    def test_the_report_is_ingested_and_its_sidecar_paired(self, tree526):
         con, report = bench.ingest(tree526, time_from_git=False)
         o = _status(report, TRACK)
-        assert (o.kind, o.status) == ("tracking", "ignored")
-        assert "mtl5-track/1" in o.reasons[0] and "not timings" in o.reasons[0]
+        assert (o.kind, o.status, o.reasons) == ("tracking", "ingested", [])
+        assert o.run_id is not None
         s = _status(report, TRACK + ".sysinfo")
-        assert (s.kind, s.status, s.reasons) == (
-            "sidecar",
-            "ignored",
-            ["the sidecar of a tracking report"],
-        )
+        assert (s.kind, s.status) == ("sidecar", "paired")
         assert _status(report, TRACK[: -len(".json")] + ".md").status == "ignored"
         assert not [o for o in report.outcomes if o.status == "rejected"]
-        assert _status(report, V526 + ".sysinfo").status == "paired"  # a run's sidecar
+        # A report adds no run.
         assert _scalar(con, "SELECT count(*) FROM runs WHERE path LIKE '%tracking%'") == 0
 
-    def test_reingest_keeps_the_classification(self, tree526, tmp_path):
+    def test_the_tables_hold_the_report(self, tree526):
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        doc = _load(tree526, TRACK)
+        rep = con.execute(
+            """SELECT machine, machine_dir, class, baseline_session, baseline_commit,
+                      new_session, new_commit, run_band_pct, entry_band_pct,
+                      runs_not_compared, env_changes FROM current_tracking"""
+        ).fetchall()
+        assert rep == [
+            (
+                "i7-12700k",
+                "i7-12700k",
+                "medium",
+                "20261113T060838Z",
+                "8867b44b3f52",
+                "20261127T125653Z",
+                "f98777e6c6f7",
+                2.0,
+                10.0,
+                [],
+                json.dumps(doc["env_changes"], sort_keys=True, ensure_ascii=False),
+            )
+        ]
+        runs = con.execute(
+            """SELECT run, entries, skipped, median_ratio, min_ratio, max_ratio, verdict, outside
+               FROM tracking_runs ORDER BY run"""
+        ).fetchall()
+        assert runs == sorted(
+            (
+                r["run"],
+                r["entries"],
+                r["skipped"],
+                r["median_ratio"],
+                r["min_ratio"],
+                r["max_ratio"],
+                r["verdict"],
+                len(r["outside"]),
+            )
+            for r in doc["runs"]
+        )
+        listed = con.execute(
+            "SELECT run, entry, entry_id, baseline_s, new_s, ratio FROM tracking_outside"
+        ).fetchall()
+        assert len(listed) == sum(len(r["outside"]) for r in doc["runs"]) == 133
+        row = next(x for x in listed if x[1] == "factor/cholesky/f32 512x512")
+        assert row[0] == "blas-t1" and row[2] == "factor/cholesky/f32/512x512"
+        assert row[3:] == (0.00130438, 0.00116899, 0.896203560312179)
+
+    def test_reingest_keeps_the_report(self, tree526, tmp_path):
         db = tmp_path / "bench.duckdb"
         con, first = bench.ingest(tree526, db, time_from_git=False)
         con.close()
         con, second = bench.ingest(tree526, db, time_from_git=False)
         assert second.new_rows == 0
-        for rel in (TRACK, TRACK + ".sysinfo"):
-            assert _status(second, rel).status == "ignored"
+        assert _status(second, TRACK).status == "ingested"
+        assert _status(second, TRACK + ".sysinfo").status == "paired"
+        assert _scalar(con, "SELECT count(*) FROM tracking_runs") == 6
         con.close()
 
     def test_a_database_from_before_is_rebuilt(self, tree526, tmp_path):
-        # A schema-4 database holds the report as rejected and its sidecar as
-        # paired, and an unchanged file keeps its recorded status. So the
-        # schema version changed: such a database is refused, then rebuilt.
+        # A schema-5 database holds the report and its sidecar as ignored, and
+        # an unchanged file keeps its recorded status. So the schema version
+        # changed: such a database is refused, then rebuilt.
         db = tmp_path / "bench.duckdb"
         bench.ingest(tree526, db, time_from_git=False)[0].close()
         import duckdb
 
         with duckdb.connect(str(db)) as c:
-            c.execute("UPDATE meta SET value = '4' WHERE key = 'schema_version'")
-        with pytest.raises(RuntimeError, match="schema version 4.*--rebuild"):
+            c.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+        with pytest.raises(RuntimeError, match="schema version 5.*--rebuild"):
             bench.ingest(tree526, db, time_from_git=False)
         con, report = bench.ingest(tree526, db, rebuild=True, time_from_git=False)
-        assert _status(report, TRACK).status == "ignored"
-        assert _status(report, TRACK + ".sysinfo").status == "ignored"
+        assert _status(report, TRACK).status == "ingested"
+        assert _status(report, TRACK + ".sysinfo").status == "paired"
         con.close()
 
     def test_another_tracking_schema_is_rejected(self, tree526):
@@ -1146,5 +1192,73 @@ class TestTrackingReports:
         doc["schema"] = "mtl5-track/2"
         _dump(tree526, TRACK, doc)
         assert "mtl5-track/2" in _rejected_reason(tree526, TRACK)
+
+    @pytest.mark.parametrize(
+        "edit, reason",
+        [
+            (lambda d: d.pop("machine"), "missing or non-string field 'machine'"),
+            (lambda d: d["new"].update(session="yesterday"), "new.session is not a UTC timestamp"),
+            (lambda d: d.update(entry_band_pct=0), "entry_band_pct is not a positive number"),
+            (lambda d: d["runs"][0].update(verdict="worse"), "runs[0].verdict is not one of"),
+            (lambda d: d["runs"][0].update(entries=-1), "runs[0].entries is not a count"),
+            (lambda d: d["runs"][0].update(skipped=2**63), "runs[0].skipped is not a count"),
+            (lambda d: d["runs"][1].update(run=d["runs"][0]["run"]), "appears twice"),
+            (lambda d: d["runs"][0]["outside"][0].pop("ratio"), "outside[0].ratio is not a"),
+            (lambda d: d.update(runs_not_compared="none"), "runs_not_compared is not a list"),
+        ],
+    )
+    def test_a_malformed_report_is_rejected(self, tree526, edit, reason):
+        doc = _load(tree526, TRACK)
+        edit(doc)
+        _dump(tree526, TRACK, doc)
+        assert reason in _rejected_reason(tree526, TRACK)
+        con, _ = bench.ingest(tree526, time_from_git=False)
+        assert _scalar(con, "SELECT count(*) FROM tracking_reports") == 0
+
+    def test_a_sidecar_that_disagrees_is_rejected(self, tree526):
+        side = tree526 / (TRACK + ".sysinfo")
+        side.write_text(side.read_text().replace("new_commit=f98777e6c6f7", "new_commit=000000"))
+        assert "the sidecar's new_commit is '000000'" in _rejected_reason(tree526, TRACK)
+
+    def test_a_report_without_its_sidecar_is_ingested(self, tree526):
+        (tree526 / (TRACK + ".sysinfo")).unlink()
         _, report = bench.ingest(tree526, time_from_git=False)
-        assert _status(report, TRACK + ".sysinfo").status == "paired"
+        assert _status(report, TRACK).status == "ingested"
+
+    def test_the_same_report_at_two_paths_is_one_report(self, tree526):
+        copy = "i7-12700k/tracking/copy/20261127T125653Z.json"
+        (tree526 / copy).parent.mkdir()
+        for suffix in ("", ".sysinfo"):
+            shutil.copy(tree526 / (TRACK + suffix), tree526 / (copy + suffix))
+        con, report = bench.ingest(tree526, time_from_git=False)
+        assert _status(report, copy).status == "ingested"
+        assert _status(report, copy).run_id == _status(report, TRACK).run_id
+        assert _scalar(con, "SELECT count(*) FROM tracking_reports") == 1
+
+    def test_the_same_report_added_in_two_commits_is_one_report(self, tree526, monkeypatch):
+        # With git dating, a file outside a timestamp directory hashes with
+        # the commit that added it. A report's identity must not.
+        import importlib
+        from datetime import datetime
+
+        ing = importlib.import_module("mtl5.bench.ingest")  # the package re-exports ingest()
+
+        copy = "i7-12700k/tracking/copy/20261127T125653Z.json"
+        (tree526 / copy).parent.mkdir()
+        for suffix in ("", ".sysinfo"):
+            shutil.copy(tree526 / (TRACK + suffix), tree526 / (copy + suffix))
+        times = {TRACK: datetime(2026, 11, 27), copy: datetime(2026, 11, 28)}
+        monkeypatch.setattr(ing, "_git_add_times", lambda root: (times, None))
+        con, report = bench.ingest(tree526)
+        assert _status(report, copy).run_id == _status(report, TRACK).run_id
+        assert _scalar(con, "SELECT count(*) FROM tracking_reports") == 1
+
+    def test_a_removed_report_is_not_current(self, tree526, tmp_path):
+        db = tmp_path / "bench.duckdb"
+        bench.ingest(tree526, db, time_from_git=False)[0].close()
+        for suffix in ("", ".sysinfo"):
+            (tree526 / (TRACK + suffix)).unlink()
+        con, report = bench.ingest(tree526, db, time_from_git=False)
+        assert _status(report, TRACK).status == "removed"
+        assert _scalar(con, "SELECT count(*) FROM current_tracking") == 0
+        con.close()
