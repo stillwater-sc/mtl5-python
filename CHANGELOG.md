@@ -2136,6 +2136,49 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.26.6 (2026-11-30)
+
+### Bug Fixes
+
+- **bench**: Four CodeRabbit findings on the tracking ingest
+  ([#208](https://github.com/stillwater-sc/mtl5-python/pull/208),
+  [`0163089`](https://github.com/stillwater-sc/mtl5-python/commit/0163089d910a79bca95fd0ad7bf5666afc5f5fd5))
+
+### Continuous Integration
+
+- Skip CI and the Docs build for session logs and design notes
+  ([#203](https://github.com/stillwater-sc/mtl5-python/pull/203),
+  [`1aa56ce`](https://github.com/stillwater-sc/mtl5-python/commit/1aa56ce4b43c62496fd1d97edf2f1af81a0e9c45))
+
+### Documentation
+
+- Session log for #166's close and #203
+  ([#204](https://github.com/stillwater-sc/mtl5-python/pull/204),
+  [`ce4d716`](https://github.com/stillwater-sc/mtl5-python/commit/ce4d71653fa688b53a910f5c4be3fc6f3f992365))
+
+- Session log for #199 (KLU checked refactor)
+  ([#200](https://github.com/stillwater-sc/mtl5-python/pull/200),
+  [`52f764b`](https://github.com/stillwater-sc/mtl5-python/commit/52f764bacdc590e7d470092f7901577e53eaeb90))
+
+- Session log for #205 (wheels.yml stays unfiltered)
+  ([#206](https://github.com/stillwater-sc/mtl5-python/pull/206),
+  [`2d338cd`](https://github.com/stillwater-sc/mtl5-python/commit/2d338cdd2df12eb9ce481e4ecd80aee2dca346ec))
+
+- Session log for closing #121 without P6
+  ([#207](https://github.com/stillwater-sc/mtl5-python/pull/207),
+  [`88ca98e`](https://github.com/stillwater-sc/mtl5-python/commit/88ca98ea0fb8f98d2ea377946567736e1b5ec9d9))
+
+- Session log for the GitHub review of #193-#197 (#201)
+  ([#202](https://github.com/stillwater-sc/mtl5-python/pull/202),
+  [`62672fc`](https://github.com/stillwater-sc/mtl5-python/commit/62672fc0a92b770948581e7acf05d809bb2c92a4))
+
+### Features
+
+- **bench**: Ingest MTL5's tracking reports and check them against the runs
+  ([#208](https://github.com/stillwater-sc/mtl5-python/pull/208),
+  [`0163089`](https://github.com/stillwater-sc/mtl5-python/commit/0163089d910a79bca95fd0ad7bf5666afc5f5fd5))
+
+
 ## v5.26.5 (2026-11-29)
 
 ### Bug Fixes
