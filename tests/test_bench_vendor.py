@@ -1,10 +1,14 @@
 """MTL5 against tuned libraries: analyze.vendor_gap and analyze.sweep_gap.
 
 The tree is the notebook sample, notebooks/data/mtl5-bench-vendor: files
-copied unmodified from MTL5's benchmarks/data. It has two i7-12700k sessions
-at one commit (b2d0227), each with the native, native-fast and blas
-(OpenBLAS) builds at one thread, and the bench_all BLAS and LAPACK sweeps of
-the i7-12700K (committed outside a machine directory) and the Ryzen 9 8945HS.
+copied unmodified from MTL5's benchmarks/data. It has three i7-12700k
+sessions, each with the native, native-fast and blas (OpenBLAS) builds: two
+at b2d0227 at one thread, and one at 1f917b4 at one and eight threads. It
+also has the bench_all BLAS and LAPACK sweeps of the i7-12700K (committed
+outside a machine directory) and the Ryzen 9 8945HS.
+
+Most tests read the two b2d0227 sessions alone (the `root` fixture), so that
+a median over two sessions is tested; TestLatestCommit reads all three.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from mtl5.bench import analyze  # noqa: E402
 
 SAMPLE = Path(__file__).parent.parent / "notebooks" / "data" / "mtl5-bench-vendor"
 SESSIONS = ("20261128T014531Z", "20261128T015732Z")
+LATEST = "20261130T151307Z"
 BENCH = "i7-12700k/mtl5_bench"
 BOTH = ("complete", "incomplete")
 
@@ -32,8 +37,14 @@ BOTH = ("complete", "incomplete")
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     root = tmp_path / "data"
-    shutil.copytree(SAMPLE, root)
+    shutil.copytree(SAMPLE, root, ignore=shutil.ignore_patterns(LATEST))
     return root
+
+
+@pytest.fixture
+def full_con(tmp_path: Path):
+    con, _ = bench.ingest(SAMPLE, str(tmp_path / "bench.duckdb"), time_from_git=False)
+    return con
 
 
 @pytest.fixture
@@ -169,6 +180,29 @@ class TestVendorGapSelection:
         assert set(analyze.vendor_gap(con, threads=1)["threads"]) == {1}
         with pytest.raises(LookupError, match="threads=8"):
             analyze.vendor_gap(con, threads=8)
+
+
+class TestLatestCommit:
+    def test_the_latest_commit_by_default(self, full_con):
+        g = analyze.vendor_gap(full_con, "i7-12700k", threads=1)
+        assert set(g["git_commit"]) == {"1f917b44ed3e"}
+        row = _row(g, comparison="build", mtl5="native-fast", op="gemm", shape=GEMM[2])
+        assert row["sessions"] == 1
+        path = full_con.execute(
+            "SELECT path FROM runs WHERE run_id = ?", [row["run_id"]]
+        ).fetchone()
+        assert path[0] == f"{BENCH}/{LATEST}/native-fast-t1.json"
+
+    def test_an_older_commit_on_request(self, full_con):
+        g = analyze.vendor_gap(full_con, "i7-12700k", threads=1, commit="b2d0227")
+        assert set(g["git_commit"]) == {"b2d022726b3d"}
+        row = _row(g, comparison="build", mtl5="native-fast", op="gemm", shape=GEMM[2])
+        assert row["sessions"] == 2
+
+    def test_eight_threads(self, full_con):
+        g = analyze.vendor_gap(full_con, "i7-12700k", threads=8)
+        assert set(g["threads"]) == {8} and set(g["git_commit"]) == {"1f917b44ed3e"}
+        assert {"build", "library"} <= set(g["comparison"])
 
 
 class TestSweepGap:

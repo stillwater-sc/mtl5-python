@@ -66,6 +66,7 @@ unchanged there since `c80a138`.
 | Files | For |
 |---|---|
 | `i7-12700k/mtl5_bench/20261128T{014531Z,015732Z}/{native,native-fast,blas}-t1.json` | two sessions at `b2d0227` of MTL5's two builds and the OpenBLAS build; the `blas` runs also measure CHOLMOD and MKL PARDISO |
+| `i7-12700k/mtl5_bench/20261130T151307Z/{native,native-fast,blas}-t{1,8}.json` | one session at `1f917b4` of the same three builds, at one thread and on the eight P-cores; copied from MTL5 at `356917d`, which published it (#1008). `vendor_gap` reads this one by default, as the latest commit |
 | `blas_sweep_{native,native-fast,openblas,blis,mkl}.csv`, `lapack_sweep_{native,openblas,mkl}.csv` | the i7-12700K's `bench_all` sweeps, committed outside a machine directory: the only measurements of MKL and BLIS |
 | `ryzen-9-8945hs/{blas,lapack}_sweep_*.csv` | the Ryzen 9 8945HS's sweeps, in a machine directory, without BLIS or a `native-fast` LAPACK sweep |
 

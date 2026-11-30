@@ -15,6 +15,14 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`vendor_gap.ipynb` reads a current MTL5 session.** The i7-12700K session
+  at `1f917b4` (2026-11-30, one and eight threads) joins the sample, and the
+  notebook's figures and text now come from it. Its triangular level-3
+  kernels are at 77-81% of OpenBLAS, up from 69% at `b2d0227`; the rest moved
+  by a few percent. `logm` and `sqrtm`, new in this session, are counted with
+  the operations that call LAPACK, since both run on `schur`. On the eight
+  P-cores, MTL5's GEMM is at 81% of OpenBLAS and `trmm`/`trsm` at about 20%.
+  The MKL and BLIS sweeps are still the old ones.
 - **`mtl5-bench ingest` now reads MTL5's tracking reports** (#187, its third
   box). This reverses #195, which set them aside: each `mtl5-track/1` report
   is MTL5's verdict on two sessions in the tree, and it can now be checked
