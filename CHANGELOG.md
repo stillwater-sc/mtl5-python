@@ -74,6 +74,26 @@ against, and semantic-release manages only the **patch** component.
 
 ### Added
 
+- **`mtl5.sparse.sparse_vector`: MTL5's sparse vector**, bound as
+  `SparseVector_f32` and `SparseVector_f64` (`mtl::vec::sparse_vector`), and
+  the last MTL5 example still unported, `phase09_advanced_types/sparse_vector.cpp`,
+  as the notebook "Sparse vectors: words, thresholds and bytes".
+  - **Storage:** sorted (index, value) pairs. `insert(i, x)` or `v[i] = x`
+    overwrites. `add(i, x)` and `accumulate(indices, values)` sum through
+    MTL5's `vec_inserter` with `update_plus`, so a repeated index counts.
+  - **Reads:** `v[i]` is 0 when the entry isn't stored, `i in v` says
+    whether it is, and negative indices count from the end. Every index is
+    checked, since MTL5's read checks only with `bounds_checking` on, and a
+    batch is checked whole before anything is added.
+  - **Operations:** `dot(x)` against a dense NumPy vector takes nnz
+    multiply-adds, `crop(threshold)` drops what is smaller in magnitude,
+    `to_numpy()` densifies, and `nbytes` is the stored entries' bytes.
+  - **The notebook** counts the words of a sentence with the inserter, takes
+    the example's dot product (15), crops its noisy vector, and plots dense
+    against sparse bytes, with break-even at half full and the program's
+    1000x for 50 entries in 100,000. The examples index now lists every
+    MTL5 example as ported or as not portable.
+
 - **A checked refactor for `klu`: `refactor(A, min_rgrowth=g)`**, the last
   part of MTL5 issue 946 (`native_klu_refactor(A, prev, {.min_rgrowth = g})`).
   - Below g, or for NaN values, it raises the new `mtl5.sparse.GrowthError`,

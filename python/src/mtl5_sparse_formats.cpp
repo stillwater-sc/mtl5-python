@@ -1,7 +1,9 @@
-// mtl5-python -- alternative sparse storage formats: COO and ELL.
+// mtl5-python -- alternative sparse storage formats: COO and ELL, and the
+// sparse vector.
 //
 // CSR (`compressed2D`) is bound in mtl5_module.cpp. This TU adds the two other
-// formats MTL5 actually implements.
+// matrix formats MTL5 actually implements, and `sparse_vector`: sorted
+// (index, value) pairs, built by insert or by MTL5's vec_inserter.
 //
 //   COO  `coordinate2D`  a triplet list. The format you build a matrix in when
 //                        you do not yet know the pattern, and the one that
@@ -37,18 +39,23 @@
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
+#include <nanobind/stl/vector.h>
 
 #include <mtl/mat/coordinate2D.hpp>
 #include <mtl/mat/ell_matrix.hpp>
 #include <mtl/operation/mult.hpp>
+#include <mtl/vec/inserter.hpp>
+#include <mtl/vec/sparse_vector.hpp>
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 using namespace nb::literals;
 
@@ -67,6 +74,143 @@ nb::ndarray<nb::numpy, T, nb::ndim<2>> adopt_2d(T* p, std::size_t r, std::size_t
     std::size_t shape[2] = { r, c };
     nb::capsule owner(p, [](void* q) noexcept { delete[] static_cast<T*>(q); });
     return nb::ndarray<nb::numpy, T, nb::ndim<2>>(p, 2, shape, owner);
+}
+
+// ---------------------------------------------------------------------------
+// sparse_vector -- sorted (index, value) pairs
+//
+// MTL5's operator() reads without a bounds check unless bounds_checking is
+// on, so every index is checked here first, as in the COO constructor.
+// Negative indices count from the end, as for a NumPy array.
+// ---------------------------------------------------------------------------
+template <typename T>
+    requires std::is_floating_point_v<T>
+void register_sparse_vector(nb::module_& m) {
+    using SV        = mtl::vec::sparse_vector<T>;
+    using size_type = typename SV::size_type;
+    using Index     = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+    using Values    = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+    const std::string name = std::string("SparseVector_") + type_suffix<T>();
+
+    // An index in range, with a negative one counted from the end.
+    auto position = [](const SV& v, int64_t i) -> size_type {
+        const auto n = static_cast<int64_t>(v.size());
+        const int64_t k = i < 0 ? i + n : i;
+        if (k < 0 || k >= n)
+            throw nb::index_error(("index " + std::to_string(i) +
+                                   " out of range for a sparse vector of size " +
+                                   std::to_string(n)).c_str());
+        return static_cast<size_type>(k);
+    };
+    // Every index of a batch, checked before anything is stored.
+    auto check_batch = [position](const SV& v, const Index& idx, const Values& val) {
+        if (idx.shape(0) != val.shape(0))
+            throw std::invalid_argument("indices and values must have the same length");
+        for (std::size_t k = 0; k < idx.shape(0); ++k) position(v, idx.data()[k]);
+    };
+
+    nb::class_<SV>(m, name.c_str())
+        .def("__init__", [](SV* self, std::size_t n) {
+            // Indices are int64 here, negative ones counted from the end, so
+            // a dimension past INT64_MAX would have entries no index reaches.
+            if (n > static_cast<std::size_t>(std::numeric_limits<int64_t>::max()))
+                throw std::invalid_argument(
+                    "sparse_vector: size " + std::to_string(n) + " exceeds the int64 index range");
+            new (self) SV(static_cast<size_type>(n));
+        }, "size"_a, "An empty sparse vector of dimension `size`: no stored entries")
+        .def_prop_ro("size", &SV::size, "The dimension, stored or not")
+        .def("__len__", &SV::size)
+        .def_prop_ro("shape", [](const SV& v) { return std::make_tuple(v.size()); })
+        .def_prop_ro("nnz", &SV::nnz, "The number of stored entries")
+        .def_prop_ro("dtype", [](const SV&) { return type_suffix<T>(); })
+        .def_prop_ro("nbytes", [](const SV& v) {
+            return v.nnz() * (sizeof(size_type) + sizeof(T));
+        }, "The bytes the stored entries take: an index and a value each")
+        .def("__getitem__", [position](const SV& v, int64_t i) -> T {
+            return v(position(v, i));
+        }, "i"_a, "Read entry i, 0 if it is not stored. O(log nnz).")
+        .def("__setitem__", [position](SV& v, int64_t i, T x) {
+            v.insert(position(v, i), x);
+        }, "i"_a, "value"_a, "Store value at i, overwriting a stored one")
+        .def("__contains__", [](const SV& v, int64_t i) {
+            const auto n = static_cast<int64_t>(v.size());
+            const int64_t k = i < 0 ? i + n : i;
+            return k >= 0 && k < n && v.exists(static_cast<size_type>(k));
+        }, "i"_a, "Whether entry i is stored (a stored 0.0 counts)")
+        .def("insert", [position](SV& v, int64_t i, T x) {
+            v.insert(position(v, i), x);
+        }, "i"_a, "value"_a,
+           "Store value at i, overwriting a stored one. The entries stay sorted "
+           "by index whatever the order of the inserts.")
+        .def("add", [position](SV& v, int64_t i, T x) {
+            const size_type k = position(v, i);
+            mtl::vec::vec_inserter<SV, mtl::mat::update_plus<T>> ins(v);
+            ins[k] << x;
+        }, "i"_a, "value"_a,
+           "Add value to entry i, storing it if absent: MTL5's vec_inserter "
+           "with update_plus")
+        .def("accumulate", [check_batch](SV& v, const Index& idx, const Values& val) {
+            check_batch(v, idx, val);
+            mtl::vec::vec_inserter<SV, mtl::mat::update_plus<T>> ins(v);
+            for (std::size_t k = 0; k < idx.shape(0); ++k) {
+                const int64_t i = idx.data()[k];
+                ins[static_cast<size_type>(i < 0 ? i + static_cast<int64_t>(v.size()) : i)]
+                    << val.data()[k];
+            }
+        }, nb::arg("indices").noconvert(), "values"_a,
+           "Add values[k] to entry indices[k] for every k, so a repeated index "
+           "sums: a histogram or a word count in one call. `indices` must be an "
+           "int64 array, never converted, so an unsigned or float index can't "
+           "wrap or truncate into range. Every index is checked before "
+           "anything is added.")
+        .def("crop", [](SV& v, T threshold) {
+            if (!(threshold >= T{0}))
+                throw std::invalid_argument("crop: the threshold must be >= 0");
+            v.crop(threshold);
+        }, "threshold"_a,
+           "Drop every stored entry whose magnitude is below threshold. A "
+           "stored 0.0 goes at any positive threshold.")
+        .def("clear", &SV::clear, "Drop every stored entry; the size stays")
+        .def_prop_ro("indices", [](const SV& v) {
+            const auto& ix = v.indices();
+            int64_t* p = new int64_t[ix.size()];
+            for (std::size_t k = 0; k < ix.size(); ++k) p[k] = static_cast<int64_t>(ix[k]);
+            return adopt_1d(p, ix.size());
+        }, nb::rv_policy::move, "The stored indices, ascending, as a copy")
+        .def_prop_ro("values", [](const SV& v) {
+            const auto& vs = v.values();
+            T* p = new T[vs.size()];
+            for (std::size_t k = 0; k < vs.size(); ++k) p[k] = vs[k];
+            return adopt_1d(p, vs.size());
+        }, nb::rv_policy::move, "The stored values, in index order, as a copy")
+        .def("items", [](const SV& v) {
+            std::vector<std::pair<int64_t, T>> out;
+            out.reserve(v.nnz());
+            for (auto [i, x] : v) out.emplace_back(static_cast<int64_t>(i), x);
+            return out;
+        }, "The stored (index, value) pairs, in index order")
+        .def("to_numpy", [](const SV& v) {
+            T* p = new T[v.size()]();
+            for (auto [i, x] : v) p[i] = x;
+            return adopt_1d(p, v.size());
+        }, nb::rv_policy::move, "The dense vector, zeros included, as a NumPy array")
+        .def("dot", [](const SV& v, Values x) -> T {
+            if (x.shape(0) != v.size())
+                throw std::invalid_argument(
+                    "dot: the dense vector has length " + std::to_string(x.shape(0)) +
+                    ", the sparse one size " + std::to_string(v.size()));
+            // Over the stored entries only: nnz multiply-adds, not size.
+            const T* xp = x.data();
+            T sum{0};
+            for (auto [i, y] : v) sum += y * xp[i];
+            return sum;
+        }, "x"_a,
+           "The dot product with a dense vector, over the stored entries only: "
+           "nnz multiply-adds rather than size")
+        .def("__repr__", [](const SV& v) {
+            return "mtl5.sparse.SparseVector_" + std::string(type_suffix<T>()) +
+                   "(size=" + std::to_string(v.size()) + ", nnz=" + std::to_string(v.nnz()) + ")";
+        });
 }
 
 // ---------------------------------------------------------------------------
@@ -315,6 +459,8 @@ void register_ell(nb::module_& m) {
 
 // ===========================================================================
 void register_sparse_formats(nb::module_& m) {
+    register_sparse_vector<float>(m);
+    register_sparse_vector<double>(m);
     register_coo<float>(m);
     register_coo<double>(m);
     register_ell<float>(m);
