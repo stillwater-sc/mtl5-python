@@ -55,6 +55,7 @@ against.
 :caption: Sparse structure
 
 ../notebooks/examples/sparse_formats
+../notebooks/examples/sparse_vector
 ../notebooks/examples/bandwidth
 ../notebooks/examples/fem_assembly
 ../notebooks/examples/circuit_klu
@@ -94,7 +95,7 @@ against.
 | [`phase07_sparse_formats/structured_views.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase07_sparse_formats/structured_views.cpp) | [Views](../notebooks/examples/views.ipynb) |
 | [`phase08_expression_templates/expression_benchmark.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase08_expression_templates/expression_benchmark.cpp) | Not ported: expression templates fuse C++ loops at compile time |
 | [`phase08_expression_templates/expression_concepts.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase08_expression_templates/expression_concepts.cpp) | Not ported: expression templates fuse C++ loops at compile time |
-| [`phase09_advanced_types/sparse_vector.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase09_advanced_types/sparse_vector.cpp) | Not ported yet: no sparse vector binding |
+| [`phase09_advanced_types/sparse_vector.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase09_advanced_types/sparse_vector.cpp) | [Sparse vectors: words, thresholds and bytes](../notebooks/examples/sparse_vector.ipynb) |
 | [`phase09_advanced_types/recursive_traversal.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase09_advanced_types/recursive_traversal.cpp) | Not ported: a C++ cache-oblivious traversal |
 | [`phase09_advanced_types/blas_dispatch.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase09_advanced_types/blas_dispatch.cpp) | [Backends](../notebooks/examples/backends.ipynb) |
 | [`phase10_matrix_views/triangular_views.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.26.0/examples/phase10_matrix_views/triangular_views.cpp) | [Views](../notebooks/examples/views.ipynb) |
@@ -121,5 +122,4 @@ against.
 
 The examples that are not ported teach C++ itself (concepts, expression
 templates, compile-time traversal), do what NumPy already does in Python, or
-test the examples' own infrastructure. Those not ported *yet* wait on a
-binding.
+test the examples' own infrastructure.

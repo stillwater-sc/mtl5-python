@@ -62,6 +62,7 @@ suffixes.
 
    csr_matrix
    coo_matrix
+   sparse_vector
    from_scipy
    to_scipy
    splu
@@ -84,6 +85,7 @@ suffixes.
    SupernodalLDLT_f64
    SparseQR_f64
    KLU_f64
+   SparseVector_f64
    GrowthError
 ```
 

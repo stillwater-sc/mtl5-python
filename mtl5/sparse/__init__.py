@@ -9,6 +9,8 @@ This submodule provides:
 - `csr_matrix(data, indices, indptr, shape)` — direct CSR construction
 - `coo_matrix(row, col, data, shape)` — triplet construction; duplicates sum
 - `ell_matrix(A)` — fixed-width layout, for near-uniform row widths
+- `sparse_vector(size, indices, values)` — MTL5's sparse vector: sorted
+  (index, value) pairs, with accumulation, `crop` and a sparse-dense `dot`
 - `as_linear_operator(A)` — wrap an MTL5 sparse matrix as a SciPy
   `LinearOperator`, enabling use with scipy.sparse.linalg iterative solvers
 - `accumulator=` on `splu`/`klu`/`supernodal_lu`/`supernodal_ldlt` — type the
@@ -77,6 +79,8 @@ from mtl5._core import (
     SparseMatrixELL_f64,
     SparseQR_f32,
     SparseQR_f64,
+    SparseVector_f32,
+    SparseVector_f64,
     SSOR_f32,
     SSOR_f64,
     SupernodalLDLT_f32,
@@ -167,6 +171,43 @@ def coo_matrix(
     nrows, ncols = int(shape[0]), int(shape[1])
     cls = _coo_class_for_dtype(data.dtype)
     return cls(nrows, ncols, row, col, data)
+
+
+def sparse_vector(size: int, indices=None, values=None, *, dtype="f64", accumulate: bool = False):
+    """An MTL5 sparse vector of dimension ``size``: sorted (index, value) pairs.
+
+    With ``indices`` and ``values``, entry ``indices[k]`` gets ``values[k]``.
+    A repeated index keeps the last value, or with ``accumulate=True`` sums
+    them, through MTL5's ``vec_inserter`` with ``update_plus``. Negative
+    indices count from the end. ``dtype`` is ``"f64"`` or ``"f32"``.
+
+    Reads are O(log nnz) (``v[i]``, 0 when absent), ``v.dot(x)`` takes nnz
+    multiply-adds against a dense ``x``, and ``crop(threshold)`` drops the
+    entries smaller in magnitude than ``threshold``.
+    """
+    classes = {"f64": SparseVector_f64, "f32": SparseVector_f32}
+    if dtype not in classes:
+        raise TypeError(f"unsupported dtype {dtype!r}: use 'f64' or 'f32'")
+    v = classes[dtype](int(size))
+    if indices is None and values is None:
+        return v
+    if indices is None or values is None:
+        raise ValueError("give both indices and values, or neither")
+    np_dtype = np.float64 if dtype == "f64" else np.float32
+    idx = np.ascontiguousarray(indices, dtype=np.int64).reshape(-1)
+    val = np.ascontiguousarray(values, dtype=np_dtype).reshape(-1)
+    if accumulate:
+        v.accumulate(idx, val)
+    else:
+        if len(idx) != len(val):
+            raise ValueError("indices and values must have the same length")
+        n = int(size)
+        if len(idx) and (idx.min() < -n or idx.max() >= n):
+            bad = idx[(idx < -n) | (idx >= n)][0]
+            raise IndexError(f"index {bad} out of range for a sparse vector of size {n}")
+        for i, x in zip(idx.tolist(), val.tolist()):
+            v.insert(i, x)
+    return v
 
 
 def ell_matrix(A):
@@ -847,6 +888,8 @@ __all__ = [
     "ILU0_f64",
     "KLU_f32",
     "KLU_f64",
+    "SparseVector_f32",
+    "SparseVector_f64",
     "SparseCholesky_f32",
     "SparseCholesky_f64",
     "SparseLDLT_f32",
@@ -894,6 +937,7 @@ __all__ = [
     "coo_matrix",
     "csr_matrix",
     "ell_matrix",
+    "sparse_vector",
     "from_scipy",
     "gmres",
     "ic0",
