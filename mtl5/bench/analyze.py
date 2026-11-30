@@ -618,8 +618,9 @@ def vendor_gap(
     fast. It is computed in each session from the two entries' ``median_s``;
     ``pct``, ``mtl5_s`` and ``reference_s`` are the medians over the
     ``sessions``, and ``pct_lo`` and ``pct_hi`` the least and greatest
-    session. Only results that passed their check are read, and an entry is
-    compared only at one definition version.
+    session. Only results that passed their check are read. An entry is
+    compared with itself in another build only at one definition version; a
+    solver and its library are two entries, whose versions are not compared.
 
     Each machine is read at one commit: the latest with a ``reference`` run,
     or the one ``commit`` starts. Only runs with a recorded commit and a
@@ -661,14 +662,16 @@ def vendor_gap(
                     add(run, "build", run["label"], ref["backend"], key, key[1], t_m, t_r)
         for _, run in group.iterrows():
             r = res[run["run_id"]]
-            for (area, op, dtype, shape), (t_r, v_r) in sorted(r.items()):
+            # A solver and its library are two entries of one run, so one
+            # commit; their definition versions are separate counters.
+            for (area, op, dtype, shape), (t_r, _) in sorted(r.items()):
                 base, _, phase = op.partition(".")
                 if base not in DIRECT_REFERENCES:
                     continue
                 name, counterparts = DIRECT_REFERENCES[base]
                 for c in counterparts:
                     key = (area, c + ("." + phase if phase else ""), dtype, shape)
-                    if key in r and _same_version(r[key][1], v_r):
+                    if key in r:
                         add(run, "library", c, name, key, op, r[key][0], t_r)
 
     cols = list(dict.fromkeys([*_GAP_KEY, "pct", "pct_lo", "pct_hi", "mtl5_s", "reference_s",

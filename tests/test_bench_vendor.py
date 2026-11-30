@@ -299,3 +299,14 @@ class TestSweepGapPairing:
         )
         assert len(fps) == 2
         assert not s["machine_fingerprint"].isin({fp for (fp,) in fps}).any()
+
+
+def test_a_library_entry_at_another_version_is_still_compared(root):
+    # The library's entry and MTL5's are different entries, each with its own
+    # version counter; a new CHOLMOD definition must not drop the pair.
+    for s in SESSIONS:
+        _edit(root, s, "blas-t1", *CHOLMOD, version=7)
+    con, _ = bench.ingest(root, time_from_git=False)
+    g = analyze.vendor_gap(con)
+    row = _row(g, comparison="library", op=LDLT[1], shape=LDLT[2], reference="CHOLMOD")
+    assert row["sessions"] == 2
