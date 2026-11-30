@@ -696,6 +696,18 @@ def vendor_gap(
     return out[cols].reset_index(drop=True)
 
 
+def _sweep_threads(backend: str) -> int:
+    """The thread count a bench_all backend name carries: ``mkl-t8`` is 8.
+
+    MTL5's scaling sweeps name each pool size in the backend; the plain
+    names are its single-threaded BLAS and LAPACK sweeps.
+    """
+    import re
+
+    m = re.search(r"-t(\d+)$", backend)
+    return int(m.group(1)) if m else 1
+
+
 def sweep_gap(
     db,
     machine: str | None = None,
@@ -713,20 +725,40 @@ def sweep_gap(
     size, MTL5 backend and library: ``pct`` is ``100 * mtl5_gflops /
     reference_gflops``, and ``best`` marks the fastest library at that point.
 
-    A sweep is one run per backend, so there is no spread between sessions.
-    A machine is one machine fingerprint, and each backend's latest run of
-    an operation is read. ``machine`` is the run's machine, else its CPU,
-    else its fingerprint, since the sweeps committed outside a machine
-    directory name neither. MTL5's sweeps record no commit, so they are in
-    the ``incomplete`` tier: pass ``tiers=("complete", "incomplete")``.
+    The sweeps record their thread count in the backend's name (``mkl-t8``;
+    a plain name is one thread), and a backend is compared only with
+    libraries at the same count, in ``threads``. A sweep is one run per
+    backend, so there is no spread between sessions. A machine is one
+    machine fingerprint, and each backend's latest run of an operation is
+    read. ``machine`` is the run's machine, else its CPU, else its
+    fingerprint, since the sweeps committed outside a machine directory name
+    neither; any of the names in the frame selects its rows. MTL5's sweeps
+    record no commit, so they are in the ``incomplete`` tier: pass
+    ``tiers=("complete", "incomplete")``.
     """
     import pandas as pd
 
     backends = list(dict.fromkeys([*mtl5, *references]))
-    rates = rate_vs_size(db, machine, backends=backends, tiers=tiers)
-    cols = list(dict.fromkeys(["machine", "machine_fingerprint", "operation", "size", "mtl5",
-                               "reference", "pct", "best", "mtl5_gflops", "reference_gflops",
-                               *PROVENANCE_COLUMNS]))  # fmt: skip
+    rates = rate_vs_size(db, None, backends=backends, tiers=tiers)
+    cols = list(dict.fromkeys(["machine", "machine_fingerprint", "threads", "operation", "size",
+                               "mtl5", "reference", "pct", "best", "mtl5_gflops",
+                               "reference_gflops", *PROVENANCE_COLUMNS]))  # fmt: skip
+    if not rates.empty:
+        with _Db(db) as con:
+            cpus = dict(con.execute("SELECT fingerprint, cpu_brand FROM machines").fetchall())
+        names = [
+            m if isinstance(m, str) and m else (cpus.get(fp) or fp)
+            for m, fp in zip(rates["machine"], rates["machine_fingerprint"])
+        ]
+        if machine is not None:
+            hit = [
+                machine in (name, m, d, fp)
+                for name, m, d, fp in zip(
+                    names, rates["machine"], rates["machine_dir"], rates["machine_fingerprint"]
+                )
+            ]
+            rates, names = rates[hit], [n for n, h in zip(names, hit) if h]
+        rates = rates.assign(machine=names)
     if rates.empty:
         raise LookupError(
             f"no {'/'.join(tiers)} bench_all sweep of {', '.join(backends)}"
@@ -734,14 +766,13 @@ def sweep_gap(
             + "; MTL5's sweeps record no commit, so they are in the incomplete tier: pass "
             "tiers=('complete', 'incomplete')"
         )
-    with _Db(db) as con:
-        cpus = dict(con.execute("SELECT fingerprint, cpu_brand FROM machines").fetchall())
     rates = rates.sort_values(["run_timestamp", "run_id"], na_position="first")
     latest = rates.groupby(["machine_fingerprint", "backend", "operation"], dropna=False)[
         "run_id"
     ].transform("last")
-    rates = rates[rates["run_id"] == latest]
-    point = ["machine_fingerprint", "operation", "size"]
+    rates = rates[rates["run_id"] == latest].drop(columns=["threads"])
+    rates["threads"] = rates["backend"].map(_sweep_threads)
+    point = ["machine_fingerprint", "threads", "operation", "size"]
     mine = rates[rates["backend"].isin(list(mtl5))]
     libs = rates[rates["backend"].isin(list(references))]
     df = mine.merge(libs[[*point, "backend", "value"]], on=point, suffixes=("", "_ref"))
@@ -752,11 +783,7 @@ def sweep_gap(
     df["pct"] = 100.0 * df["mtl5_gflops"] / df["reference_gflops"]
     top = df.groupby([*point, "mtl5"])["reference_gflops"].transform("max")
     df["best"] = df["reference_gflops"] == top
-    df["machine"] = [
-        m if isinstance(m, str) and m else (cpus.get(fp) or fp)
-        for m, fp in zip(df["machine"], df["machine_fingerprint"])
-    ]
-    df = df.sort_values(["machine", "operation", "size", "mtl5", "reference"])
+    df = df.sort_values(["machine", "threads", "operation", "size", "mtl5", "reference"])
     return df[cols].reset_index(drop=True)
 
 

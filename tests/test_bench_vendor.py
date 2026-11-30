@@ -219,3 +219,31 @@ class TestSweepGap:
 def test_a_commit_on_a_machine_without_runs(con):
     with pytest.raises(LookupError, match="machine='nowhere', commit='b2d0227'"):
         analyze.vendor_gap(con, "nowhere", commit="b2d0227")
+
+
+class TestSweepGapPairing:
+    def test_a_displayed_machine_name_selects_its_rows(self, con):
+        everything = analyze.sweep_gap(con, tiers=BOTH)
+        for name in set(everything["machine"]):
+            picked = analyze.sweep_gap(con, name, tiers=BOTH)
+            assert set(picked["machine"]) == {name}
+            assert len(picked) == (everything["machine"] == name).sum()
+        fp = everything["machine_fingerprint"].iloc[0]
+        assert set(analyze.sweep_gap(con, fp, tiers=BOTH)["machine_fingerprint"]) == {fp}
+
+    def test_only_backends_at_one_thread_count_are_paired(self, root):
+        # A scaling sweep names its pool size in the backend (mkl-t8). The
+        # one-thread MTL5 sweep must not be compared with the 8-thread MKL.
+        src = (root / "ryzen-9-8945hs" / "blas_sweep_mkl.csv").read_text().splitlines()
+        box = root / "scaling-box"
+        box.mkdir()
+        for backend in ("native-t1", "mkl-t1", "mkl-t8"):
+            lines = [src[0]] + [line.replace(",mkl,", f",{backend},", 1) for line in src[1:]]
+            (box / f"scaling_{backend}.csv").write_text("\n".join(lines) + "\n")
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native-t1",), references=("mkl-t1", "mkl-t8"), tiers=BOTH)
+        assert not s.empty
+        assert set(s["reference"]) == {"mkl-t1"}
+        assert set(s["threads"]) == {1}
+        eight = analyze.sweep_gap(con, mtl5=("mkl-t8",), references=("mkl-t1",), tiers=BOTH)
+        assert eight.empty
