@@ -25,7 +25,7 @@ jupyter lab notebooks/
 ## `examples/`: MTL5's examples, in Python
 
 Ports of the programs in MTL5's
-[`examples/`](https://github.com/stillwater-sc/mtl5/tree/v5.26.0/examples),
+[`examples/`](https://github.com/stillwater-sc/mtl5/tree/v5.27.0/examples),
 one application per notebook. The site lists them in its Examples section
 (`docs/examples/index.md`), with every MTL5 example and where it went
 (issue #147). Each notebook names the MTL5 programs it ports in its metadata,

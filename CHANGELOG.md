@@ -15,6 +15,15 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **Built against MTL5 v5.27.0**, so the package version moves to 5.27.0.
+  No API change for Python users, and no change in results: none of 5.27's
+  changes (complex `schur`, `sqrtm`/`logm`, SIMD on scalable SVE, `simd::exp`,
+  memory spaces, the `sylvester` range fixes, CG with a quire) are in code
+  these bindings call. The `find_package` floor moves to 5.27.0, a compile-time
+  one: `mtl5_sparse_direct.cpp` calls `csc_to_csr`, MTL5's new name for
+  `csc_to_crs` (MTL5 issue 1006), which 5.26 lacks. The MTL5 links in the
+  examples index and the example notebooks move to v5.27.0; MTL5's examples
+  did not change in 5.27.
 - **`vendor_gap.ipynb` reads a current MTL5 session.** The i7-12700K session
   at `1f917b4` (2026-11-30, one and eight threads) joins the sample, and the
   notebook's figures and text now come from it. Its triangular level-3

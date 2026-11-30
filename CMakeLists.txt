@@ -166,17 +166,21 @@ endif()
 #              5.24.x, so this floor is a compile-time one.
 #   v5.26.0 -- mtl5_generators.cpp binds randsym_indefinite (MTL5 #970, issue
 #              961), which 5.25.x does not have: a compile-time floor again.
+#   v5.27.0 -- mtl5_sparse_direct.cpp calls sparse::util::csc_to_csr, the name
+#              MTL5 #1007 (issue 1006) gave csc_to_crs. 5.26.x has only the old
+#              name, and 5.27 keeps it as a [[deprecated]] forwarder, so this
+#              floor is a compile-time one.
 #
 # The version argument to find_package is what applies that floor to the OTHER
 # build path. A bare find_package(MTL5 QUIET) accepts *any* system-installed
 # MTL5 and skips the FetchContent block entirely, so a developer with 5.7.x
 # installed would silently build against it and get ~140 template errors deep
 # inside norms.hpp instead of a version message. MTL5 ships its ConfigVersion
-# with COMPATIBILITY SameMajorVersion, under which 5.26.0 rejects an installed
-# 5.25.x or older and accepts 5.26.0 or any later 5.x -- exactly the floor we want. (It also
+# with COMPATIBILITY SameMajorVersion, under which 5.27.0 rejects an installed
+# 5.26.x or older and accepts 5.27.0 or any later 5.x -- exactly the floor we want. (It also
 # rejects a 6.x install, which is correct: an MTL5 major bump is the manual
 # intervention case in the version policy, not something to absorb silently.)
-find_package(MTL5 5.26.0 QUIET)
+find_package(MTL5 5.27.0 QUIET)
 if(NOT MTL5_FOUND)
     include(FetchContent)
     # Suppress MTL5's own tests, examples, and install targets
@@ -186,7 +190,7 @@ if(NOT MTL5_FOUND)
     FetchContent_Declare(
         mtl5
         GIT_REPOSITORY https://github.com/stillwater-sc/mtl5.git
-        GIT_TAG        v5.26.0
+        GIT_TAG        v5.27.0
         GIT_SHALLOW    TRUE
         EXCLUDE_FROM_ALL
     )
