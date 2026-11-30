@@ -13,6 +13,11 @@ MTL5's tracking reports, its own comparison of two sessions, are read by
 :func:`tracking`, recomputed from the runs by :func:`tracking_check`, and set
 beside :mod:`mtl5.bench.trends` by :func:`tracking_trends`.
 
+How close MTL5 is to tuned libraries is :func:`vendor_gap` (MTL5's builds
+against the OpenBLAS build, and its sparse direct solvers against CHOLMOD and
+PARDISO) and :func:`sweep_gap` (the size sweeps, the only measurements of MKL
+and BLIS).
+
 A database of another schema version is refused with ``ValueError``: it is
 a cache, rebuilt with ``mtl5-bench ingest --rebuild``.
 
@@ -45,6 +50,9 @@ __all__ = [
     "roofline",
     "thread_scaling",
     "rate_vs_size",
+    "DIRECT_REFERENCES",
+    "vendor_gap",
+    "sweep_gap",
     "tracking",
     "tracking_check",
     "tracking_trends",
@@ -488,6 +496,323 @@ def rate_vs_size(
     # The CSV's backend column names the series; the run's backend is the file's.
     df = df.drop(columns=["backend"]).rename(columns={"series_backend": "backend"})
     return df.reset_index(drop=True)
+
+
+# --- against tuned libraries ----------------------------------------------------
+
+#: The library entries a reference build measures beside MTL5's sparse direct
+#: solvers (MTL5's benchmarks/README.md, "References"): each entry's library,
+#: and the MTL5 solvers it is the counterpart of.
+DIRECT_REFERENCES = {
+    "ref_cholmod": ("CHOLMOD", ("sparse_cholesky", "supernodal_ldlt")),
+    "ref_pardiso_spd": ("PARDISO SPD", ("sparse_cholesky", "supernodal_ldlt")),
+    "ref_pardiso_lu": ("PARDISO LU", ("sparse_lu", "supernodal_lu")),
+}
+
+_GAP_KEY = ["machine", "threads", "comparison", "build", "mtl5", "reference", "area", "op",
+            "reference_op", "dtype", "shape"]  # fmt: skip
+
+
+def _session_of(path: str) -> str:
+    """The session of an mtl5-bench run: the directory its file is in."""
+    parts = path.split("/")
+    return parts[-2] if len(parts) >= 2 else ""
+
+
+def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
+    """Each machine's runs of ``labels`` at one commit, with their sessions."""
+    import pandas as pd
+
+    runs = _named_code(
+        con.execute(
+            f"""
+            SELECT {_RUN_COLUMNS}, r.path
+            FROM current_runs r
+            WHERE r.schema = 'mtl5-bench/1'
+              AND list_contains(?::VARCHAR[], r.tier)
+              AND list_contains(?::VARCHAR[], r.label)
+              AND {_MATCH_MACHINE}
+              AND (? IS NULL OR r.threads = ?)
+            """,
+            [list(tiers), labels, machine, machine, threads, threads],
+        ).df()
+    )
+    if commit is not None:
+        runs = runs[runs["git_commit"].map(lambda c: c.startswith(commit)).astype(bool)]
+    picked = []
+    for _, group in runs.groupby("machine", sort=True):
+        refs = group[group["label"] == reference]
+        if refs.empty:
+            continue
+        latest = refs.sort_values(
+            ["run_timestamp", "run_id"], ascending=[False, True], na_position="last"
+        ).iloc[0]
+        picked.append(group[group["git_commit"] == latest["git_commit"]])
+    if not picked:
+        what = [f"machine={machine!r}"] if machine is not None else []
+        if threads is not None:
+            what.append(f"threads={threads}")
+        if commit is not None:
+            what.append(f"commit={commit!r}")
+        raise LookupError(
+            f"no {'/'.join(tiers)} {reference!r} mtl5-bench run with a recorded commit and "
+            "a clean tree" + (f" and {', '.join(what)}" if what else "")
+            + f"; machines: {', '.join(_machines(con, tiers)) or 'none'}"
+        )  # fmt: skip
+    runs = pd.concat(picked).reset_index(drop=True)
+    runs["session"] = runs["path"].map(_session_of)
+    return runs
+
+
+def _gap_results(con, run_ids):
+    """Each run's passing results: (area, op, dtype, shape) -> (median_s, version)."""
+    res = con.execute(
+        """
+        SELECT run_id, area, op, dtype, shape, median_s, definition_version
+        FROM results
+        WHERE list_contains(?::VARCHAR[], run_id) AND check_ok IS TRUE AND median_s > 0
+        """,
+        [list(run_ids)],
+    ).fetchall()
+    out: dict[str, dict] = {r: {} for r in run_ids}
+    for run, area, op, dtype, shape, t, v in res:
+        out[run][(area, op, dtype, shape)] = (t, v)
+    return out
+
+
+def vendor_gap(
+    db,
+    machine: str | None = None,
+    *,
+    threads: int | None = None,
+    commit: str | None = None,
+    mtl5: Sequence[str] = ("native", "native-fast"),
+    reference: str = "blas",
+    tiers: Sequence[str] = ("complete",),
+):
+    """How fast MTL5 is against tuned libraries, in percent of their speed.
+
+    Read from the mtl5-bench runs, which make two kinds of comparison on one
+    commit, in the same sessions:
+
+    - ``comparison == "build"``: an entry in an MTL5 build (``mtl5``: by
+      default ``native``, MTL5's generic C++, and ``native-fast``, its own
+      SIMD kernels) against the same entry in the ``reference`` build, which
+      hands MTL5's operations to the BLAS and LAPACK it was built with
+      (``blas``: OpenBLAS; ``reference`` is that run's backend). An
+      operation the reference build does not hand to the library runs the
+      same code in both builds, and comes out near 100%.
+    - ``comparison == "library"``: MTL5's sparse direct solvers against
+      CHOLMOD and MKL PARDISO, on the same matrix and phase in the same run
+      (:data:`DIRECT_REFERENCES`). ``op`` is the MTL5 entry with its phase
+      (``supernodal_ldlt.factor``), ``reference_op`` the library's, and
+      ``build`` the run's label.
+
+    ``pct`` is ``100 * reference_s / mtl5_s``: MTL5's speed in percent of the
+    reference's, so 100 is parity, 10 is ten times slower and 200 twice as
+    fast. It is computed in each session from the two entries' ``median_s``;
+    ``pct``, ``mtl5_s`` and ``reference_s`` are the medians over the
+    ``sessions``, and ``pct_lo`` and ``pct_hi`` the least and greatest
+    session. Only results that passed their check are read. An entry is
+    compared with itself in another build only at one definition version; a
+    solver and its library are two entries, whose versions are not compared.
+
+    Each machine is read at one commit: the latest with a ``reference`` run,
+    or the one ``commit`` starts. Only runs with a recorded commit and a
+    clean tree are read. The provenance columns are the latest session's
+    MTL5 run.
+    """
+    import pandas as pd
+
+    labels = list(dict.fromkeys([*mtl5, reference]))
+    with _Db(db) as con:
+        runs = _gap_runs(con, machine, threads, commit, labels, reference, tiers)
+        res = _gap_results(con, runs["run_id"])
+    rows = []
+
+    def add(run, comparison, mtl5_name, ref_name, key, r_op, t_m, t_r):
+        area, op, dtype, shape = key
+        rows.append(
+            {
+                "machine": run["machine"], "threads": run["threads"],
+                "comparison": comparison, "build": run["label"],
+                "mtl5": mtl5_name, "reference": ref_name,
+                "area": area, "op": op, "reference_op": r_op, "dtype": dtype, "shape": shape,
+                "mtl5_s": t_m, "reference_s": t_r,
+                "session": run["session"], "run_id": run["run_id"],
+            }
+        )  # fmt: skip
+
+    for _, group in runs.groupby(["machine", "threads", "session"], sort=True):
+        refs = group[group["label"] == reference]
+        if not refs.empty:
+            ref = refs.iloc[0]
+            r_res = res[ref["run_id"]]
+            for _, run in group[group["label"] != reference].iterrows():
+                m_res = res[run["run_id"]]
+                for key in sorted(m_res.keys() & r_res.keys()):
+                    (t_m, v_m), (t_r, v_r) = m_res[key], r_res[key]
+                    # One definition: the versions as ingested, an inferred
+                    # one included, must be equal.
+                    if key[1].startswith("ref_") or v_m != v_r:
+                        continue
+                    add(run, "build", run["label"], ref["backend"], key, key[1], t_m, t_r)
+        for _, run in group.iterrows():
+            r = res[run["run_id"]]
+            # A solver and its library are two entries of one run, so one
+            # commit; their definition versions are separate counters.
+            for (area, op, dtype, shape), (t_r, _) in sorted(r.items()):
+                base, _, phase = op.partition(".")
+                if base not in DIRECT_REFERENCES:
+                    continue
+                name, counterparts = DIRECT_REFERENCES[base]
+                for c in counterparts:
+                    key = (area, c + ("." + phase if phase else ""), dtype, shape)
+                    if key in r:
+                        add(run, "library", c, name, key, op, r[key][0], t_r)
+
+    cols = list(dict.fromkeys([*_GAP_KEY, "pct", "pct_lo", "pct_hi", "mtl5_s", "reference_s",
+                               "sessions", *PROVENANCE_COLUMNS]))  # fmt: skip
+    if not rows:
+        return pd.DataFrame(columns=cols)
+    df = pd.DataFrame(rows)
+    df["pct"] = 100.0 * df["reference_s"] / df["mtl5_s"]
+    df = df.sort_values("session")
+    out = (
+        df.groupby(_GAP_KEY, dropna=False, sort=True)
+        .agg(
+            pct=("pct", "median"),
+            pct_lo=("pct", "min"),
+            pct_hi=("pct", "max"),
+            mtl5_s=("mtl5_s", "median"),
+            reference_s=("reference_s", "median"),
+            sessions=("session", "nunique"),
+            run_id=("run_id", "last"),
+        )
+        .reset_index()
+    )
+    prov = runs.set_index("run_id")[["git_commit", "run_timestamp", "tier"]]
+    out = out.join(prov, on="run_id")
+    return out[cols].reset_index(drop=True)
+
+
+def _sweep_threads(backend: str) -> int:
+    """The thread count a bench_all backend name carries: ``mkl-t8`` is 8.
+
+    MTL5's scaling sweeps name each pool size in the backend; the plain
+    names are its single-threaded BLAS and LAPACK sweeps.
+    """
+    import re
+
+    m = re.search(r"-t(\d+)$", backend)
+    return int(m.group(1)) if m else 1
+
+
+def sweep_gap(
+    db,
+    machine: str | None = None,
+    *,
+    mtl5: Sequence[str] = ("native", "native-fast"),
+    references: Sequence[str] = ("openblas", "blis", "mkl"),
+    tiers: Sequence[str] = ("complete",),
+):
+    """MTL5's rate in percent of each tuned library's, from the size sweeps.
+
+    Read from the ``bench_all`` BLAS and LAPACK sweeps (:func:`rate_vs_size`),
+    which build one program per backend: MTL5's (``mtl5``) and the libraries'
+    (``references``: OpenBLAS, BLIS and MKL by default). They are the only
+    measurements of MKL's and BLIS's BLAS. One row per machine, operation,
+    size, MTL5 backend and library: ``pct`` is ``100 * mtl5_gflops /
+    reference_gflops``, and ``best`` marks the fastest library at that point.
+    A point with a rate of 0 is left out.
+
+    The sweeps record their thread count in the backend's name (``mkl-t8``;
+    a plain name is one thread), and a backend is compared only with
+    libraries at the same count, in ``threads``. A sweep is one run per
+    backend, so there is no spread between sessions. Runs are paired within
+    one machine fingerprint; a run whose sidecar names no hardware (all such
+    runs share one fingerprint) is paired only within its own directory.
+    Each backend's latest run of an operation is read. ``machine`` is the
+    run's machine, else its CPU, else its fingerprint, since the sweeps
+    committed outside a machine directory name neither; any of the names in
+    the frame selects every run paired with it. MTL5's sweeps
+    record no commit, so they are in the ``incomplete`` tier: pass
+    ``tiers=("complete", "incomplete")``.
+    """
+    import pandas as pd
+
+    backends = list(dict.fromkeys([*mtl5, *references]))
+    rates = rate_vs_size(db, None, backends=backends, tiers=tiers)
+    cols = list(dict.fromkeys(["machine", "machine_fingerprint", "threads", "operation", "size",
+                               "mtl5", "reference", "pct", "best", "mtl5_gflops",
+                               "reference_gflops", *PROVENANCE_COLUMNS]))  # fmt: skip
+    if not rates.empty:
+        import posixpath
+
+        with _Db(db) as con:
+            cpus = dict(con.execute("SELECT fingerprint, cpu_brand FROM machines").fetchall())
+            paths = dict(
+                con.execute(
+                    "SELECT run_id, path FROM runs WHERE list_contains(?::VARCHAR[], run_id)",
+                    [list(rates["run_id"].unique())],
+                ).fetchall()
+            )
+        # Where to pair: the machine, or, for a run whose sidecar names no
+        # hardware and no host, its directory: every such run has the empty
+        # identity's fingerprint. Any other fingerprint names a machine.
+        from .sysinfo import machine_fingerprint
+
+        nobody = machine_fingerprint({})
+        origins = [
+            fp if fp != nobody else "unidentified:" + posixpath.dirname(paths.get(run) or "")
+            for fp, run in zip(rates["machine_fingerprint"], rates["run_id"])
+        ]
+        names = [
+            m if isinstance(m, str) and m else (cpus.get(fp) or fp)
+            for m, fp in zip(rates["machine"], rates["machine_fingerprint"])
+        ]
+        if machine is not None:
+            hit = [
+                machine in (name, m, d, fp)
+                for name, m, d, fp in zip(
+                    names, rates["machine"], rates["machine_dir"], rates["machine_fingerprint"]
+                )
+            ]
+            # Every row of the machines selected, as the pairing below sees them.
+            chosen = {o for o, h in zip(origins, hit) if h}
+            keep = [o in chosen for o in origins]
+            rates = rates[keep]
+            names = [n for n, k in zip(names, keep) if k]
+            origins = [o for o, k in zip(origins, keep) if k]
+        rates = rates.assign(machine=names, _origin=origins)
+    if rates.empty:
+        raise LookupError(
+            f"no {'/'.join(tiers)} bench_all sweep of {', '.join(backends)}"
+            + (f" on {machine!r}" if machine is not None else "")
+            + "; MTL5's sweeps record no commit, so they are in the incomplete tier: pass "
+            "tiers=('complete', 'incomplete')"
+        )
+    rates = rates.sort_values(["run_timestamp", "run_id"], na_position="first")
+    latest = rates.groupby(["_origin", "backend", "operation"], dropna=False)["run_id"].transform(
+        "last"
+    )
+    rates = rates[rates["run_id"] == latest].drop(columns=["threads"])
+    # A rate of 0 is no measurement to compare with.
+    rates = rates[rates["value"] > 0]
+    rates["threads"] = rates["backend"].map(_sweep_threads)
+    point = ["_origin", "threads", "operation", "size"]
+    mine = rates[rates["backend"].isin(list(mtl5))]
+    libs = rates[rates["backend"].isin(list(references))]
+    df = mine.merge(libs[[*point, "backend", "value"]], on=point, suffixes=("", "_ref"))
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    df = df.rename(columns={"backend": "mtl5", "backend_ref": "reference",
+                            "value": "mtl5_gflops", "value_ref": "reference_gflops"})  # fmt: skip
+    df["pct"] = 100.0 * df["mtl5_gflops"] / df["reference_gflops"]
+    top = df.groupby([*point, "mtl5"])["reference_gflops"].transform("max")
+    df["best"] = df["reference_gflops"] == top
+    df = df.sort_values(["machine", "threads", "operation", "size", "mtl5", "reference"])
+    return df[cols].reset_index(drop=True)
 
 
 # --- across machines ------------------------------------------------------------

@@ -1,0 +1,346 @@
+"""MTL5 against tuned libraries: analyze.vendor_gap and analyze.sweep_gap.
+
+The tree is the notebook sample, notebooks/data/mtl5-bench-vendor: files
+copied unmodified from MTL5's benchmarks/data. It has two i7-12700k sessions
+at one commit (b2d0227), each with the native, native-fast and blas
+(OpenBLAS) builds at one thread, and the bench_all BLAS and LAPACK sweeps of
+the i7-12700K (committed outside a machine directory) and the Ryzen 9 8945HS.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import statistics
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("duckdb")
+pytest.importorskip("pandas")
+
+from mtl5 import bench  # noqa: E402
+from mtl5.bench import analyze  # noqa: E402
+
+SAMPLE = Path(__file__).parent.parent / "notebooks" / "data" / "mtl5-bench-vendor"
+SESSIONS = ("20261128T014531Z", "20261128T015732Z")
+BENCH = "i7-12700k/mtl5_bench"
+BOTH = ("complete", "incomplete")
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    root = tmp_path / "data"
+    shutil.copytree(SAMPLE, root)
+    return root
+
+
+@pytest.fixture
+def con(root):
+    con, _ = bench.ingest(root, time_from_git=False)
+    return con
+
+
+def _result(root: Path, session: str, run: str, area: str, op: str, shape: str) -> dict:
+    doc = json.loads((root / BENCH / session / f"{run}.json").read_text())
+    return next(
+        r
+        for r in doc["results"]
+        if (r["area"], r["op"], r["dtype"], r["shape"]) == (area, op, "f64", shape)
+    )
+
+
+def _edit(root: Path, session: str, run: str, area: str, op: str, shape: str, **fields):
+    path = root / BENCH / session / f"{run}.json"
+    doc = json.loads(path.read_text())
+    for r in doc["results"]:
+        if (r["area"], r["op"], r["dtype"], r["shape"]) == (area, op, "f64", shape):
+            r.update(fields)
+    path.write_text(json.dumps(doc))
+
+
+def _row(df, **match):
+    if "dtype" in df.columns:
+        match.setdefault("dtype", "f64")
+    hit = df
+    for k, v in match.items():
+        hit = hit[hit[k] == v]
+    assert len(hit) == 1, match
+    return hit.iloc[0]
+
+
+GEMM = ("blas3", "gemm", "512x512x512")
+LDLT = ("direct3d", "supernodal_ldlt.factor", "20^3 grid, nnz 53600")
+CHOLMOD = ("direct3d", "ref_cholmod.factor", "20^3 grid, nnz 53600")
+
+
+class TestVendorGapBuilds:
+    def test_pct_is_the_reference_time_over_mtl5s(self, con, root):
+        g = analyze.vendor_gap(con)
+        row = _row(g, comparison="build", mtl5="native-fast", op="gemm", shape=GEMM[2])
+        per = [
+            100.0
+            * _result(root, s, "blas-t1", *GEMM)["median_s"]
+            / _result(root, s, "native-fast-t1", *GEMM)["median_s"]
+            for s in SESSIONS
+        ]
+        assert row["pct"] == pytest.approx(statistics.median(per))
+        assert (row["pct_lo"], row["pct_hi"]) == pytest.approx((min(per), max(per)))
+        assert row["sessions"] == 2
+        assert row["reference"] == "blas (openblas)" and row["build"] == "native-fast"
+        assert row["mtl5_s"] == pytest.approx(
+            statistics.median(
+                _result(root, s, "native-fast-t1", *GEMM)["median_s"] for s in SESSIONS
+            )  # fmt: skip
+        )
+
+    def test_one_commit_and_both_mtl5_builds(self, con):
+        g = analyze.vendor_gap(con)
+        assert set(g["git_commit"]) == {"b2d022726b3d"}
+        builds = g[g["comparison"] == "build"]
+        assert set(builds["mtl5"]) == {"native", "native-fast"}
+        assert not builds["op"].str.startswith("ref_").any()
+        assert (g["pct_lo"] <= g["pct"]).all() and (g["pct"] <= g["pct_hi"]).all()
+
+    def test_provenance_is_the_latest_sessions_mtl5_run(self, con):
+        g = analyze.vendor_gap(con)
+        row = _row(g, comparison="build", mtl5="native", op="gemm", shape=GEMM[2])
+        path = con.execute("SELECT path FROM runs WHERE run_id = ?", [row["run_id"]]).fetchone()
+        assert path[0] == f"{BENCH}/{SESSIONS[1]}/native-t1.json"
+        for col in analyze.PROVENANCE_COLUMNS:
+            assert col in g.columns
+
+    def test_a_failed_check_is_not_compared(self, root):
+        _edit(root, SESSIONS[0], "native-t1", *GEMM, check={"ok": False})
+        con, _ = bench.ingest(root, time_from_git=False)
+        row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm",
+                   shape=GEMM[2])  # fmt: skip
+        assert row["sessions"] == 1
+
+    def test_another_definition_version_is_not_compared(self, root):
+        _edit(root, SESSIONS[0], "native-t1", *GEMM, version=99)
+        con, _ = bench.ingest(root, time_from_git=False)
+        row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm",
+                   shape=GEMM[2])  # fmt: skip
+        assert row["sessions"] == 1
+
+
+class TestVendorGapLibraries:
+    def test_a_solver_against_its_library(self, con, root):
+        g = analyze.vendor_gap(con)
+        row = _row(g, comparison="library", op=LDLT[1], shape=LDLT[2], reference="CHOLMOD")
+        assert (row["mtl5"], row["reference_op"], row["build"]) == (
+            "supernodal_ldlt",
+            "ref_cholmod.factor",
+            "blas",
+        )
+        per = [
+            100.0
+            * _result(root, s, "blas-t1", *CHOLMOD)["median_s"]
+            / _result(root, s, "blas-t1", *LDLT)["median_s"]
+            for s in SESSIONS
+        ]
+        assert row["pct"] == pytest.approx(statistics.median(per))
+        assert row["sessions"] == 2
+
+    def test_the_counterparts(self, con):
+        lib = analyze.vendor_gap(con).query("comparison == 'library'")
+        pairs = {(r.reference_op.split(".")[0], r.mtl5) for r in lib.itertuples()}
+        expected = {(k, c) for k, (_, cs) in analyze.DIRECT_REFERENCES.items() for c in cs}
+        assert pairs == expected
+        # Each phase is compared with the same phase.
+        assert (lib["op"].str.partition(".")[2] == lib["reference_op"].str.partition(".")[2]).all()
+
+
+class TestVendorGapSelection:
+    def test_a_commit_prefix(self, con):
+        assert len(analyze.vendor_gap(con, commit="b2d0227")) == len(analyze.vendor_gap(con))
+
+    def test_an_unknown_commit(self, con):
+        with pytest.raises(LookupError, match="commit='0000000'.*machines: i7-12700k"):
+            analyze.vendor_gap(con, commit="0000000")
+
+    def test_a_machine_without_a_reference_run(self, con):
+        with pytest.raises(LookupError, match="no complete 'blas' mtl5-bench run"):
+            analyze.vendor_gap(con, "nowhere")
+
+    def test_threads(self, con):
+        assert set(analyze.vendor_gap(con, threads=1)["threads"]) == {1}
+        with pytest.raises(LookupError, match="threads=8"):
+            analyze.vendor_gap(con, threads=8)
+
+
+class TestSweepGap:
+    def test_the_sweeps_are_read_only_on_request(self, con):
+        with pytest.raises(LookupError, match="incomplete tier"):
+            analyze.sweep_gap(con)
+
+    def test_pct_is_mtl5s_rate_over_the_librarys(self, con, root):
+        s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+        row = _row(s, operation="gemm", size=1025, mtl5="native-fast", reference="mkl")
+        rates = {}
+        for b in ("native-fast", "mkl"):
+            lines = (root / "ryzen-9-8945hs" / f"blas_sweep_{b}.csv").read_text().splitlines()
+            head = lines[0].split(",")
+            for line in lines[1:]:
+                v = dict(zip(head, line.split(",")))
+                if v["operation"] == "gemm" and v["size"] == "1025":
+                    rates[b] = float(v["gflops"])
+        assert row["pct"] == pytest.approx(100.0 * rates["native-fast"] / rates["mkl"])
+        assert (row["mtl5_gflops"], row["reference_gflops"]) == pytest.approx(
+            (rates["native-fast"], rates["mkl"])
+        )
+
+    def test_best_marks_the_fastest_library(self, con):
+        s = analyze.sweep_gap(con, tiers=BOTH)
+        point = ["machine_fingerprint", "operation", "size", "mtl5"]
+        top = s.groupby(point)["reference_gflops"].transform("max")
+        assert s["best"].eq(s["reference_gflops"] == top).all()
+        assert s.groupby(point)["best"].any().all()
+
+    def test_machines_outside_a_machine_directory(self, con):
+        s = analyze.sweep_gap(con, tiers=BOTH)
+        # The i7's BLAS sweeps name their CPU in the sidecar; its LAPACK
+        # sweeps have no sidecar, and are named by their fingerprint.
+        assert "12th Gen Intel(R) Core(TM) i7-12700K" in set(s["machine"])
+        blis = s[s["reference"] == "blis"]
+        assert set(blis["machine"]) == {"12th Gen Intel(R) Core(TM) i7-12700K"}
+        lapack = s[s["operation"] == "lu_factor"]
+        assert set(lapack["machine"]) >= {"ryzen-9-8945hs"}
+        assert (lapack["machine"] != "None").all() and lapack["machine"].notna().all()
+
+    def test_only_points_both_sides_measured(self, con):
+        s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+        # The Ryzen has no native-fast LAPACK sweep.
+        assert s.query("mtl5 == 'native-fast' and operation == 'lu_factor'").empty
+        assert not s.query("mtl5 == 'native' and operation == 'lu_factor'").empty
+
+
+def test_a_commit_on_a_machine_without_runs(con):
+    with pytest.raises(LookupError, match="machine='nowhere', commit='b2d0227'"):
+        analyze.vendor_gap(con, "nowhere", commit="b2d0227")
+
+
+class TestSweepGapPairing:
+    def test_a_displayed_machine_name_selects_its_rows(self, con):
+        everything = analyze.sweep_gap(con, tiers=BOTH)
+        for name in set(everything["machine"]):
+            picked = analyze.sweep_gap(con, name, tiers=BOTH)
+            assert set(picked["machine"]) == {name}
+            assert len(picked) == (everything["machine"] == name).sum()
+        fp = everything["machine_fingerprint"].iloc[0]
+        assert set(analyze.sweep_gap(con, fp, tiers=BOTH)["machine_fingerprint"]) == {fp}
+
+    def test_only_backends_at_one_thread_count_are_paired(self, root):
+        # A scaling sweep names its pool size in the backend (mkl-t8). The
+        # one-thread MTL5 sweep must not be compared with the 8-thread MKL.
+        src = (root / "ryzen-9-8945hs" / "blas_sweep_mkl.csv").read_text().splitlines()
+        box = root / "scaling-box"
+        box.mkdir()
+        for backend in ("native-t1", "mkl-t1", "mkl-t8"):
+            lines = [src[0]] + [line.replace(",mkl,", f",{backend},", 1) for line in src[1:]]
+            (box / f"scaling_{backend}.csv").write_text("\n".join(lines) + "\n")
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native-t1",), references=("mkl-t1", "mkl-t8"), tiers=BOTH)
+        assert not s.empty
+        assert set(s["reference"]) == {"mkl-t1"}
+        assert set(s["threads"]) == {1}
+        eight = analyze.sweep_gap(con, mtl5=("mkl-t8",), references=("mkl-t1",), tiers=BOTH)
+        assert eight.empty
+
+    def test_a_name_selects_every_run_of_its_machine(self, root):
+        # The same machine's MKL sweep, committed in another directory: the
+        # fingerprint pairs it, and selecting the machine by name keeps it.
+        ryzen, again = root / "ryzen-9-8945hs", root / "ryzen-again"
+        again.mkdir()
+        for name in ("blas_sweep_mkl.csv", "blas_sweep_mkl.csv.sysinfo"):
+            (ryzen / name).rename(again / name)
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+        gemm = s.query("operation == 'gemm' and mtl5 == 'native'")
+        assert "mkl" in set(gemm["reference"])
+
+    def test_runs_without_a_machine_identity_pair_only_in_their_directory(self, root):
+        # Two sweeps without sidecars share the empty identity's fingerprint;
+        # from two directories they are two machines, and are not compared.
+        for box, backend in (("box-a", "native"), ("box-b", "mkl")):
+            (root / box).mkdir()
+            src = root / "ryzen-9-8945hs" / f"blas_sweep_{backend}.csv"
+            (root / box / src.name).write_bytes(src.read_bytes())
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        # The identified machines' gemm pairs; the two boxes' does not.
+        machines = set(s.query("operation == 'gemm'")["machine"])
+        assert "ryzen-9-8945hs" in machines
+        assert all("i7-12700K" in m or m == "ryzen-9-8945hs" for m in machines)
+
+    def test_a_run_with_hardware_but_no_cpu_brand_keeps_its_machine(self, root):
+        # Two hosts in one directory whose sidecars name the hardware but no
+        # CPU brand: two fingerprints, so two machines, and never compared.
+        ryzen, shared = root / "ryzen-9-8945hs", root / "shared"
+        shared.mkdir()
+        for backend, host in (("native", "box-a"), ("mkl", "box-b")):
+            name = f"blas_sweep_{backend}.csv"
+            (shared / name).write_bytes((ryzen / name).read_bytes())
+            side = [
+                line
+                for line in (ryzen / f"{name}.sysinfo").read_text().splitlines()
+                if not line.startswith(("cpu_brand=", "preflight_host="))
+            ]
+            (shared / f"{name}.sysinfo").write_text(
+                "\n".join([*side, f"preflight_host={host}"]) + "\n"
+            )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        fps = set(
+            con.execute(
+                "SELECT machine_fingerprint FROM runs WHERE path LIKE 'shared/%'"
+            ).fetchall()
+        )
+        assert len(fps) == 2
+        assert not s["machine_fingerprint"].isin({fp for (fp,) in fps}).any()
+
+
+def test_a_library_entry_at_another_version_is_still_compared(root):
+    # The library's entry and MTL5's are different entries, each with its own
+    # version counter; a new CHOLMOD definition must not drop the pair.
+    for s in SESSIONS:
+        _edit(root, s, "blas-t1", *CHOLMOD, version=7)
+    con, _ = bench.ingest(root, time_from_git=False)
+    g = analyze.vendor_gap(con)
+    row = _row(g, comparison="library", op=LDLT[1], shape=LDLT[2], reference="CHOLMOD")
+    assert row["sessions"] == 2
+
+
+def test_a_zero_rate_is_not_compared(root):
+    path = root / "ryzen-9-8945hs" / "blas_sweep_mkl.csv"
+    lines = path.read_text().splitlines()
+    head = lines[0].split(",")
+    out = [lines[0]]
+    for line in lines[1:]:
+        v = line.split(",")
+        if v[head.index("operation")] == "gemm" and v[head.index("size")] == "1025":
+            v[head.index("gflops")] = "0"
+        out.append(",".join(v))
+    path.write_text("\n".join(out) + "\n")
+    con, _ = bench.ingest(root, time_from_git=False)
+    s = analyze.sweep_gap(con, "ryzen-9-8945hs", tiers=BOTH)
+    assert s.query("operation == 'gemm' and size == 1025 and reference == 'mkl'").empty
+    assert not s.query("operation == 'gemm' and size == 1025").empty  # openblas remains
+    assert np.isfinite(s["pct"]).all()
+
+
+def test_an_inferred_version_is_compared_as_ingested(root):
+    # The native result has no version (ingest infers one from the date);
+    # the blas result says version 2. They are not one definition.
+    path = root / BENCH / SESSIONS[0] / "native-t1.json"
+    doc = json.loads(path.read_text())
+    for r in doc["results"]:
+        if (r["area"], r["op"], r["dtype"], r["shape"]) == ("blas3", "gemm", "f64", GEMM[2]):
+            del r["version"]
+    path.write_text(json.dumps(doc))
+    _edit(root, SESSIONS[0], "blas-t1", *GEMM, version=2)
+    con, _ = bench.ingest(root, time_from_git=False)
+    row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm", shape=GEMM[2])
+    assert row["sessions"] == 1
