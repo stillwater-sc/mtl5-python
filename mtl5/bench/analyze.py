@@ -730,9 +730,10 @@ def _one_sweep_per_machine(rates, paths):
     rates = rates.assign(_dir=[posixpath.dirname(paths.get(r) or "") for r in rates["run_id"]])
     kept = []
     for _, sub in rates.groupby("_origin", sort=False):
-        # A run measures many operations: decide per run and operation.
+        # A run measures many operations, and may hold several backends:
+        # decide per run, backend and operation.
         keys = sub[["run_id", "backend", "operation", "_dir", "run_timestamp"]].drop_duplicates(
-            ["run_id", "operation"]
+            ["run_id", "backend", "operation"]
         )
         if repeats(keys):
             if keys["run_timestamp"].isna().any():
@@ -745,8 +746,8 @@ def _one_sweep_per_machine(rates, paths):
             keys = keys[keys["run_timestamp"] == newest]
             if repeats(keys):
                 _ambiguous_sweep(sub, keys)
-            chosen = set(zip(keys["run_id"], keys["operation"]))
-            sub = sub[[k in chosen for k in zip(sub["run_id"], sub["operation"])]]
+            chosen = set(zip(keys["run_id"], keys["backend"], keys["operation"]))
+            sub = sub[[k in chosen for k in zip(sub["run_id"], sub["backend"], sub["operation"])]]
         kept.append(sub)
     return pd.concat(kept, ignore_index=True).drop(columns=["_dir"])
 

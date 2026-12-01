@@ -362,6 +362,28 @@ class TestSweepGapOneSweepPerMachine:
         s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
         assert s.empty
 
+    def test_a_run_holding_two_backends_is_checked_per_backend(self, tmp_path):
+        # The older run is one file with MKL's rows first, then native's; the
+        # newer sweep is a native run alone. The repeat is native's, behind
+        # MKL in the older file, and the newer sweep has no MKL to compare.
+        ryzen = SAMPLE / "ryzen-9-8945hs"
+        root = tmp_path / "mixed"
+        old, new = root / "20260101T000000Z", root / "20261201T000000Z"
+        old.mkdir(parents=True)
+        new.mkdir()
+        mkl = (ryzen / "blas_sweep_mkl.csv").read_text().splitlines()
+        native = (ryzen / "blas_sweep_native.csv").read_text().splitlines()
+        assert mkl[0] == native[0]
+        (old / "blas_sweep_mixed.csv").write_text("\n".join([*mkl, *native[1:]]) + "\n")
+        (new / "blas_sweep_native.csv").write_text("\n".join(native) + "\n")
+        for d, name in ((old, "blas_sweep_mixed.csv"), (new, "blas_sweep_native.csv")):
+            (d / f"{name}.sysinfo").write_bytes(
+                (ryzen / "blas_sweep_native.csv.sysinfo").read_bytes()
+            )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
     def test_one_sweep_spread_over_directories_is_still_one(self, tmp_path):
         con = self._tree(tmp_path, {"a": ("native",), "b": ("mkl",)})
         s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
