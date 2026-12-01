@@ -67,8 +67,11 @@ unchanged there since `c80a138`.
 |---|---|
 | `i7-12700k/mtl5_bench/20261128T{014531Z,015732Z}/{native,native-fast,blas}-t1.json` | two sessions at `b2d0227` of MTL5's two builds and the OpenBLAS build; the `blas` runs also measure CHOLMOD and MKL PARDISO |
 | `i7-12700k/mtl5_bench/20261130T151307Z/{native,native-fast,blas}-t{1,8}.json` | one session at `1f917b4` of the same three builds, at one thread and on the eight P-cores; copied from MTL5 at `356917d`, which published it (#1008). `vendor_gap` reads this one by default, as the latest commit |
-| `blas_sweep_{native,native-fast,openblas,blis,mkl}.csv`, `lapack_sweep_{native,openblas,mkl}.csv` | the i7-12700K's `bench_all` sweeps, committed outside a machine directory: the only measurements of MKL and BLIS |
+| `i7-12700k/{blas,lapack}_sweep_{native,native-fast,openblas,blis,mkl}.csv` | the i7-12700K's `bench_all` sweeps of 2026-11-30, at `8e3985f` (`1f917b4` plus benchmark data); copied from MTL5 at `356917d` (#1008). The BLIS build has no LAPACK, so `lapack_sweep_blis.csv` times MTL5's own factorizations |
+| `blas_sweep_{native,native-fast,openblas,blis,mkl}.csv`, `lapack_sweep_{native,openblas,mkl}.csv` | the i7-12700K's older `bench_all` sweeps (2026-05 to 08), committed outside a machine directory |
 | `ryzen-9-8945hs/{blas,lapack}_sweep_*.csv` | the Ryzen 9 8945HS's sweeps, in a machine directory, without BLIS or a `native-fast` LAPACK sweep |
 
-The sweeps record no commit, so they are in the incomplete tier. The i7's
-LAPACK sweeps have no sidecar.
+The sweeps are in the incomplete tier. The older ones record no commit, and
+the older i7 LAPACK sweeps have no sidecar. The current i7 sweeps record
+their commit but have no run time, since they are not in a timestamped
+directory.

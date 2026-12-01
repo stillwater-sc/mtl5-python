@@ -4,8 +4,9 @@ The tree is the notebook sample, notebooks/data/mtl5-bench-vendor: files
 copied unmodified from MTL5's benchmarks/data. It has three i7-12700k
 sessions, each with the native, native-fast and blas (OpenBLAS) builds: two
 at b2d0227 at one thread, and one at 1f917b4 at one and eight threads. It
-also has the bench_all BLAS and LAPACK sweeps of the i7-12700K (committed
-outside a machine directory) and the Ryzen 9 8945HS.
+also has bench_all BLAS and LAPACK sweeps: the i7-12700K's of 2026-11-30 (in
+i7-12700k/, at 8e3985f), its older ones (committed outside a machine
+directory, no commit), and the Ryzen 9 8945HS's.
 
 Most tests read the two b2d0227 sessions alone (the `root` fixture), so that
 a median over two sessions is tested; TestLatestCommit reads all three.
@@ -239,7 +240,8 @@ class TestSweepGap:
         # sweeps have no sidecar, and are named by their fingerprint.
         assert "12th Gen Intel(R) Core(TM) i7-12700K" in set(s["machine"])
         blis = s[s["reference"] == "blis"]
-        assert set(blis["machine"]) == {"12th Gen Intel(R) Core(TM) i7-12700K"}
+        # Only the i7 has BLIS: its older sweeps and its current one (i7-12700k/).
+        assert set(blis["machine"]) == {"12th Gen Intel(R) Core(TM) i7-12700K", "i7-12700k"}
         lapack = s[s["operation"] == "lu_factor"]
         assert set(lapack["machine"]) >= {"ryzen-9-8945hs"}
         assert (lapack["machine"] != "None").all() and lapack["machine"].notna().all()
@@ -249,6 +251,143 @@ class TestSweepGap:
         # The Ryzen has no native-fast LAPACK sweep.
         assert s.query("mtl5 == 'native-fast' and operation == 'lu_factor'").empty
         assert not s.query("mtl5 == 'native' and operation == 'lu_factor'").empty
+
+
+class TestSweepGapBlasOnly:
+    # MTL5's run_sweeps.sh builds BLIS without LAPACK, so the i7's
+    # lapack_sweep_blis.csv times MTL5's own factorizations.
+    LAPACK = ["lu_factor", "qr_factor", "cholesky", "eig_sym"]
+
+    def test_a_blas_only_librarys_lapack_sweep_is_no_reference(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        blis = s[s["reference"] == "blis"]
+        assert not blis.empty and not blis["operation"].isin(self.LAPACK).any()
+        assert {"mkl", "openblas"} <= set(s[s["operation"] == "lu_factor"]["reference"])
+
+    def test_its_blas_sweep_still_is(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        assert "blis" in set(s[s["operation"] == "gemm"]["reference"])
+
+    def test_on_request_it_is_compared(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", blas_only=(), tiers=BOTH)
+        assert "blis" in set(s[s["operation"] == "lu_factor"]["reference"])
+
+
+class TestSweepGapCurrentSweep:
+    def test_the_machine_directory_selects_the_current_sweep(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        assert set(s["machine"]) == {"i7-12700k"}
+        assert set(s["git_commit"]) == {"8e3985ff0d0a"}
+        # A row's provenance is MTL5's run: two builds x (BLAS, LAPACK).
+        assert s["run_id"].nunique() == 4
+
+    def test_the_older_sweeps_are_another_machine(self, con):
+        everything = analyze.sweep_gap(con, tiers=BOTH)
+        older = everything[everything["machine"] == "12th Gen Intel(R) Core(TM) i7-12700K"]
+        assert not older.empty and older["git_commit"].isna().all()
+
+
+class TestSweepGapOneSweepPerMachine:
+    # Two sweeps of one machine (same sidecar, so one fingerprint) in two
+    # directories. Each backend's latest run alone could pair one sweep's
+    # MTL5 with another sweep's library.
+    @staticmethod
+    def _tree(tmp_path, sweeps):
+        src = SAMPLE / "ryzen-9-8945hs"
+        root = tmp_path / "two-sweeps"
+        for where, backends in sweeps.items():
+            (root / where).mkdir(parents=True)
+            for b in backends:
+                for name in (f"blas_sweep_{b}.csv", f"blas_sweep_{b}.csv.sysinfo"):
+                    (root / where / name).write_bytes((src / name).read_bytes())
+        con, _ = bench.ingest(root, time_from_git=False)
+        return con
+
+    def test_two_undated_sweeps_are_refused(self, tmp_path):
+        con = self._tree(tmp_path, {"a": ("native", "mkl"), "b": ("native", "mkl")})
+        with pytest.raises(LookupError, match="more than one sweep .*a, b"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_an_undated_sweep_is_not_taken_for_the_older(self, tmp_path):
+        con = self._tree(
+            tmp_path, {"20260101T000000Z": ("native", "mkl"), "later": ("native", "mkl")}
+        )
+        with pytest.raises(LookupError, match="no run times"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_the_latest_sweep_is_read_whole(self, tmp_path):
+        # The newer sweep measured MKL alone: its MKL is not paired with the
+        # older sweep's native build.
+        con = self._tree(
+            tmp_path, {"20260101T000000Z": ("native", "mkl"), "20261201T000000Z": ("mkl",)}
+        )
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
+    def test_the_latest_sweep_is_read(self, tmp_path):
+        con = self._tree(
+            tmp_path,
+            {"20260101T000000Z": ("native", "mkl"), "20261201T000000Z": ("native", "mkl")},
+        )
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        paths = dict(con.execute("SELECT run_id, path FROM runs").fetchall())
+        assert {paths[r].split("/")[0] for r in s["run_id"]} == {"20261201T000000Z"}
+
+    def test_sweeps_tied_for_the_latest_are_refused(self, tmp_path):
+        con = self._tree(
+            tmp_path,
+            {"x/20261201T000000Z": ("native", "mkl"), "y/20261201T000000Z": ("native", "mkl")},
+        )
+        with pytest.raises(LookupError, match="more than one sweep"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_a_repeat_after_a_runs_first_operation_is_seen(self, tmp_path):
+        # The newer sweep is a native run of gemv alone. The older native run
+        # starts with another operation, so its first row repeats nothing:
+        # the repeat is gemv. The newer sweep has no MKL run to compare with,
+        # so nothing is compared, rather than both native gemv runs.
+        new = "20261201T000000Z"
+        con = self._tree(tmp_path, {"20260101T000000Z": ("native", "mkl")})
+        src = SAMPLE / "ryzen-9-8945hs" / "blas_sweep_native.csv"
+        lines = src.read_text().splitlines()
+        assert lines[1].split(",")[0] != "gemv"
+        root = tmp_path / "two-sweeps"
+        (root / new).mkdir()
+        gemv = [lines[0], *(x for x in lines[1:] if x.startswith("gemv,"))]
+        (root / new / src.name).write_text("\n".join(gemv) + "\n")
+        (root / new / f"{src.name}.sysinfo").write_bytes(
+            (SAMPLE / "ryzen-9-8945hs" / f"{src.name}.sysinfo").read_bytes()
+        )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
+    def test_a_run_holding_two_backends_is_checked_per_backend(self, tmp_path):
+        # The older run is one file with MKL's rows first, then native's; the
+        # newer sweep is a native run alone. The repeat is native's, behind
+        # MKL in the older file, and the newer sweep has no MKL to compare.
+        ryzen = SAMPLE / "ryzen-9-8945hs"
+        root = tmp_path / "mixed"
+        old, new = root / "20260101T000000Z", root / "20261201T000000Z"
+        old.mkdir(parents=True)
+        new.mkdir()
+        mkl = (ryzen / "blas_sweep_mkl.csv").read_text().splitlines()
+        native = (ryzen / "blas_sweep_native.csv").read_text().splitlines()
+        assert mkl[0] == native[0]
+        (old / "blas_sweep_mixed.csv").write_text("\n".join([*mkl, *native[1:]]) + "\n")
+        (new / "blas_sweep_native.csv").write_text("\n".join(native) + "\n")
+        for d, name in ((old, "blas_sweep_mixed.csv"), (new, "blas_sweep_native.csv")):
+            (d / f"{name}.sysinfo").write_bytes(
+                (ryzen / "blas_sweep_native.csv.sysinfo").read_bytes()
+            )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
+    def test_one_sweep_spread_over_directories_is_still_one(self, tmp_path):
+        con = self._tree(tmp_path, {"a": ("native",), "b": ("mkl",)})
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert not s.empty
 
 
 def test_a_commit_on_a_machine_without_runs(con):
@@ -307,7 +446,7 @@ class TestSweepGapPairing:
         # The identified machines' gemm pairs; the two boxes' does not.
         machines = set(s.query("operation == 'gemm'")["machine"])
         assert "ryzen-9-8945hs" in machines
-        assert all("i7-12700K" in m or m == "ryzen-9-8945hs" for m in machines)
+        assert all("i7-12700k" in m.lower() or m == "ryzen-9-8945hs" for m in machines)
 
     def test_a_run_with_hardware_but_no_cpu_brand_keeps_its_machine(self, root):
         # Two hosts in one directory whose sidecars name the hardware but no
