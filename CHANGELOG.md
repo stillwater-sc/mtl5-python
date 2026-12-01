@@ -37,6 +37,12 @@ against, and semantic-release manages only the **patch** component.
     names the libraries whose LAPACK sweep is not a reference.
   - **Level 1** is left out: since MTL5 #754 every build runs MTL5's own
     level-1 loops, so it is no library comparison.
+  - **One sweep per machine:** `sweep_gap` took each backend's latest run
+    on its own, so two sweeps of one machine could pair one sweep's MTL5
+    with the other's library, and a sweep without a run time always counted
+    as the older. It now reads the latest directory's runs when a backend
+    repeats, and refuses the choice when a run has no run time to order it
+    by. One sweep spread over directories is still read whole.
   - **What changed:** at n = 1025, MTL5's SIMD `syrk` and `syr2k` are at
     80-83% of the best library (1-4% before), `trmv` and `trsv` at 66-79%
     (24%), GEMM at 94%. `symm`, `trmm` and `trsm` stay at 7%: `bench_all`

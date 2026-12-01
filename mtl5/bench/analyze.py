@@ -708,6 +708,51 @@ def _sweep_threads(backend: str) -> int:
     return int(m.group(1)) if m else 1
 
 
+def _one_sweep_per_machine(rates, paths):
+    """Each machine's current sweep: one run per backend and operation.
+
+    ``run_sweeps.sh`` writes a sweep, every backend, into one directory. A
+    machine whose backends are spread over directories without repeating
+    (one MKL sweep committed elsewhere) has one sweep, and is read whole. A
+    backend and operation measured in more than one run means more than one
+    sweep: the latest directory's runs are read, never one backend from each
+    sweep, since a comparison is between backends of one sweep. Ordering
+    them needs run times; without one the choice is refused, not guessed.
+    """
+    import posixpath
+
+    import pandas as pd
+
+    def repeats(runs):
+        return runs.groupby(["backend", "operation"])["run_id"].nunique().gt(1).any()
+
+    rates = rates.assign(_dir=[posixpath.dirname(paths.get(r) or "") for r in rates["run_id"]])
+    kept = []
+    for _, sub in rates.groupby("_origin", sort=False):
+        runs = sub.drop_duplicates("run_id")
+        if repeats(runs):
+            if runs["run_timestamp"].isna().any():
+                _ambiguous_sweep(sub, runs)
+            latest = runs.groupby("_dir")["run_timestamp"].max().idxmax()
+            runs = runs[runs["_dir"] == latest]
+            newest = runs.groupby(["backend", "operation"])["run_timestamp"].transform("max")
+            runs = runs[runs["run_timestamp"] == newest]
+            if repeats(runs):
+                _ambiguous_sweep(sub, runs)
+            sub = sub[sub["run_id"].isin(runs["run_id"])]
+        kept.append(sub)
+    return pd.concat(kept, ignore_index=True).drop(columns=["_dir"])
+
+
+def _ambiguous_sweep(sub, runs):
+    where = ", ".join(sorted({d or "." for d in runs["_dir"]}))
+    raise LookupError(
+        f"machine {sub['machine'].iloc[0]!r} has more than one sweep ({where}) and no run "
+        "times to tell which is current: ingest with time_from_git=True, or ingest one "
+        "sweep's directory"
+    )
+
+
 def sweep_gap(
     db,
     machine: str | None = None,
@@ -733,7 +778,9 @@ def sweep_gap(
     backend, so there is no spread between sessions. Runs are paired within
     one machine fingerprint; a run whose sidecar names no hardware (all such
     runs share one fingerprint) is paired only within its own directory.
-    Each backend's latest run of an operation is read. ``machine`` is the
+    A machine with more than one sweep (a backend measured in more than
+    one run) reads its latest directory's, and refuses the choice when a run
+    has no run time to order it by. ``machine`` is the
     run's machine, else its CPU, else its fingerprint, since the sweeps
     committed outside a machine directory name neither; any of the names in
     the frame selects every run paired with it.
@@ -810,11 +857,8 @@ def sweep_gap(
             + "; MTL5's sweeps are in the incomplete tier (no commit, or no run time): pass "
             "tiers=('complete', 'incomplete')"
         )
-    rates = rates.sort_values(["run_timestamp", "run_id"], na_position="first")
-    latest = rates.groupby(["_origin", "backend", "operation"], dropna=False)["run_id"].transform(
-        "last"
-    )
-    rates = rates[rates["run_id"] == latest].drop(columns=["threads"])
+    rates = _one_sweep_per_machine(rates, paths)
+    rates = rates.drop(columns=["threads"])
     # A rate of 0 is no measurement to compare with.
     rates = rates[rates["value"] > 0]
     rates["threads"] = rates["backend"].map(_sweep_threads)

@@ -287,6 +287,58 @@ class TestSweepGapCurrentSweep:
         assert not older.empty and older["git_commit"].isna().all()
 
 
+class TestSweepGapOneSweepPerMachine:
+    # Two sweeps of one machine (same sidecar, so one fingerprint) in two
+    # directories. Each backend's latest run alone could pair one sweep's
+    # MTL5 with another sweep's library.
+    @staticmethod
+    def _tree(tmp_path, sweeps):
+        src = SAMPLE / "ryzen-9-8945hs"
+        root = tmp_path / "two-sweeps"
+        for where, backends in sweeps.items():
+            (root / where).mkdir(parents=True)
+            for b in backends:
+                for name in (f"blas_sweep_{b}.csv", f"blas_sweep_{b}.csv.sysinfo"):
+                    (root / where / name).write_bytes((src / name).read_bytes())
+        con, _ = bench.ingest(root, time_from_git=False)
+        return con
+
+    def test_two_undated_sweeps_are_refused(self, tmp_path):
+        con = self._tree(tmp_path, {"a": ("native", "mkl"), "b": ("native", "mkl")})
+        with pytest.raises(LookupError, match="more than one sweep .*a, b"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_an_undated_sweep_is_not_taken_for_the_older(self, tmp_path):
+        con = self._tree(
+            tmp_path, {"20260101T000000Z": ("native", "mkl"), "later": ("native", "mkl")}
+        )
+        with pytest.raises(LookupError, match="no run times"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_the_latest_sweep_is_read_whole(self, tmp_path):
+        # The newer sweep measured MKL alone: its MKL is not paired with the
+        # older sweep's native build.
+        con = self._tree(
+            tmp_path, {"20260101T000000Z": ("native", "mkl"), "20261201T000000Z": ("mkl",)}
+        )
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
+    def test_the_latest_sweep_is_read(self, tmp_path):
+        con = self._tree(
+            tmp_path,
+            {"20260101T000000Z": ("native", "mkl"), "20261201T000000Z": ("native", "mkl")},
+        )
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        paths = dict(con.execute("SELECT run_id, path FROM runs").fetchall())
+        assert {paths[r].split("/")[0] for r in s["run_id"]} == {"20261201T000000Z"}
+
+    def test_one_sweep_spread_over_directories_is_still_one(self, tmp_path):
+        con = self._tree(tmp_path, {"a": ("native",), "b": ("mkl",)})
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert not s.empty
+
+
 def test_a_commit_on_a_machine_without_runs(con):
     with pytest.raises(LookupError, match="machine='nowhere', commit='b2d0227'"):
         analyze.vendor_gap(con, "nowhere", commit="b2d0227")
