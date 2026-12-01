@@ -2220,6 +2220,33 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.27.1 (2026-12-01)
+
+### Bug Fixes
+
+- **bench**: Sweep_gap checks repeats per backend
+  ([#216](https://github.com/stillwater-sc/mtl5-python/pull/216),
+  [`ecde875`](https://github.com/stillwater-sc/mtl5-python/commit/ecde875808cdf8d5aa2f9d3c78ef4dfab3877529))
+
+- **bench**: Sweep_gap decides per run and operation, and refuses tied sweeps
+  ([#216](https://github.com/stillwater-sc/mtl5-python/pull/216),
+  [`ecde875`](https://github.com/stillwater-sc/mtl5-python/commit/ecde875808cdf8d5aa2f9d3c78ef4dfab3877529))
+
+- **bench**: Sweep_gap reads one sweep per machine
+  ([#216](https://github.com/stillwater-sc/mtl5-python/pull/216),
+  [`ecde875`](https://github.com/stillwater-sc/mtl5-python/commit/ecde875808cdf8d5aa2f9d3c78ef4dfab3877529))
+
+- **bench**: Vendor_gap reads the current MKL and BLIS sweeps
+  ([#216](https://github.com/stillwater-sc/mtl5-python/pull/216),
+  [`ecde875`](https://github.com/stillwater-sc/mtl5-python/commit/ecde875808cdf8d5aa2f9d3c78ef4dfab3877529))
+
+### Documentation
+
+- Session log for #216, the current MKL and BLIS sweeps
+  ([#217](https://github.com/stillwater-sc/mtl5-python/pull/217),
+  [`dc3422d`](https://github.com/stillwater-sc/mtl5-python/commit/dc3422dbac8452a3aef004361c8ee0cbab0f2ded))
+
+
 ## v5.26.9 (2026-11-30)
 
 ### Chores
