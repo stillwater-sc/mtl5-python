@@ -419,8 +419,9 @@ against the same entry of the `blas` build (OpenBLAS), and MTL5's sparse
 direct solvers against CHOLMOD and MKL PARDISO in the same run
 ({data}`~mtl5.bench.analyze.DIRECT_REFERENCES`), with the spread between
 sessions. {func}`~mtl5.bench.analyze.sweep_gap` reads the `bench_all` size
-sweeps, the only measurements of MKL's and BLIS's BLAS; they are in the
-incomplete tier. The [vendor gap notebook](../notebooks/vendor_gap.ipynb)
+sweeps, the only measurements of MKL and BLIS; they are in the incomplete
+tier. A library that provides BLAS alone (BLIS, by default) is not compared
+on the LAPACK sweep. The [vendor gap notebook](../notebooks/vendor_gap.ipynb)
 draws both.
 
 ```{eval-rst}

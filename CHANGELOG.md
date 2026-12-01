@@ -24,6 +24,24 @@ against, and semantic-release manages only the **patch** component.
   `csc_to_crs` (MTL5 issue 1006), which 5.26 lacks. The MTL5 links in the
   examples index and the example notebooks move to v5.27.0; MTL5's examples
   did not change in 5.27.
+- **`vendor_gap.ipynb` reads the current MKL and BLIS sweeps.** MTL5 #1008
+  published the i7-12700K's `bench_all` sweeps of 2026-11-30 with its
+  session, but only the session was copied into the sample. The sweeps are
+  now in it, and section 3 of the notebook reads them:
+  - **Selection:** section 3 picked the i7 by a case-sensitive match on its
+    CPU name. That matched only the older sweeps, and the current ones, in
+    `i7-12700k/`, show up as another machine; it now selects `i7-12700k`.
+  - **BLIS's LAPACK sweep:** MTL5 builds BLIS without LAPACK, so
+    `lapack_sweep_blis.csv` times MTL5's own factorizations. `sweep_gap` no
+    longer compares with it: its new `blas_only` argument (BLIS by default)
+    names the libraries whose LAPACK sweep is not a reference.
+  - **Level 1** is left out: since MTL5 #754 every build runs MTL5's own
+    level-1 loops, so it is no library comparison.
+  - **What changed:** at n = 1025, MTL5's SIMD `syrk` and `syr2k` are at
+    80-83% of the best library (1-4% before), `trmv` and `trsv` at 66-79%
+    (24%), GEMM at 94%. `symm`, `trmm` and `trsm` stay at 7%: `bench_all`
+    passes them column-major matrices, which reach no SIMD kernel. MKL is a
+    median 4% faster than OpenBLAS, and BLIS within 1%.
 - **`vendor_gap.ipynb` reads a current MTL5 session.** The i7-12700K session
   at `1f917b4` (2026-11-30, one and eight threads) joins the sample, and the
   notebook's figures and text now come from it. Its triangular level-3
@@ -31,7 +49,8 @@ against, and semantic-release manages only the **patch** component.
   by a few percent. `logm` and `sqrtm`, new in this session, are counted with
   the operations that call LAPACK, since both run on `schur`. On the eight
   P-cores, MTL5's GEMM is at 81% of OpenBLAS and `trmm`/`trsm` at about 20%.
-  The MKL and BLIS sweeps are still the old ones.
+  (It said the MKL and BLIS sweeps were still the old ones; a current set was
+  published with the session but not copied. See the next entry.)
 - **`mtl5-bench ingest` now reads MTL5's tracking reports** (#187, its third
   box). This reverses #195, which set them aside: each `mtl5-track/1` report
   is MTL5's verdict on two sessions in the tree, and it can now be checked

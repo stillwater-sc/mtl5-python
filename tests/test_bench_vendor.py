@@ -4,8 +4,9 @@ The tree is the notebook sample, notebooks/data/mtl5-bench-vendor: files
 copied unmodified from MTL5's benchmarks/data. It has three i7-12700k
 sessions, each with the native, native-fast and blas (OpenBLAS) builds: two
 at b2d0227 at one thread, and one at 1f917b4 at one and eight threads. It
-also has the bench_all BLAS and LAPACK sweeps of the i7-12700K (committed
-outside a machine directory) and the Ryzen 9 8945HS.
+also has bench_all BLAS and LAPACK sweeps: the i7-12700K's of 2026-11-30 (in
+i7-12700k/, at 8e3985f), its older ones (committed outside a machine
+directory, no commit), and the Ryzen 9 8945HS's.
 
 Most tests read the two b2d0227 sessions alone (the `root` fixture), so that
 a median over two sessions is tested; TestLatestCommit reads all three.
@@ -239,7 +240,8 @@ class TestSweepGap:
         # sweeps have no sidecar, and are named by their fingerprint.
         assert "12th Gen Intel(R) Core(TM) i7-12700K" in set(s["machine"])
         blis = s[s["reference"] == "blis"]
-        assert set(blis["machine"]) == {"12th Gen Intel(R) Core(TM) i7-12700K"}
+        # Only the i7 has BLIS: its older sweeps and its current one (i7-12700k/).
+        assert set(blis["machine"]) == {"12th Gen Intel(R) Core(TM) i7-12700K", "i7-12700k"}
         lapack = s[s["operation"] == "lu_factor"]
         assert set(lapack["machine"]) >= {"ryzen-9-8945hs"}
         assert (lapack["machine"] != "None").all() and lapack["machine"].notna().all()
@@ -249,6 +251,40 @@ class TestSweepGap:
         # The Ryzen has no native-fast LAPACK sweep.
         assert s.query("mtl5 == 'native-fast' and operation == 'lu_factor'").empty
         assert not s.query("mtl5 == 'native' and operation == 'lu_factor'").empty
+
+
+class TestSweepGapBlasOnly:
+    # MTL5's run_sweeps.sh builds BLIS without LAPACK, so the i7's
+    # lapack_sweep_blis.csv times MTL5's own factorizations.
+    LAPACK = ["lu_factor", "qr_factor", "cholesky", "eig_sym"]
+
+    def test_a_blas_only_librarys_lapack_sweep_is_no_reference(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        blis = s[s["reference"] == "blis"]
+        assert not blis.empty and not blis["operation"].isin(self.LAPACK).any()
+        assert {"mkl", "openblas"} <= set(s[s["operation"] == "lu_factor"]["reference"])
+
+    def test_its_blas_sweep_still_is(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        assert "blis" in set(s[s["operation"] == "gemm"]["reference"])
+
+    def test_on_request_it_is_compared(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", blas_only=(), tiers=BOTH)
+        assert "blis" in set(s[s["operation"] == "lu_factor"]["reference"])
+
+
+class TestSweepGapCurrentSweep:
+    def test_the_machine_directory_selects_the_current_sweep(self, con):
+        s = analyze.sweep_gap(con, "i7-12700k", tiers=BOTH)
+        assert set(s["machine"]) == {"i7-12700k"}
+        assert set(s["git_commit"]) == {"8e3985ff0d0a"}
+        # A row's provenance is MTL5's run: two builds x (BLAS, LAPACK).
+        assert s["run_id"].nunique() == 4
+
+    def test_the_older_sweeps_are_another_machine(self, con):
+        everything = analyze.sweep_gap(con, tiers=BOTH)
+        older = everything[everything["machine"] == "12th Gen Intel(R) Core(TM) i7-12700K"]
+        assert not older.empty and older["git_commit"].isna().all()
 
 
 def test_a_commit_on_a_machine_without_runs(con):
@@ -307,7 +343,7 @@ class TestSweepGapPairing:
         # The identified machines' gemm pairs; the two boxes' does not.
         machines = set(s.query("operation == 'gemm'")["machine"])
         assert "ryzen-9-8945hs" in machines
-        assert all("i7-12700K" in m or m == "ryzen-9-8945hs" for m in machines)
+        assert all("i7-12700k" in m.lower() or m == "ryzen-9-8945hs" for m in machines)
 
     def test_a_run_with_hardware_but_no_cpu_brand_keeps_its_machine(self, root):
         # Two hosts in one directory whose sidecars name the hardware but no

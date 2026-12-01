@@ -714,6 +714,7 @@ def sweep_gap(
     *,
     mtl5: Sequence[str] = ("native", "native-fast"),
     references: Sequence[str] = ("openblas", "blis", "mkl"),
+    blas_only: Sequence[str] = ("blis",),
     tiers: Sequence[str] = ("complete",),
 ):
     """MTL5's rate in percent of each tuned library's, from the size sweeps.
@@ -735,9 +736,18 @@ def sweep_gap(
     Each backend's latest run of an operation is read. ``machine`` is the
     run's machine, else its CPU, else its fingerprint, since the sweeps
     committed outside a machine directory name neither; any of the names in
-    the frame selects every run paired with it. MTL5's sweeps
-    record no commit, so they are in the ``incomplete`` tier: pass
-    ``tiers=("complete", "incomplete")``.
+    the frame selects every run paired with it.
+
+    ``blas_only`` names the libraries that provide BLAS alone. MTL5's
+    ``run_sweeps.sh`` builds BLIS without LAPACK, so its LAPACK sweep
+    (``lapack_sweep_blis.csv``) times MTL5's own factorizations, and is no
+    reference for them: a LAPACK sweep (a file named ``lapack_sweep_*``) of
+    a ``blas_only`` library is not compared.
+
+    The sweeps are in the ``incomplete`` tier: the older ones record no
+    commit, and a sweep outside a timestamped directory has no run time
+    unless ingest reads it from git. Pass ``tiers=("complete",
+    "incomplete")``.
     """
     import pandas as pd
 
@@ -785,11 +795,19 @@ def sweep_gap(
             names = [n for n, k in zip(names, keep) if k]
             origins = [o for o, k in zip(origins, keep) if k]
         rates = rates.assign(machine=names, _origin=origins)
+        # A BLAS-only library's LAPACK sweep times MTL5's own factorizations.
+        lapack = [
+            posixpath.basename(paths.get(run) or "").startswith("lapack_sweep_")
+            for run in rates["run_id"]
+        ]
+        rates = rates[
+            ~(rates["backend"].isin(list(blas_only)) & pd.Series(lapack, index=rates.index))
+        ]
     if rates.empty:
         raise LookupError(
             f"no {'/'.join(tiers)} bench_all sweep of {', '.join(backends)}"
             + (f" on {machine!r}" if machine is not None else "")
-            + "; MTL5's sweeps record no commit, so they are in the incomplete tier: pass "
+            + "; MTL5's sweeps are in the incomplete tier (no commit, or no run time): pass "
             "tiers=('complete', 'incomplete')"
         )
     rates = rates.sort_values(["run_timestamp", "run_id"], na_position="first")
