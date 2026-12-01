@@ -717,35 +717,42 @@ def _one_sweep_per_machine(rates, paths):
     backend and operation measured in more than one run means more than one
     sweep: the latest directory's runs are read, never one backend from each
     sweep, since a comparison is between backends of one sweep. Ordering
-    them needs run times; without one the choice is refused, not guessed.
+    them needs run times; without one, or with two sweeps tied for the
+    latest, the choice is refused, not guessed.
     """
     import posixpath
 
     import pandas as pd
 
-    def repeats(runs):
-        return runs.groupby(["backend", "operation"])["run_id"].nunique().gt(1).any()
+    def repeats(keys):
+        return keys.groupby(["backend", "operation"])["run_id"].nunique().gt(1).any()
 
     rates = rates.assign(_dir=[posixpath.dirname(paths.get(r) or "") for r in rates["run_id"]])
     kept = []
     for _, sub in rates.groupby("_origin", sort=False):
-        runs = sub.drop_duplicates("run_id")
-        if repeats(runs):
-            if runs["run_timestamp"].isna().any():
-                _ambiguous_sweep(sub, runs)
-            latest = runs.groupby("_dir")["run_timestamp"].max().idxmax()
-            runs = runs[runs["_dir"] == latest]
-            newest = runs.groupby(["backend", "operation"])["run_timestamp"].transform("max")
-            runs = runs[runs["run_timestamp"] == newest]
-            if repeats(runs):
-                _ambiguous_sweep(sub, runs)
-            sub = sub[sub["run_id"].isin(runs["run_id"])]
+        # A run measures many operations: decide per run and operation.
+        keys = sub[["run_id", "backend", "operation", "_dir", "run_timestamp"]].drop_duplicates(
+            ["run_id", "operation"]
+        )
+        if repeats(keys):
+            if keys["run_timestamp"].isna().any():
+                _ambiguous_sweep(sub, keys)
+            when = keys.groupby("_dir")["run_timestamp"].max()
+            if (when == when.max()).sum() > 1:
+                _ambiguous_sweep(sub, keys[keys["_dir"].isin(when[when == when.max()].index)])
+            keys = keys[keys["_dir"] == when.idxmax()]
+            newest = keys.groupby(["backend", "operation"])["run_timestamp"].transform("max")
+            keys = keys[keys["run_timestamp"] == newest]
+            if repeats(keys):
+                _ambiguous_sweep(sub, keys)
+            chosen = set(zip(keys["run_id"], keys["operation"]))
+            sub = sub[[k in chosen for k in zip(sub["run_id"], sub["operation"])]]
         kept.append(sub)
     return pd.concat(kept, ignore_index=True).drop(columns=["_dir"])
 
 
-def _ambiguous_sweep(sub, runs):
-    where = ", ".join(sorted({d or "." for d in runs["_dir"]}))
+def _ambiguous_sweep(sub, keys):
+    where = ", ".join(sorted({d or "." for d in keys["_dir"]}))
     raise LookupError(
         f"machine {sub['machine'].iloc[0]!r} has more than one sweep ({where}) and no run "
         "times to tell which is current: ingest with time_from_git=True, or ingest one "

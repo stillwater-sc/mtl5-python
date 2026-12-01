@@ -333,6 +333,35 @@ class TestSweepGapOneSweepPerMachine:
         paths = dict(con.execute("SELECT run_id, path FROM runs").fetchall())
         assert {paths[r].split("/")[0] for r in s["run_id"]} == {"20261201T000000Z"}
 
+    def test_sweeps_tied_for_the_latest_are_refused(self, tmp_path):
+        con = self._tree(
+            tmp_path,
+            {"x/20261201T000000Z": ("native", "mkl"), "y/20261201T000000Z": ("native", "mkl")},
+        )
+        with pytest.raises(LookupError, match="more than one sweep"):
+            analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+
+    def test_a_repeat_after_a_runs_first_operation_is_seen(self, tmp_path):
+        # The newer sweep is a native run of gemv alone. The older native run
+        # starts with another operation, so its first row repeats nothing:
+        # the repeat is gemv. The newer sweep has no MKL run to compare with,
+        # so nothing is compared, rather than both native gemv runs.
+        new = "20261201T000000Z"
+        con = self._tree(tmp_path, {"20260101T000000Z": ("native", "mkl")})
+        src = SAMPLE / "ryzen-9-8945hs" / "blas_sweep_native.csv"
+        lines = src.read_text().splitlines()
+        assert lines[1].split(",")[0] != "gemv"
+        root = tmp_path / "two-sweeps"
+        (root / new).mkdir()
+        gemv = [lines[0], *(x for x in lines[1:] if x.startswith("gemv,"))]
+        (root / new / src.name).write_text("\n".join(gemv) + "\n")
+        (root / new / f"{src.name}.sysinfo").write_bytes(
+            (SAMPLE / "ryzen-9-8945hs" / f"{src.name}.sysinfo").read_bytes()
+        )
+        con, _ = bench.ingest(root, time_from_git=False)
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert s.empty
+
     def test_one_sweep_spread_over_directories_is_still_one(self, tmp_path):
         con = self._tree(tmp_path, {"a": ("native",), "b": ("mkl",)})
         s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
