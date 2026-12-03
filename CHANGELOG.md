@@ -46,8 +46,12 @@ against, and semantic-release manages only the **patch** component.
   - **What changed:** at n = 1025, MTL5's SIMD `syrk` and `syr2k` are at
     80-83% of the best library (1-4% before), `trmv` and `trsv` at 66-79%
     (24%), GEMM at 94%. `symm`, `trmm` and `trsm` stay at 7%: `bench_all`
-    passes them column-major matrices, which reach no SIMD kernel. MKL is a
-    median 4% faster than OpenBLAS, and BLIS within 1%.
+    passes them column-major matrices, which reach no SIMD kernel (filed as
+    MTL5 issue 1026). MKL is a median 4% faster than OpenBLAS, and BLIS
+    within 1%.
+- **`.gitignore` covers a notebook's executed copy and its HTML**
+  (`notebooks/*.run.ipynb`, `notebooks/*.html`), which a headless run of a
+  notebook writes beside it. The committed notebooks stay without outputs.
 - **`vendor_gap.ipynb` reads a current MTL5 session.** The i7-12700K session
   at `1f917b4` (2026-11-30, one and eight threads) joins the sample, and the
   notebook's figures and text now come from it. Its triangular level-3
