@@ -16,8 +16,9 @@ Every notebook has the same parts:
 5. **From C++**: the MTL5 programs it comes from, and the C++ calls next to
    the Python ones.
 
-The C++ links point to MTL5 `v5.28.0`, the version this release of mtl5 is built
-against.
+The C++ links point to MTL5 `v5.28.0`, the version this release of mtl5 fetches
+and builds against. A build that finds an installed MTL5 uses that one instead,
+if it is 5.27.0 or a later 5.x.
 
 ```{toctree}
 :maxdepth: 1
