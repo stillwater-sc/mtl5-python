@@ -67,3 +67,7 @@ docs/_build/
 docs/notebooks/
 docs/api/generated/
 docs/jupyter_execute/
+
+# Notebooks run headless: the executed copy and its HTML export
+notebooks/*.run.ipynb
+notebooks/*.html
