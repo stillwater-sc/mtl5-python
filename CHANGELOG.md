@@ -15,6 +15,21 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **MTL5 pinned to v5.28.0** (was v5.27.0), and the package version set to
+  5.28.0, since its minor tracks MTL5's. The `find_package` floor stays at
+  5.27.0: no binding needs anything new from 5.28.0, and no binding source
+  changes. The MTL5 links in the examples index, `notebooks/README.md` and the
+  example notebooks move to v5.28.0; MTL5's examples did not change in 5.28.
+  - **The default wheels compute what they did.** 5.28's faster
+    factorizations are on its LAPACK paths: a row-major Cholesky factored in
+    place (MTL5 #1039), and row-major LU and QR transposed to and from LAPACK
+    in tiles (MTL5 #1044, issue 1040). A wheel built with `MTL5_WITH_LAPACK`
+    gets them. The default build links no LAPACK.
+  - **The rest of MTL5 5.28.0 is C++ API that isn't bound:** memory kinds
+    over a device runtime with explicit transfers (MTL5 #1024, a breaking
+    change to C++ code that names memory spaces, which these bindings do
+    not), handles (#1027), and the Metal, CUDA and HIP backends (#1028,
+    #1030, #1031, #1032, #1038, #1042).
 - **Built against MTL5 v5.27.0**, so the package version moves to 5.27.0.
   No API change for Python users, and no change in results: none of 5.27's
   changes (complex `schur`, `sqrtm`/`logm`, SIMD on scalable SVE, `simd::exp`,
