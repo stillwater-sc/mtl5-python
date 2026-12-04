@@ -5,7 +5,7 @@ disable-model-invocation: true
 allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(gh issue list *) Bash(gh issue view *) Bash(gh issue create *) Bash(gh issue close *) Bash(gh label list *) Bash(gh label create *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at b513135 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at d264dec by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 # Daily QA sweep
 
@@ -131,8 +131,10 @@ gh issue list --repo <repo> --state open --limit 200 \
 If a search returns all 200, it was cut off. Split it by creation date
 without changing the terms (add `created:<YYYY-MM-DD` to one search and
 `created:>=YYYY-MM-DD` to the other), and keep splitting until every part
-returns fewer than 200. Check every part before deciding that no open issue
-reports the finding.
+returns fewer than 200. `created:` also takes times
+(`created:2026-01-05T00:00:00..2026-01-05T11:59:59`), so a single day that
+still returns 200 is split by hours, down to the second if need be. Check
+every part before deciding that no open issue reports the finding.
 
 Leave out a finding that an open issue already reports. Mention it under
 "Still open" with the issue number, and don't comment on that issue.
