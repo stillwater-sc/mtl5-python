@@ -2281,6 +2281,33 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.2 (2026-12-05)
+
+### Bug Fixes
+
+- **bench**: Runs with no machine identity pair per directory in vendor_gap
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap aggregates by machine identity, not its name
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap pairing by machine and session; linear entry filter (#224)
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap pairs one run per build per session, by machine fingerprint; linear entry
+  filter ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+### Documentation
+
+- Session log for 2026-12-05, the first QA sweep and #226
+  ([#227](https://github.com/stillwater-sc/mtl5-python/pull/227),
+  [`b6abad2`](https://github.com/stillwater-sc/mtl5-python/commit/b6abad23919638a6aefbe23d5b2e6388a7257bd5))
+
+
 ## v5.28.1 (2026-12-05)
 
 ### Bug Fixes
