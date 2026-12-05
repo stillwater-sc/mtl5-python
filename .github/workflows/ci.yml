@@ -91,8 +91,11 @@ jobs:
         # matplotlib comes from the notebooks extra; tests/test_notebooks.py
         # executes every notebook so the docs cannot rot, and skips without it.
         # The bench extra (duckdb, pandas) is what tests/test_bench_ingest.py
-        # needs; it skips without it.
-        run: pip install ".[dev,notebooks,bench]" -v
+        # needs; it skips without it. The universal extra (universal_dtypes
+        # >= 3.0) runs tests/test_universal_dtypes.py, the bit-exact round
+        # trips, on every platform against a known release (#234);
+        # ecosystem-test below still floats it.
+        run: pip install ".[dev,notebooks,bench,universal]" -v
 
       - name: Run tests
         run: pytest -v
