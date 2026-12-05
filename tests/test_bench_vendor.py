@@ -517,3 +517,114 @@ def test_an_inferred_version_is_compared_as_ingested(root):
     con, _ = bench.ingest(root, time_from_git=False)
     row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm", shape=GEMM[2])
     assert row["sessions"] == 1
+
+
+def _copy_run(
+    root: Path,
+    session: str,
+    run: str,
+    new_name: str,
+    *,
+    dest: Path | None = None,
+    sidecar_edits: dict | None = None,
+    json_edits: dict | None = None,
+) -> None:
+    """Copy one run (its JSON and sidecar) beside itself, or into ``dest``."""
+    src = root / BENCH / session
+    dest = dest or src
+    dest.mkdir(parents=True, exist_ok=True)
+    doc = json.loads((src / f"{run}.json").read_text())
+    doc.update(json_edits or {})
+    (dest / f"{new_name}.json").write_text(json.dumps(doc))
+    lines = (src / f"{run}.json.sysinfo").read_text().splitlines()
+    for k, v in (sidecar_edits or {}).items():
+        lines = [ln for ln in lines if not ln.startswith(k + "=")] + [f"{k}={v}"]
+    (dest / f"{new_name}.json.sysinfo").write_text("\n".join(lines) + "\n")
+
+
+class TestVendorGapOneRunPerBuild:
+    """#224: a session's reference was whichever of two runs the query returned
+    first, and two MTL5 runs of one label were pooled as two sessions."""
+
+    def test_two_reference_runs_in_a_session_are_refused(self, root):
+        _copy_run(root, SESSIONS[0], "blas-t1", "blas-t1-rerun")
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(LookupError, match="2 'blas' runs at threads=1: .*blas-t1-rerun.json"):
+            analyze.vendor_gap(con)
+
+    def test_two_mtl5_runs_of_one_label_are_refused(self, root):
+        _copy_run(root, SESSIONS[1], "native-t1", "native-t1-again")
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(LookupError, match=f"session '{BENCH}/{SESSIONS[1]}'.*'native' runs"):
+            analyze.vendor_gap(con)
+
+    def test_one_run_per_thread_count_is_not_a_duplicate(self, full_con):
+        # The latest session ran each build at one and at eight threads.
+        g = analyze.vendor_gap(full_con)
+        assert set(g["threads"]) == {1, 8}
+
+
+class TestVendorGapMachines:
+    """#224: runs were grouped by the machine label, so two boxes sharing one
+    label read as one machine and their sessions pooled."""
+
+    def test_two_fingerprints_sharing_a_label_stay_apart(self, root):
+        other = root / "i7-other" / "mtl5_bench" / "20261128T030000Z"
+        for run in ("blas-t1", "native-t1", "native-fast-t1"):
+            _copy_run(root, SESSIONS[0], run, run, dest=other,
+                      sidecar_edits={"preflight_host": "sw-99"})  # fmt: skip
+        con, _ = bench.ingest(root, time_from_git=False)
+        g = analyze.vendor_gap(con)
+        names = set(g["machine"])
+        assert len(names) == 2 and all(n.startswith("i7-12700k [") for n in names), names
+        rows = g[(g["comparison"] == "build") & (g["mtl5"] == "native") & (g["op"] == "gemm")
+                 & (g["shape"] == GEMM[2]) & (g["dtype"] == "f64")]  # fmt: skip
+        assert sorted(rows["sessions"]) == [1, 2]
+
+    def test_one_fingerprint_keeps_its_plain_name(self, con):
+        assert set(analyze.vendor_gap(con)["machine"]) == {"i7-12700k"}
+
+    def test_a_run_with_no_machine_label_is_named_by_its_fingerprint(self, root):
+        for s in SESSIONS:
+            for run in ("blas-t1", "native-t1", "native-fast-t1"):
+                _copy_run(root, s, run, run, sidecar_edits={"machine": ""},
+                          json_edits={"machine": ""})  # fmt: skip
+        con, _ = bench.ingest(root, time_from_git=False)
+        g = analyze.vendor_gap(con, tiers=BOTH)
+        fp = con.execute(
+            "SELECT DISTINCT machine_fingerprint FROM current_runs WHERE schema = 'mtl5-bench/1'"
+        ).fetchall()
+        assert set(g["machine"]) == {fp[0][0]} and len(fp) == 1
+
+    def test_sessions_are_told_apart_by_directory(self, root):
+        # The same session name under two directories of one machine is two
+        # sessions, not one.
+        twin = root / "i7-12700k-copy" / "mtl5_bench" / SESSIONS[0]
+        for run in ("blas-t1", "native-t1", "native-fast-t1"):
+            _copy_run(root, SESSIONS[0], run, run, dest=twin)
+        con, _ = bench.ingest(root, time_from_git=False)
+        row = _row(analyze.vendor_gap(con), comparison="build", mtl5="native", op="gemm",
+                   shape=GEMM[2])  # fmt: skip
+        assert row["sessions"] == 3
+
+
+class TestSweepGapSingleBackendOlderSweep:
+    """The #222 sweep's gap: an older sweep that measured one backend."""
+
+    _tree = staticmethod(TestSweepGapOneSweepPerMachine._tree)
+
+    def test_a_repeated_backend_reads_the_latest_sweep_only(self, tmp_path):
+        con = self._tree(
+            tmp_path, {"20260101T000000Z": ("mkl",), "20261201T000000Z": ("native", "mkl")}
+        )
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert not s.empty
+        paths = dict(con.execute("SELECT run_id, path FROM runs").fetchall())
+        assert all(paths[r].startswith("20261201T000000Z/") for r in s["run_id"])
+
+    def test_a_backend_no_newer_sweep_repeats_is_read_with_it(self, tmp_path):
+        # Spread over directories without a repeat: one sweep, read whole, as
+        # _one_sweep_per_machine documents.
+        con = self._tree(tmp_path, {"20260101T000000Z": ("mkl",), "20261201T000000Z": ("native",)})
+        s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
+        assert not s.empty and set(s["reference"]) == {"mkl"}

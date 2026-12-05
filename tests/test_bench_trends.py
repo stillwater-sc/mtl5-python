@@ -303,6 +303,68 @@ def test_entries_match_with_or_without_the_area():
     assert _matches("integer/gemm/i8>i32/512^3", ["gemm"])
 
 
+def _matches_by_scan(entry_id, wanted):
+    """The original matcher, which compared an id with every wanted entry."""
+    without_area = entry_id.split("/", 1)[1] if "/" in entry_id else entry_id
+    for w in wanted:
+        w = w.rstrip("/")
+        for e in (entry_id, without_area):
+            if e == w or e.startswith(w + "/"):
+                return True
+    return False
+
+
+@pytest.mark.parametrize(
+    "entry_id",
+    ["blas3/gemm/f64/n1", "gemm/f64", "a//b", "/x", "", "blas3", "blas3/gemm", "x/y/z"],
+)
+@pytest.mark.parametrize(
+    "wanted",
+    [["gemm"], ["gemm/"], ["blas3/gemm/f64"], ["a/"], ["/"], [""], ["a//b"], ["y"], ["y/z"],
+     ["blas3/"], ["gem"], ["x/y/z/"], []],
+)  # fmt: skip
+def test_the_set_matcher_agrees_with_the_scan(entry_id, wanted):
+    """#224 replaced the per-row scan with prefix lookups in a set."""
+    assert _matches(entry_id, wanted) == _matches_by_scan(entry_id, wanted)
+
+
+def test_match_mask_over_a_series():
+    import pandas as pd
+
+    from mtl5.bench.analyze import _match_mask
+
+    ids = pd.Series(["blas3/gemm/f64/n1", None, "blas2/gemv/f64/n", "blas3/gemm/f64/n1"])
+    mask = _match_mask(ids, ["gemm"])
+    assert mask.dtype == bool and mask.tolist() == [True, False, False, True]
+    empty = pd.Series([], dtype=object)
+    df = pd.DataFrame({"entry_id": empty})
+    assert df[_match_mask(df["entry_id"], ["gemm"])].empty
+
+
+@pytest.mark.perf
+def test_the_entry_filter_is_linear():
+    """#224: tracking_trends filtered 13.5k rows against ~4500 entries in 4-7 s,
+    comparing every row with every entry. Prefix lookups take milliseconds;
+    the bound is two orders of magnitude above that and one below the scan."""
+    import time
+
+    import numpy as np
+    import pandas as pd
+
+    from mtl5.bench.analyze import _match_mask
+
+    areas = ["blas1", "blas2", "blas3", "sparse", "krylov", "lapack"]
+    ids = [f"{areas[i % 6]}/op{i % 900}/f{(32, 64)[i % 2]}/n{i % 5}" for i in range(4500)]
+    rows = pd.Series(np.random.default_rng(0).choice(ids, 13500))
+    wanted = [i.split("/", 1)[1] if k % 3 == 0 else i for k, i in enumerate(ids)]
+    wanted = [w.replace("op", "xp") if k % 2 else w for k, w in enumerate(wanted)]
+    start = time.perf_counter()
+    mask = _match_mask(rows, wanted)
+    took = time.perf_counter() - start
+    assert 0 < mask.sum() < len(rows)
+    assert took < 0.5, f"{took:.2f} s"
+
+
 # --- the database: only comparable runs ------------------------------------------------
 
 

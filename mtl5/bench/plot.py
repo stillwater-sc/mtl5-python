@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from . import style
-from .analyze import PROVENANCE_COLUMNS, _matches
+from .analyze import PROVENANCE_COLUMNS, _match_mask
 
 __all__ = [
     "BenchFigure",
@@ -366,7 +366,7 @@ def roofline(df, *, label_entries: Sequence[str] | None = None) -> BenchFigure:
     _check_series(len(areas), 49, "areas")
     df = df.copy()
     if label_entries is not None:
-        df["labelled"] = df["entry_id"].map(lambda e: _matches(e, label_entries))
+        df["labelled"] = _match_mask(df["entry_id"], label_entries)
     elif "labelled" in df:
         df["labelled"] = df["labelled"].map(lambda v: v is True or str(v) == "True")
     else:
