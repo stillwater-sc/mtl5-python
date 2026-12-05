@@ -2295,6 +2295,29 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.3 (2026-12-05)
+
+### Bug Fixes
+
+- Growth_factor on saturating formats, NaN into fixpnt, narrowed thresholds, error names
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+- Growth_factor on saturating formats, NaN into fixpnt, threshold narrowing, error names (#225)
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+- Saturation only where an infinity does not survive; GIL-free NaN scan
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+### Documentation
+
+- Session log and CHANGELOG for #229 (#224), MTL5 #1064
+  ([#230](https://github.com/stillwater-sc/mtl5-python/pull/230),
+  [`2d2c660`](https://github.com/stillwater-sc/mtl5-python/commit/2d2c660543d62428bce679f00d2dbd646008a400))
+
+
 ## v5.28.2 (2026-12-05)
 
 ### Bug Fixes
