@@ -15,8 +15,9 @@
 // ||b||, so no fixed rel_tol means "solved" for every system. With rel_tol
 // left at None (or 0) the refinement runs until it stops improving (MTL5's rel_tol =
 // 0) and `converged` reports whether the normwise backward error of the result,
-// ||r|| / (||A|| ||x|| + ||b||), is at most float64's epsilon: the result is
-// then the exact solution of a system within rounding of the given one. An
+// ||r|| / (||A|| ||x|| + ||b||), is at most float64's epsilon: the result then
+// exactly solves (A + dA) x = b + db with ||dA|| <= eps ||A|| and
+// ||db|| <= eps ||b|| (a normwise bound, not an entrywise one). An
 // explicit rel_tol keeps MTL5's stopping test and its meaning of `converged`.
 
 #include "mtl5_types.hpp"

@@ -200,6 +200,14 @@ def test_a_large_random_build_matches_the_reference(accumulate):
     np.testing.assert_allclose(v.values, [x for _, x in ref], rtol=1e-12)
 
 
+def test_repeats_are_summed_in_input_order():
+    """Floating addition does not reassociate: 1e16 - 1e16 + 1 is 1, while
+    1e16 + 1 - 1e16 is 0. Index 2 is reached once through -8, between other
+    entries, so the sort must keep each index's values in input order."""
+    v = ms.sparse_vector(10, [2, 5, -8, 0, 2], [1e16, 3.0, -1e16, 7.0, 1.0], accumulate=True)
+    assert v.items() == [(0, 7.0), (2, 1.0), (5, 3.0)]
+
+
 def test_the_last_negative_zero_is_kept():
     v = ms.sparse_vector(4, [1, 1], [3.0, -0.0])
     assert v.items() == [(1, 0.0)] and np.signbit(v.values[0])

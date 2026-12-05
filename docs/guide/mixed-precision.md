@@ -105,8 +105,12 @@ to the accuracy of the `float64` solve.
 - `converged` depends on `rel_tol`. With the default, `None` (or 0),
   refinement runs until the residual stops improving for `patience`
   consecutive steps (default 3), or for `max_iter` steps (default 20), and
-  `converged` means `backward_error` is at most `float64`'s epsilon: $x$ is
-  the exact solution of a system within rounding of the given one. A
+  `converged` means `backward_error` is at most `float64`'s epsilon: $x$
+  exactly solves $(A + \Delta A)\,x = b + \Delta b$ for some perturbation
+  with $\|\Delta A\|_\infty \le \epsilon \|A\|_\infty$ and
+  $\|\Delta b\|_\infty \le \epsilon \|b\|_\infty$. That bound is normwise:
+  a small entry of $A$ or $b$ can still change by much more than its own
+  rounding. A
   `rel_tol` greater than 0 instead stops refinement once `rel_residual` falls
   to it, and `converged` says whether that happened.
 
