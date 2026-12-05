@@ -329,7 +329,10 @@ VectorView<T> solve_with(const Fac& fac, std::shared_mutex& mtx, std::size_t n,
 /// `t` in T, rounded up when T is narrower than double, so that a check
 /// against it is never weaker than the one asked for: 1.00000001 must not
 /// become float's 1.0, which a growth of exactly 1 passes, nor 1e-50 its 0,
-/// which turns the check off.
+/// which turns the check off. The pivoting thresholds of SparseLU, KLU and
+/// SupernodalLU go through it too (#225): a float32 threshold of 1e-50 was
+/// refused as outside (0, 1] once it rounded to 0, and 1.00000001 passed as
+/// 1.0.
 template <typename T>
 T threshold_at_least(double t) {
     T r = static_cast<T>(t);
@@ -385,7 +388,7 @@ void register_sparse_lu(nb::module_& m) {
                 nogil guard;
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::sparse_lu_numeric<Acc>(
-                        A, sym, static_cast<T>(threshold),
+                        A, sym, threshold_at_least<T>(threshold),
                         static_cast<T>(pivot_perturb));
                 });
             }
@@ -536,7 +539,7 @@ void register_klu(nb::module_& m) {
                 nogil guard;
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::native_klu_factor<Acc>(
-                        A, static_cast<T>(threshold), scale,
+                        A, threshold_at_least<T>(threshold), scale,
                         static_cast<T>(pivot_perturb));
                 });
             }
@@ -1047,7 +1050,7 @@ void register_supernodal_lu(nb::module_& m) {
                 nogil guard;
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::supernodal_lu_numeric<Acc>(
-                        A, sym, static_cast<T>(threshold), max_super, scale,
+                        A, sym, threshold_at_least<T>(threshold), max_super, scale,
                         static_cast<T>(pivot_perturb));
                 });
             }

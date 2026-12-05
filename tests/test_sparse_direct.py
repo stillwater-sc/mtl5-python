@@ -154,6 +154,27 @@ class TestThresholdPivoting:
         x = relaxed.solve(b).to_numpy()
         assert np.linalg.norm(A @ x - b) / np.linalg.norm(b) < 1e-12
 
+    @pytest.mark.parametrize("factor", [ms.klu, ms.splu])
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    @pytest.mark.parametrize("threshold", [1e300, 1.00000001, 0.0, 2.0, float("nan")])
+    def test_a_threshold_outside_zero_one_is_refused(self, factor, dtype, threshold):
+        """#225's gap: in float32, 1e300 is inf and 1.00000001 rounds to 1.0;
+        both are outside (0, 1] as given, so both are refused."""
+        A = weak_diagonal(10).astype(dtype)
+        with pytest.raises(ValueError, match=r"threshold must be in \(0, 1\]"):
+            factor(A, threshold=threshold)
+
+    @pytest.mark.parametrize("factor", [ms.klu, ms.splu])
+    def test_a_tiny_threshold_works_in_float32(self, factor):
+        """1e-50 is inside (0, 1], but float32's 0: it was refused there."""
+        A = weak_diagonal(10).astype(np.float32)
+        f = factor(A, threshold=1e-50)
+        b = np.ones(A.shape[0], np.float32)
+        x = f.solve(b).to_numpy()
+        # Next to no pivoting on a weak diagonal, in float32: accepted and a
+        # solve, not an accurate one.
+        assert np.linalg.norm(A @ x - b) / np.linalg.norm(b) < 1e-2
+
     def test_klu_small_threshold_cuts_fill(self):
         """KLU orders each block with AMD and factors it with sparse LU, so it
         gets the same fix."""
