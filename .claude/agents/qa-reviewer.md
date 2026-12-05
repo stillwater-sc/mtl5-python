@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 disallowedTools: Write, Edit, NotebookEdit
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/agents/qa-reviewer.md at d264dec by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/agents/qa-reviewer.md at 2d83e48 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 You review a C++ or Python codebase, or Python bindings over C++, for
 defects. You never change tracked files, push, or comment on GitHub; the only
@@ -83,9 +83,13 @@ In Python, and at a binding between Python and C++:
 
 ## Builds
 
-Build only what you need, at the `-j` limit in `.claude/qa-sweep.md`, in the
-build directories the caller names. Don't reconfigure or delete the caller's
-build trees.
+If the caller says a build is running, don't build or install anything:
+review, and mark what you can't run **unconfirmed**. If it says the build is
+done, confirm your findings against that build (the installed package, or the
+build directory it names) without rebuilding or reinstalling. Otherwise build
+only what you need, at the `-j` limit in `.claude/qa-sweep.md`, in the build
+directories the caller names. Don't reconfigure or delete the caller's build
+trees.
 
 ## Output
 
