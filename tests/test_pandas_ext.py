@@ -229,6 +229,14 @@ class TestReductions:
         assert c[2] == p16(p16(0.1) + p16(0.2))
 
 
+class TestValueCounts:
+    def test_encounter_order_without_sort(self):
+        s = pd.Series([2.0, 1.0, 1.0], dtype="posit16")
+        assert s.value_counts(sort=False).index.tolist() == [2.0, 1.0]
+        assert s.value_counts().index.tolist() == [1.0, 2.0]
+        assert s.value_counts().tolist() == [2, 1]
+
+
 class TestOperators:
     def test_reflected_arithmetic(self, s):
         for r in (2 * s, s * 2):

@@ -263,7 +263,9 @@ if HAS_PANDAS:
             return super().astype(dtype, copy=copy)
 
         def value_counts(self, dropna: bool = True):
-            counts = pd.Series(self._data).value_counts(dropna=dropna)
+            counts = pd.Series(self._data).value_counts(
+                sort=False, dropna=dropna
+            )  # pandas sorts after, if asked
             index = pd.Index(type(self)._from_quantized(counts.index.to_numpy(np.float64)))
             return pd.Series(counts.to_numpy(), index=index, name="count")
 
