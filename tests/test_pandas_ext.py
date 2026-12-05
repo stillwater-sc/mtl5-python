@@ -8,6 +8,13 @@ pd = pytest.importorskip("pandas")
 import mtl5  # noqa: E402
 
 
+def p16(x):
+    """x rounded to posit16: a float for a scalar, an array for an array."""
+    arr = np.atleast_1d(np.asarray(x, dtype=np.float64))
+    out = mtl5.vector_posit16(arr).to_numpy().astype(np.float64)
+    return float(out[0]) if np.ndim(x) == 0 else out
+
+
 @pytest.fixture
 def Posit16Dtype():
     return mtl5.Posit16Dtype
@@ -41,7 +48,7 @@ class TestPosit16Array:
     def test_create_from_list(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0])
         assert len(arr) == 3
-        assert arr[0] == pytest.approx(1.0, rel=1e-3)
+        assert arr[0] == 1.0
 
     def test_create_from_numpy(self, Posit16Array):
         arr = Posit16Array(np.array([1.0, 2.0, 3.0]))
@@ -51,12 +58,12 @@ class TestPosit16Array:
         """pandas 3's Series.to_numpy() is read-only (copy-on-write)."""
         a = np.array([1.0, 2.0, 3.0])
         a.flags.writeable = False
-        assert Posit16Array(a)[2] == pytest.approx(3.0, rel=1e-3)
+        assert Posit16Array(a)[2] == 3.0
 
     def test_pd_array_from_a_dataframe_column(self, Posit16Dtype):
         df = pd.DataFrame({"t": [20.5, 21.25], "h": [50.0, 55.0]})
         col = pd.array(df["t"].to_numpy(), dtype=Posit16Dtype())
-        assert col[1] == pytest.approx(21.25, rel=1e-3)
+        assert col[1] == p16(21.25)
 
     def test_dtype_property(self, Posit16Array, Posit16Dtype):
         arr = Posit16Array([1.0, 2.0])
@@ -68,8 +75,8 @@ class TestPosit16Array:
 
     def test_getitem_scalar(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0])
-        assert arr[0] == pytest.approx(1.0, rel=1e-3)
-        assert arr[2] == pytest.approx(3.0, rel=1e-3)
+        assert arr[0] == 1.0
+        assert arr[2] == 3.0
 
     def test_getitem_slice(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0, 4.0])
@@ -80,7 +87,7 @@ class TestPosit16Array:
     def test_setitem(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0])
         arr[1] = 99.0
-        assert arr[1] == pytest.approx(99.0, rel=1e-2)
+        assert arr[1] == p16(99.0)
 
     def test_isna(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0])
@@ -90,7 +97,7 @@ class TestPosit16Array:
         arr = Posit16Array([1.0, 2.0, 3.0])
         copy = arr.copy()
         copy[0] = 99.0
-        assert arr[0] == pytest.approx(1.0, rel=1e-3)
+        assert arr[0] == 1.0
 
     def test_concat(self, Posit16Array):
         a = Posit16Array([1.0, 2.0])
@@ -103,13 +110,13 @@ class TestPosit16Array:
         b = Posit16Array([4.0, 5.0, 6.0])
         result = a + b
         assert isinstance(result, Posit16Array)
-        assert result[0] == pytest.approx(5.0, rel=1e-2)
+        assert result[0] == 5.0
 
     def test_arithmetic_scalar(self, Posit16Array):
         a = Posit16Array([1.0, 2.0, 3.0])
         result = a * 2.0
         assert isinstance(result, Posit16Array)
-        assert result[1] == pytest.approx(4.0, rel=1e-2)
+        assert result[1] == 4.0
 
     def test_to_numpy(self, Posit16Array):
         arr = Posit16Array([1.0, 2.0, 3.0])
@@ -126,9 +133,7 @@ class TestPandasSeriesIntegration:
 
     def test_series_sum(self, Posit16Dtype):
         s = pd.Series([1.0, 2.0, 3.0], dtype=Posit16Dtype())
-        # sum() on extension arrays works through to_numpy
-        total = float(np.asarray(s.array).sum())
-        assert total == pytest.approx(6.0, rel=1e-3)
+        assert s.sum() == 6.0
 
     def test_series_indexing(self, Posit16Dtype):
         s = pd.Series([1.0, 2.0, 3.0, 4.0], dtype=Posit16Dtype())
@@ -145,3 +150,208 @@ class TestPandasSeriesIntegration:
         # The dtype should be discoverable by name
         s = pd.Series([1.0, 2.0, 3.0], dtype="posit16")
         assert s.dtype.name == "posit16"
+
+
+# The values of the reductions, operators and NA tests below are exact:
+# each result must equal the float64 result rounded to posit16, so a
+# missing rounding step fails.
+
+
+@pytest.fixture
+def s():
+    return pd.Series(pd.array([1.0, 2.5, 3.0], dtype="posit16"))
+
+
+class TestReductions:
+    def test_sum_mean(self, s):
+        assert s.sum() == 6.5
+        assert s.mean() == p16(6.5 / 3)
+        assert s.mean() != 6.5 / 3  # rounded, not float64
+
+    def test_min_max_median_prod(self, s):
+        assert (s.min(), s.max(), s.median(), s.prod()) == (1.0, 3.0, 2.5, 7.5)
+
+    def test_std_var_sem(self, s):
+        var = float(np.var([1.0, 2.5, 3.0], ddof=1))
+        assert s.var() == p16(var)
+        assert s.std() == p16(np.sqrt(var))
+        assert s.sem() == p16(np.sqrt(var) / np.sqrt(3))
+        assert s.var(ddof=0) == p16(float(np.var([1.0, 2.5, 3.0])))
+
+    def test_any_all(self):
+        z = pd.Series(pd.array([0.0, 1.0], dtype="posit16"))
+        assert z.any() and not z.all()
+
+    def test_skipna(self):
+        n = pd.Series(pd.array([1.0, np.nan, 2.0], dtype="posit16"))
+        assert n.sum() == 3.0
+        assert np.isnan(n.sum(skipna=False))
+        assert np.isnan(n.sum(min_count=3))
+        assert n.count() == 2
+
+    def test_empty(self):
+        e = pd.Series([], dtype="posit16")
+        assert e.sum() == 0.0
+        assert e.prod() == 1.0
+        assert np.isnan(e.mean())
+        assert np.isnan(e.min())
+
+    def test_unsupported_reduction_raises(self, s):
+        with pytest.raises(TypeError, match="posit16 does not support reduction 'kurt'"):
+            s.array._reduce("kurt")
+
+    def test_groupby_sum(self, s):
+        g = s.groupby([0, 0, 1]).sum()
+        assert g.dtype.name == "posit16"
+        assert list(g) == [3.5, 3.0]
+
+    def test_agg(self, s):
+        r = s.agg(["sum", "mean"])
+        assert list(r) == [6.5, p16(6.5 / 3)]
+
+    def test_describe_is_numeric(self, s):
+        d = s.describe()
+        assert list(d.index) == ["count", "mean", "std", "min", "25%", "50%", "75%", "max"]
+        assert d["count"] == 3
+        assert d["mean"] == p16(6.5 / 3)
+        assert d["max"] == 3.0
+
+    def test_dataframe_describe_includes_the_column(self, s):
+        d = pd.DataFrame({"p": s, "f": [1.0, 2.0, 3.0]}).describe()
+        assert list(d.columns) == ["p", "f"]
+
+    def test_cumsum(self):
+        n = pd.Series(pd.array([0.1, np.nan, 0.2], dtype="posit16"))
+        c = n.cumsum()
+        assert c.dtype.name == "posit16"
+        assert c[0] == p16(0.1)
+        assert np.isnan(c[1])
+        assert c[2] == p16(p16(0.1) + p16(0.2))
+
+
+class TestOperators:
+    def test_reflected_arithmetic(self, s):
+        for r in (2 * s, s * 2):
+            assert r.dtype.name == "posit16"
+            assert list(r) == [2.0, 5.0, 6.0]
+        assert list(1 + s) == [2.0, 3.5, 4.0]
+        assert list(4 - s) == [3.0, 1.5, 1.0]
+        assert list(1 / s) == list(p16(1 / np.array([1.0, 2.5, 3.0])))
+        assert list(2**s) == list(p16(2 ** np.array([1.0, 2.5, 3.0])))
+
+    def test_result_is_rounded(self, s):
+        r = s / 3
+        assert list(r) == list(p16(np.array([1.0, 2.5, 3.0]) / 3))
+
+    def test_unary(self, s):
+        assert list(-s) == [-1.0, -2.5, -3.0]
+        assert list(+s) == [1.0, 2.5, 3.0]
+        assert list(abs(-s)) == [1.0, 2.5, 3.0]
+        assert (-s).dtype.name == "posit16"
+
+    def test_comparisons(self, s):
+        for op, expected in [
+            (s > 1, [False, True, True]),
+            (s >= 2.5, [False, True, True]),
+            (s < 2.5, [True, False, False]),
+            (s <= 1, [True, False, False]),
+            (s == 2.5, [False, True, False]),
+            (s != 2.5, [True, False, True]),
+        ]:
+            assert op.dtype == bool
+            assert list(op) == expected
+
+    def test_compare_two_arrays(self, s):
+        other = pd.Series(pd.array([1.0, 2.0, 4.0], dtype="posit16"))
+        assert list(s > other) == [False, True, False]
+
+    def test_numpy_scalar_on_the_left(self, s):
+        r = np.float64(2.0) * s.array
+        assert isinstance(r, mtl5.Posit16Array)
+        assert list(r) == [2.0, 5.0, 6.0]
+
+
+class TestMissingValues:
+    @pytest.mark.parametrize("na", [pd.NA, None, np.nan])
+    def test_setitem_na(self, Posit16Array, na):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        b[0] = na
+        assert np.isnan(b[0])
+        assert list(b.isna()) == [True, False, False]
+
+    def test_setitem_zero_d_array(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        b[0] = np.array(0.1)
+        assert b[0] == p16(0.1)
+
+    def test_setitem_list_with_na(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        b[[0, 2]] = [pd.NA, 0.1]
+        assert np.isnan(b[0]) and b[2] == p16(0.1)
+
+    def test_setitem_mask(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        b[np.array([True, False, True])] = 0.3
+        assert list(b) == [p16(0.3), 2.0, p16(0.3)]
+
+    def test_construct_with_na(self):
+        a = pd.array([1.0, pd.NA, None, np.nan], dtype="posit16")
+        assert list(a.isna()) == [False, True, True, True]
+
+    def test_take_fill_and_fillna(self):
+        n = pd.Series(pd.array([1.0, np.nan], dtype="posit16"))
+        t = n.array.take([0, -1], allow_fill=True)
+        assert t[0] == 1.0 and np.isnan(t[1])
+        t = n.array.take([-1], allow_fill=True, fill_value=0.1)
+        assert t[0] == p16(0.1)  # the fill value is rounded too
+        f = n.fillna(0.1)
+        assert f.dtype.name == "posit16"
+        assert list(f) == [1.0, p16(0.1)]
+
+    def test_to_numpy_na_value(self):
+        n = pd.Series(pd.array([1.0, np.nan], dtype="posit16"))
+        assert list(n.to_numpy(na_value=-1.0)) == [1.0, -1.0]
+        obj = n.array.to_numpy(na_value=pd.NA)
+        assert obj.dtype == object and obj[1] is pd.NA
+
+    def test_list_indexing(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        assert list(b[[2, 0]]) == [3.0, 1.0]
+        assert list(b[np.array([True, False, True])]) == [1.0, 3.0]
+
+
+class TestAliasing:
+    def test_to_numpy_is_a_copy(self, s):
+        buf = s.array.to_numpy()
+        buf[0] = 0.1
+        assert s.array[0] == 1.0
+
+    def test_asarray_is_read_only(self, s):
+        view = np.asarray(s.array)
+        with pytest.raises(ValueError, match="read-only"):
+            view[0] = 0.1
+
+    def test_array_copy_false_refuses_to_copy(self, s):
+        with pytest.raises(ValueError, match="needs a copy"):
+            s.array.__array__(dtype=np.float32, copy=False)
+        assert s.array.__array__(dtype=np.float32).dtype == np.float32
+
+    def test_copy_false_shares_storage(self, Posit16Array):
+        # Documented: Posit16Array(other) shares other's storage, as copy=False
+        # allows; copy=True gives an independent array.
+        b = Posit16Array([1.0, 2.0])
+        c = Posit16Array(b, copy=False)
+        c[0] = 5.0
+        assert b[0] == 5.0
+        d = Posit16Array(b, copy=True)
+        d[0] = 7.0
+        assert b[0] == 5.0
+
+    def test_slice_is_a_view_others_are_copies(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0, 3.0])
+        b[0:2][0] = 9.0
+        assert b[0] == 9.0
+        b[[0, 1]][0] = 4.0
+        b.copy()[0] = 4.0
+        b.take([0])[0] = 4.0
+        assert b[0] == 9.0

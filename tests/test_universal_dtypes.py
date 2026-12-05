@@ -132,13 +132,6 @@ class TestCascades:
         np.testing.assert_array_equal(limb[:, 0], [0.1, -3.0])
         assert np.all(limb[:, 1:] == 0)
 
-    def test_matrix_of_cascades(self):
-        T = ud.dd_cascade
-        a = (np.arange(1.0, 7.0).astype(T) / np.full(6, 3.0).astype(T)).reshape(2, 3)
-        back = mtl5.matrix(a).to_universal()
-        assert back.shape == (2, 3)
-        np.testing.assert_array_equal(back.view(np.float64), a.view(np.float64))
-
 
 class TestUsableInMtl5:
     def test_linear_algebra_on_a_universal_array(self):
@@ -259,3 +252,68 @@ class TestEncodingChangeIsRefused:
         from mtl5 import _universal_interop as ui
 
         assert ui._major_minor(text) == want
+
+
+class TestEdgeShapesAndInputs:
+    @pytest.mark.parametrize("name", ["posit16", "qd_cascade"])
+    def test_empty_vector(self, name):
+        a = np.array([], dtype=getattr(ud, name))
+        v = mtl5.vector(a)
+        assert len(v.to_numpy()) == 0
+        back = v.to_universal()
+        assert back.shape == (0,) and back.dtype == a.dtype
+
+    @pytest.mark.parametrize("shape", [(3, 0), (0, 3)])
+    def test_empty_matrix(self, shape):
+        a = np.zeros(shape, dtype=ud.posit16)
+        back = mtl5.matrix(a).to_universal()
+        assert back.shape == shape and back.dtype == a.dtype
+
+    def test_no_non_native_byte_order(self):
+        """from_universal reads the bits in native order. That holds because
+        universal_dtypes dtypes have no byte-swapped form; if one ever appears,
+        from_universal must swap it first, and this test says so."""
+        with pytest.raises(TypeError):
+            np.dtype(ud.posit16).newbyteorder()
+
+    def test_a_list_is_refused(self):
+        """mtl5.vector takes arrays, not lists, for every element type: a list
+        of universal_dtypes scalars is refused as a list of floats is."""
+        with pytest.raises(TypeError, match="incompatible function arguments"):
+            mtl5.vector([ud.posit16(1.0), ud.posit16(2.5)])
+
+    def test_a_zero_d_array_is_refused(self):
+        with pytest.raises(TypeError, match="takes a 1-D array; got 0-D"):
+            mtl5.vector(np.array(ud.posit16(1.0)))
+
+
+class TestCascadeLimbs:
+    @pytest.mark.parametrize("name,limbs", CASCADES.items())
+    def test_matrix_round_trip(self, name, limbs):
+        T = getattr(ud, name)
+        a = (np.arange(1.0, 7.0).astype(T) / np.full(6, 3.0).astype(T)).reshape(2, 3)
+        back = mtl5.matrix(a).to_universal()
+        assert back.shape == (2, 3) and back.dtype == a.dtype
+        np.testing.assert_array_equal(back.view(np.float64), a.view(np.float64))
+
+    @pytest.mark.parametrize("name,limbs", CASCADES.items())
+    def test_every_limb_of_an_mtl5_result(self, name, limbs):
+        """A value MTL5 computes, with every limb non-zero, encodes as
+        universal_dtypes' own arithmetic does, limb for limb."""
+        T = getattr(ud, name)
+        A = mtl5.convert(np.array([[3.0, 0.0], [0.0, 7.0]]), name)
+        b = mtl5.convert(np.array([1.0, 2.0]), name)
+        mine = mtl5.solve(A, b).to_universal().view(np.float64).reshape(2, limbs)
+        theirs = np.array([1.0, 2.0]).astype(T) / np.array([3.0, 7.0]).astype(T)
+        theirs = theirs.view(np.float64).reshape(2, limbs)
+        assert np.all(mine != 0)
+        np.testing.assert_array_equal(mine, theirs)
+
+
+def test_to_universal_without_universal_dtypes(monkeypatch):
+    import sys
+
+    v = mtl5.convert(np.array([1.0]), "posit16")
+    monkeypatch.setitem(sys.modules, "universal_dtypes", None)
+    with pytest.raises(ImportError, match=r"pip install mtl5\[universal\]"):
+        v.to_universal()

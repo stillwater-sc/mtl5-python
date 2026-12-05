@@ -1,27 +1,40 @@
 """pandas ExtensionDtype/ExtensionArray for MTL5 Universal number types.
 
-This module provides pandas extension types backed by MTL5's native
-Universal number arrays (posit, fixpnt, lns, etc.). pandas Series and
-DataFrames can store columns in these types and use standard pandas
-operations (groupby, agg, describe) — internally values are converted
-to float64 at boundaries with the rest of the pandas/NumPy ecosystem.
+This module provides a pandas extension type backed by MTL5's posit16.
+pandas Series and DataFrames can store columns in it and use the standard
+pandas operations: arithmetic and comparisons, reductions (``sum``,
+``mean``, ``std``, ...), ``groupby``/``agg`` and ``describe``.
+
+Values are held as float64, every one exactly representable in posit16
+(or NaN, the missing value). Each operation that makes new values, such as
+arithmetic or a reduction, computes in float64 and rounds the result to
+posit16. Reductions therefore accumulate in float64 and round once, like a
+quire, rather than rounding after every addition.
 
 This is a pure-Python implementation built on the existing MTL5
 DenseVector_* types. It does NOT register the type with NumPy (see
 docs/designs/custom-dtype-feasibility.md for why).
 
-Currently implemented for posit16 as a reference. The pattern extends
-to other Universal types via the _make_extension_dtype factory.
+Only posit16 is implemented, as a reference for the other Universal types.
 """
 
 from __future__ import annotations
 
+import operator
 from typing import Any
 
 import numpy as np
 
 try:
-    from pandas.api.extensions import ExtensionArray, ExtensionDtype, register_extension_dtype
+    import pandas as pd
+    from pandas.api.extensions import (
+        ExtensionArray,
+        ExtensionDtype,
+        no_default,
+        register_extension_dtype,
+    )
+    from pandas.api.indexers import check_array_indexer
+    from pandas.api.types import infer_dtype, is_list_like, pandas_dtype
 
     HAS_PANDAS = True
 except ImportError:
@@ -29,7 +42,25 @@ except ImportError:
 
 import mtl5
 
+
+def _quantize(values: np.ndarray) -> np.ndarray:
+    """Round a 1-D float64 array to posit16 values; NaN and ±inf become NaN."""
+    return np.asarray(mtl5.vector_posit16(values).to_numpy(), dtype=np.float64)
+
+
 if HAS_PANDAS:
+
+    def _as_float64(values) -> np.ndarray:
+        """``values`` as a float64 array, with every pandas missing value as NaN."""
+        if isinstance(values, Posit16Array):
+            return values._data
+        arr = np.asarray(values)
+        if arr.dtype == object:
+            mask = pd.isna(arr)
+            out = np.full(arr.shape, np.nan)
+            out[~mask] = arr[~mask].astype(np.float64)
+            return out
+        return arr.astype(np.float64, copy=False)
 
     @register_extension_dtype
     class Posit16Dtype(ExtensionDtype):
@@ -38,71 +69,123 @@ if HAS_PANDAS:
         name = "posit16"
         type = float
         kind = "f"  # floating
+        na_value = np.nan
         _metadata = ()
+
+        @property
+        def _is_numeric(self) -> bool:
+            # Makes describe() and DataFrame numeric selection treat it as a number.
+            return True
 
         @classmethod
         def construct_array_type(cls):
             return Posit16Array
 
-        @classmethod
-        def construct_from_string(cls, string):
-            if string == cls.name:
-                return cls()
-            raise TypeError(f"Cannot construct Posit16Dtype from '{string}'")
-
         def __repr__(self) -> str:
             return "Posit16Dtype()"
 
-    class Posit16Array(ExtensionArray):
-        """pandas ExtensionArray backed by mtl5.DenseVector_posit16.
+    _REDUCTIONS = {
+        "sum": np.sum,
+        "prod": np.prod,
+        "min": np.min,
+        "max": np.max,
+        "mean": np.mean,
+        "median": np.median,
+    }
 
-        Stores values as float64 internally for fast pandas-side ops, and
-        round-trips through MTL5 posit16 for arithmetic operations that
-        should reflect the limited precision.
+    class Posit16Array(ExtensionArray):
+        """pandas ExtensionArray of posit16 values.
+
+        The values are a float64 array in which every element is a posit16
+        value or NaN (missing). ``Posit16Array(other_posit16_array)`` shares
+        the other array's storage, as ``copy=False`` allows, so a write to
+        one is seen by the other; pass ``copy=True`` for independent arrays.
+        Arrays from slices, ``take``, ``copy`` and arithmetic never share
+        storage with their source, except a basic slice, which is a view, as
+        in NumPy.
         """
+
+        __array_priority__ = 1000  # NumPy defers binary operators to this class
+
+        # pandas 3 marks an array read-only (Index.array, copy-on-write views);
+        # pandas 2 never sets it.
+        _readonly = False
 
         def __init__(self, values, copy: bool = False):
             if isinstance(values, Posit16Array):
                 self._data = values._data.copy() if copy else values._data
-            else:
-                # Convert through mtl5 to enforce posit16 quantization
-                arr = np.asarray(values, dtype=np.float64)
-                if arr.ndim != 1:
-                    raise ValueError("Posit16Array requires 1-D input")
-                vec = mtl5.vector_posit16(arr)
-                self._data = vec.to_numpy().astype(np.float64)
+                return
+            arr = _as_float64(values)
+            if arr.ndim != 1:
+                raise ValueError("Posit16Array requires 1-D input")
+            # _quantize always returns a new array, so copy has nothing to add.
+            self._data = _quantize(arr)
+
+        @classmethod
+        def _from_quantized(cls, data: np.ndarray) -> Posit16Array:
+            """Wrap float64 values that are already posit16 values, without rounding."""
+            obj = cls.__new__(cls)
+            obj._data = data
+            return obj
 
         # ---- Required ExtensionArray API -----------------------------------
         @classmethod
         def _from_sequence(cls, scalars, *, dtype=None, copy=False):
+            if dtype is None and infer_dtype(scalars, skipna=True) == "boolean":
+                # pandas calls this without a dtype to ask whether the values
+                # belong here (Series.combine with a comparison, for one).
+                # Booleans don't; with dtype="posit16" they convert as 0 and 1.
+                raise TypeError("booleans are not posit16 values")
             return cls(scalars, copy=copy)
 
         @classmethod
+        def _from_scalars(cls, scalars, *, dtype):
+            # pandas 3 asks here whether the result of Series.map or
+            # Series.combine is posit16. Only numbers are: booleans from a
+            # comparison, strings and the rest get pandas' own inference.
+            if infer_dtype(scalars, skipna=True) not in (
+                "floating",
+                "integer",
+                "mixed-integer-float",
+            ):
+                raise TypeError("not posit16 values")
+            return cls(scalars)
+
+        def _values_for_factorize(self):
+            return self._data, np.nan
+
+        @classmethod
         def _from_factorized(cls, values, original):
-            return cls(values)
+            return cls._from_quantized(np.asarray(values, dtype=np.float64))
 
         def __getitem__(self, item):
+            if is_list_like(item) or isinstance(item, tuple):
+                item = check_array_indexer(self, item)
             result = self._data[item]
             if np.ndim(result) == 0:
                 return float(result)
-            return type(self)(result)
+            out = type(self)._from_quantized(result)
+            if self._readonly and np.shares_memory(result, self._data):
+                out._readonly = True  # a view of a read-only array stays read-only
+            return out
 
         def __setitem__(self, key, value):
-            # Quantize the value through posit16 before storing
-            if np.isscalar(value):
-                vec = mtl5.vector_posit16(np.array([float(value)]))
-                self._data[key] = vec.to_numpy()[0]
+            if self._readonly:
+                raise ValueError("Cannot modify read-only array")
+            key = check_array_indexer(self, key)
+            if isinstance(value, Posit16Array):
+                self._data[key] = value._data
+                return
+            if not is_list_like(value):
+                value = np.nan if pd.isna(value) else float(value)
+            arr = _as_float64(value)
+            if arr.ndim == 0:
+                self._data[key] = _quantize(arr.reshape(1))[0]
             else:
-                vec = mtl5.vector_posit16(np.asarray(value, dtype=np.float64))
-                self._data[key] = vec.to_numpy()
+                self._data[key] = _quantize(arr.ravel()).reshape(arr.shape)
 
         def __len__(self) -> int:
             return len(self._data)
-
-        def __eq__(self, other):
-            if isinstance(other, Posit16Array):
-                return self._data == other._data
-            return self._data == other
 
         @property
         def dtype(self) -> Posit16Dtype:
@@ -115,61 +198,215 @@ if HAS_PANDAS:
         def isna(self) -> np.ndarray:
             return np.isnan(self._data)
 
+        def duplicated(self, keep="first") -> np.ndarray:
+            return pd.Series(self._data).duplicated(keep=keep).to_numpy()
+
         def take(self, indices, *, allow_fill: bool = False, fill_value: Any = None):
             from pandas.api.extensions import take as pd_take
 
-            if fill_value is None:
+            if fill_value is None or pd.isna(fill_value):
                 fill_value = np.nan
+            else:
+                fill_value = _quantize(np.array([float(fill_value)]))[0]
             result = pd_take(self._data, indices, allow_fill=allow_fill, fill_value=fill_value)
-            return type(self)(result)
+            return type(self)._from_quantized(np.asarray(result, dtype=np.float64))
 
         def copy(self):
-            return type(self)(self._data.copy())
+            return type(self)._from_quantized(self._data.copy())
 
         @classmethod
         def _concat_same_type(cls, to_concat):
-            data = np.concatenate([arr._data for arr in to_concat])
-            return cls(data)
+            return cls._from_quantized(np.concatenate([arr._data for arr in to_concat]))
 
         # ---- Conversion ----------------------------------------------------
+        def _readonly_view(self) -> np.ndarray:
+            view = self._data.view()
+            view.flags.writeable = False
+            return view
+
         def __array__(self, dtype=None, copy=None):
-            if dtype is None or dtype == np.float64:
-                return self._data.copy() if copy else self._data
-            return self._data.astype(dtype, copy=copy if copy is not None else True)
+            # A writable alias would let a caller store a value that is not a
+            # posit16 value, so without a copy the result is read-only.
+            if dtype is None or np.dtype(dtype) == np.float64:
+                return self._data.copy() if copy else self._readonly_view()
+            if copy is False:
+                raise ValueError(f"converting posit16 to {np.dtype(dtype)} needs a copy")
+            return self._data.astype(dtype)
 
-        def to_numpy(self, dtype=None, copy: bool = False, na_value=None):
-            if dtype is None:
-                dtype = np.float64
-            result = self._data.astype(dtype) if dtype != np.float64 else self._data
-            return result.copy() if copy else result
+        def to_numpy(self, dtype=None, copy: bool = False, na_value=no_default):
+            # Always a new array: the caller may write to it.
+            mask = self.isna()
+            if na_value is not no_default and mask.any():
+                if dtype is None and not isinstance(na_value, (float, int, np.number)):
+                    dtype = object
+                result = self._data.astype(dtype if dtype is not None else np.float64)
+                result[mask] = na_value
+                return result
+            return self._data.astype(dtype if dtype is not None else np.float64)
 
-        # ---- Arithmetic via posit16 round-trip ------------------------------
-        def _arith(self, other, op):
-            if isinstance(other, Posit16Array):
-                rhs = other._data
-            elif np.isscalar(other):
-                rhs = float(other)
+        def astype(self, dtype, copy: bool = True):
+            dtype = pandas_dtype(dtype)
+            if isinstance(dtype, Posit16Dtype):
+                return self.copy() if copy else self
+            if isinstance(dtype, np.dtype):
+                return self.to_numpy(dtype=dtype)
+            return super().astype(dtype, copy=copy)
+
+        def value_counts(self, dropna: bool = True):
+            counts = pd.Series(self._data).value_counts(dropna=dropna)
+            index = pd.Index(type(self)._from_quantized(counts.index.to_numpy(np.float64)))
+            return pd.Series(counts.to_numpy(), index=index, name="count")
+
+        # ---- Reductions ------------------------------------------------------
+        def _reduce(self, name: str, *, skipna: bool = True, keepdims: bool = False, **kwargs):
+            data = self._data
+            if skipna:
+                data = data[~np.isnan(data)]
+            if name == "count":
+                return int(np.count_nonzero(~np.isnan(self._data)))
+            if name in ("any", "all"):
+                # NaN is truthy in NumPy, so only skipna=True drops it.
+                result: Any = bool(getattr(np, name)(data != 0))
+                return np.array([result]) if keepdims else result
+            if name in _REDUCTIONS:
+                # An empty sum is 0 and an empty product 1, unless min_count
+                # asks for more values; the other reductions need one.
+                needed = kwargs.get("min_count", 0) if name in ("sum", "prod") else 1
+                value = np.nan if len(data) < needed else float(_REDUCTIONS[name](data))
+            elif name in ("std", "var", "sem"):
+                ddof = kwargs.get("ddof", 1)
+                n = len(data)
+                if n - ddof <= 0:
+                    value = np.nan
+                else:
+                    var = float(np.var(data, ddof=ddof))
+                    value = {
+                        "var": var,
+                        "std": np.sqrt(var),
+                        "sem": np.sqrt(var) / np.sqrt(n),
+                    }[name]
             else:
-                rhs = np.asarray(other, dtype=np.float64)
-            result = op(self._data, rhs)
-            return type(self)(result)
+                raise TypeError(f"posit16 does not support reduction '{name}'")
+            rounded = _quantize(np.array([value]))
+            if keepdims:
+                return type(self)._from_quantized(rounded)
+            return float(rounded[0])
+
+        def _accumulate(self, name: str, *, skipna: bool = True, **kwargs):
+            funcs = {
+                "cumsum": np.cumsum,
+                "cumprod": np.cumprod,
+                "cummin": np.minimum.accumulate,
+                "cummax": np.maximum.accumulate,
+            }
+            if name not in funcs:
+                raise TypeError(f"posit16 does not support accumulation '{name}'")
+            data = self._data
+            mask = np.isnan(data)
+            if skipna and mask.any():
+                # Skip the missing values, as pandas does for float64: they stay NaN.
+                neutral = {"cumsum": 0.0, "cumprod": 1.0, "cummin": np.inf, "cummax": -np.inf}
+                result = funcs[name](np.where(mask, neutral[name], data))
+                result[mask] = np.nan
+            else:
+                result = funcs[name](data)
+            return type(self)._from_quantized(_quantize(np.asarray(result, dtype=np.float64)))
+
+        # ---- Arithmetic and comparisons --------------------------------------
+        def _operand(self, other):
+            if isinstance(other, (pd.Series, pd.Index, pd.DataFrame)):
+                return NotImplemented
+            if isinstance(other, Posit16Array):
+                return other._data
+            return _as_float64(other)
+
+        def _arith(self, other, op):
+            rhs = self._operand(other)
+            if rhs is NotImplemented:
+                return NotImplemented
+            with np.errstate(all="ignore"):
+                result = np.asarray(op(self._data, rhs), dtype=np.float64)
+            if result.ndim != 1:
+                result = np.broadcast_to(result, self._data.shape)
+            return type(self)._from_quantized(_quantize(np.ascontiguousarray(result)))
+
+        def _cmp(self, other, op):
+            rhs = self._operand(other)
+            if rhs is NotImplemented:
+                return NotImplemented
+            return np.asarray(op(self._data, rhs), dtype=bool)
 
         def __add__(self, other):
-            return self._arith(other, np.add)
+            return self._arith(other, operator.add)
+
+        def __radd__(self, other):
+            return self._arith(other, lambda a, b: b + a)
 
         def __sub__(self, other):
-            return self._arith(other, np.subtract)
+            return self._arith(other, operator.sub)
+
+        def __rsub__(self, other):
+            return self._arith(other, lambda a, b: b - a)
 
         def __mul__(self, other):
-            return self._arith(other, np.multiply)
+            return self._arith(other, operator.mul)
+
+        def __rmul__(self, other):
+            return self._arith(other, lambda a, b: b * a)
 
         def __truediv__(self, other):
-            return self._arith(other, np.divide)
+            return self._arith(other, operator.truediv)
 
-        def __repr__(self) -> str:
-            preview = ", ".join(f"{x:.4g}" for x in self._data[:6])
-            ellipsis = ", ..." if len(self._data) > 6 else ""
-            return f"<Posit16Array: [{preview}{ellipsis}], len={len(self._data)}>"
+        def __rtruediv__(self, other):
+            return self._arith(other, lambda a, b: b / a)
+
+        def __floordiv__(self, other):
+            return self._arith(other, operator.floordiv)
+
+        def __rfloordiv__(self, other):
+            return self._arith(other, lambda a, b: b // a)
+
+        def __mod__(self, other):
+            return self._arith(other, operator.mod)
+
+        def __rmod__(self, other):
+            return self._arith(other, lambda a, b: b % a)
+
+        def __pow__(self, other):
+            return self._arith(other, operator.pow)
+
+        def __rpow__(self, other):
+            return self._arith(other, lambda a, b: b**a)
+
+        # Posits are symmetric about zero, so negation and abs are exact.
+        def __neg__(self):
+            return type(self)._from_quantized(-self._data)
+
+        def __pos__(self):
+            return self.copy()
+
+        def __abs__(self):
+            return type(self)._from_quantized(np.abs(self._data))
+
+        def __eq__(self, other):
+            return self._cmp(other, operator.eq)
+
+        def __ne__(self, other):
+            return self._cmp(other, operator.ne)
+
+        def __lt__(self, other):
+            return self._cmp(other, operator.lt)
+
+        def __le__(self, other):
+            return self._cmp(other, operator.le)
+
+        def __gt__(self, other):
+            return self._cmp(other, operator.gt)
+
+        def __ge__(self, other):
+            return self._cmp(other, operator.ge)
+
+        __hash__ = None  # mutable, and __eq__ is elementwise
 
 
 def _ensure_pandas() -> None:
