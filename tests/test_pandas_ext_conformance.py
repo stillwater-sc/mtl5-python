@@ -18,6 +18,10 @@ from pandas.tests.extension.conftest import *  # noqa: E402,F401,F403
 
 import mtl5  # noqa: E402
 
+# pandas 2.0 has no BaseReduceTests (it split them by kind until 2.1).
+if not hasattr(base, "BaseReduceTests"):
+    pytest.skip("the conformance suite needs pandas >= 2.1", allow_module_level=True)
+
 Posit16Array = mtl5.Posit16Array
 Posit16Dtype = mtl5.Posit16Dtype
 

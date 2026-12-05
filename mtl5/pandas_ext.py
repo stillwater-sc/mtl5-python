@@ -116,7 +116,12 @@ if HAS_PANDAS:
 
         def __init__(self, values, copy: bool = False):
             if isinstance(values, Posit16Array):
-                self._data = values._data.copy() if copy else values._data
+                if copy:
+                    self._data = values._data.copy()
+                else:
+                    # Shared storage: a read-only source stays read-only here.
+                    self._data = values._data
+                    self._readonly = values._readonly
                 return
             arr = _as_float64(values)
             if arr.ndim != 1:
@@ -167,6 +172,8 @@ if HAS_PANDAS:
             result = self._data[item]
             if np.ndim(result) == 0:
                 return float(result)
+            if result.ndim != 1:
+                raise IndexError(f"Posit16Array is 1-D; this index gives a {result.ndim}-D result")
             out = type(self)._from_quantized(result)
             if self._readonly and np.shares_memory(result, self._data):
                 out._readonly = True  # a view of a read-only array stays read-only
@@ -322,6 +329,8 @@ if HAS_PANDAS:
             reinterpret: ``"1"`` is not 1.0."""
             if isinstance(other, Posit16Array):
                 return other._data
+            if isinstance(other, np.ndarray) and other.ndim == 0:
+                other = other[()]  # a 0-d array is a scalar, as in __setitem__
             if not is_list_like(other):
                 if isinstance(other, (numbers.Real, np.integer, np.floating)):
                     return np.float64(other)

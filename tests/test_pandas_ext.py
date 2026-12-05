@@ -278,6 +278,13 @@ class TestOperators:
         with pytest.raises(TypeError):
             s + "1"
 
+    def test_zero_d_array_operand_is_a_scalar(self, s):
+        a = s.array
+        for r in (np.array(3.0) / a, a / np.array(3.0)):
+            assert isinstance(r, mtl5.Posit16Array)
+        assert list(a / np.array(3.0)) == list(p16(np.array([1.0, 2.5, 3.0]) / 3))
+        assert list(np.array(3.0) / a) == list(p16(3 / np.array([1.0, 2.5, 3.0])))
+
     def test_numpy_scalar_on_the_left(self, s):
         r = np.float64(2.0) * s.array
         assert isinstance(r, mtl5.Posit16Array)
@@ -359,6 +366,19 @@ class TestAliasing:
         d = Posit16Array(b, copy=True)
         d[0] = 7.0
         assert b[0] == 5.0
+
+    def test_copy_false_keeps_read_only(self, Posit16Array):
+        b = Posit16Array([1.0, 2.0])
+        b._readonly = True  # as pandas 3 marks Index.array
+        with pytest.raises(ValueError, match="read-only"):
+            Posit16Array(b, copy=False)[0] = 5.0
+        c = Posit16Array(b, copy=True)
+        c[0] = 5.0
+        assert b[0] == 1.0
+
+    def test_multidimensional_index_is_refused(self, Posit16Array):
+        with pytest.raises(IndexError, match="1-D"):
+            Posit16Array([1.0, 2.0])[:, None]
 
     def test_slice_is_a_view_others_are_copies(self, Posit16Array):
         b = Posit16Array([1.0, 2.0, 3.0])
