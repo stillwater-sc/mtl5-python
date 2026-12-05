@@ -24,7 +24,8 @@
 #       Files the sweep issue, labelled qa-sweep, with the body read from
 #       stdin. Prints the number, the URL, and whether the label was applied.
 #   gh-sweep.sh close <owner/repo> <number>
-#       Closes the issue as completed, only if it is open, carries the
+#       Closes the issue as completed, only if it is an open issue (not a
+#       pull request, which the issues endpoint also returns), carries the
 #       qa-sweep label, and its body starts with "Swept commit:".
 
 set -euo pipefail
@@ -67,7 +68,9 @@ case $cmd in
         [A-Za-z]*://*) die "read: a URL is not allowed: $a" ;;
       esac
     done
-    exec gh api --method GET "${pre[@]}" "$endpoint" "$@"
+    # ${pre[@]+...}: an empty array is an unbound variable under set -u
+    # before Bash 4.4 (macOS /bin/bash is 3.2).
+    exec gh api --method GET ${pre[@]+"${pre[@]}"} "$endpoint" "$@"
     ;;
   create-label)
     [ $# -eq 1 ] || die "usage: gh-sweep.sh create-label <owner/repo>"
@@ -87,7 +90,8 @@ case $cmd in
     [[ $2 =~ ^[0-9]+$ ]] || die "not an issue number: $2"
     ok=$(gh api --method GET "repos/$1/issues/$2" --jq \
       '.state == "open" and ([.labels[].name] | index("qa-sweep") != null)
-       and ((.body // "") | startswith("Swept commit:"))')
+       and ((.body // "") | startswith("Swept commit:"))
+       and .pull_request == null')
     [ "$ok" = "true" ] || die "issue $2 is not an open qa-sweep issue; not closed"
     exec gh api --method PATCH "repos/$1/issues/$2" -f state=closed \
       -f state_reason=completed --jq '.state'

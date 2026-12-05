@@ -2,10 +2,10 @@
 name: qa-sweep
 description: Daily QA sweep of a C++ or Python repository. Builds and runs the tests, reviews the commits since the last sweep, takes a deep pass over one area in rotation (with sanitizers), and files the findings as one GitHub issue labelled qa-sweep. Reads the repository's .claude/qa-sweep.md for everything repo-specific. Meant for a scheduled run; read-only on the code.
 disable-model-invocation: true
-allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(.claude/skills/qa-sweep/gh-sweep.sh *) Bash(date *) Bash(nproc) Bash(mkdir *)
+allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash("${CLAUDE_SKILL_DIR}/gh-sweep.sh" *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at 2d83e48 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at a1f58eb by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 # Daily QA sweep
 
@@ -42,9 +42,10 @@ If the file is missing, file no issue. Report that the repository has no
   label if it is missing. The `allowed-tools` above pre-approve the read-only
   `git` subcommands and `gh-sweep.sh`; they don't block anything else, so
   these rules still apply.
-- **GitHub only through `gh-sweep.sh`**, the script beside this file
-  (`.claude/skills/qa-sweep/gh-sweep.sh` in a repository's copy, which the commands below use; run
-  from the repository root). Its `read` makes REST GET requests and refuses
+- **GitHub only through `gh-sweep.sh`**, the script beside this file:
+  `"${CLAUDE_SKILL_DIR}/gh-sweep.sh"`, which Claude Code resolves to this
+  skill's directory in a repository copy (`.claude/skills/qa-sweep/`) and
+  in the plugin alike. Its `read` makes REST GET requests and refuses
   anything that could write; `create-label`, `file` and `close` are the
   sweep's only writes, and `close` closes only an open `qa-sweep` issue.
   Don't call `gh api` directly: no pattern on it can tell a read from a
@@ -67,7 +68,7 @@ If the file is missing, file no issue. Report that the repository has no
 ```bash
 date -u +%F                         # the sweep's date
 git rev-parse HEAD                  # the commit being swept
-.claude/skills/qa-sweep/gh-sweep.sh read --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
   --jq '.[] | select(.pull_request | not) | {number, body}' | head -n 1
 ```
 
@@ -145,10 +146,10 @@ rebuild or reinstall to do this.
 ## 6. Drop what is already reported
 
 ```bash
-.claude/skills/qa-sweep/gh-sweep.sh read --paginate \
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate \
   'repos/<repo>/issues?labels=qa-sweep&state=open&per_page=100' \
   --jq '.[] | select(.pull_request | not) | {number, title, body}'
-.claude/skills/qa-sweep/gh-sweep.sh read --paginate 'repos/<repo>/issues?state=open&per_page=100' \
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate 'repos/<repo>/issues?state=open&per_page=100' \
   --jq '.[] | select(.pull_request | not) | {number, title}'
 ```
 
@@ -156,7 +157,7 @@ Then, for each finding, search the open issues' titles and bodies for its
 file, function or symptom:
 
 ```bash
-.claude/skills/qa-sweep/gh-sweep.sh read --paginate search/issues -f per_page=100 \
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate search/issues -f per_page=100 \
   -f q='repo:<repo> is:issue is:open <file or symbol> in:title,body' \
   --jq '{total_count, incomplete_results}, (.items[] | {number, title, body})'
 ```
@@ -180,8 +181,8 @@ Leave out a finding that an open issue already reports. Mention it under
 Create the label if it doesn't exist:
 
 ```bash
-.claude/skills/qa-sweep/gh-sweep.sh read repos/<repo>/labels/qa-sweep --jq .name   # a 404 if it is missing
-.claude/skills/qa-sweep/gh-sweep.sh create-label <repo>
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" read repos/<repo>/labels/qa-sweep --jq .name   # a 404 if it is missing
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" create-label <repo>
 ```
 
 File one issue, titled `QA sweep YYYY-MM-DD: <area>`, labelled `qa-sweep`,
@@ -214,7 +215,7 @@ File it with the body on standard input, so nothing is written to the
 checkout:
 
 ```bash
-.claude/skills/qa-sweep/gh-sweep.sh file <repo> "QA sweep YYYY-MM-DD: <area>" <<'BODY'
+"${CLAUDE_SKILL_DIR}/gh-sweep.sh" file <repo> "QA sweep YYYY-MM-DD: <area>" <<'BODY'
 <the body above>
 BODY
 ```
@@ -227,7 +228,7 @@ output, with the issue's URL, as a failure to file.
 
 Leave out a section with no entries. If the sweep found nothing, still file
 the issue, saying so, and close it right away:
-`.claude/skills/qa-sweep/gh-sweep.sh close <repo> <n>`. The closed issue keeps
+`"${CLAUDE_SKILL_DIR}/gh-sweep.sh" close <repo> <n>`. The closed issue keeps
 the `Swept commit` line for the next sweep, without adding an open issue.
 
 If the issue can't be filed (`gh` not logged in, no network, a refused
