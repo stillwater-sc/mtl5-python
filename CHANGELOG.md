@@ -2239,6 +2239,52 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.1 (2026-12-05)
+
+### Bug Fixes
+
+- Multigrid checks, refinement and float32 Krylov defaults, sparse_vector build (#223)
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+- Multigrid shape and parameter checks, refinement and Krylov defaults
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+- **mixed**: A backward error whose denominator overflows is not 0
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+- **mixed**: Compute the backward error on scaled copies, always
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+### Chores
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #4
+  ([#221](https://github.com/stillwater-sc/mtl5-python/pull/221),
+  [`0552f31`](https://github.com/stillwater-sc/mtl5-python/commit/0552f311bf13ffbdd9d606aa0eee0e0ef637a56d))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #5
+  ([#221](https://github.com/stillwater-sc/mtl5-python/pull/221),
+  [`0552f31`](https://github.com/stillwater-sc/mtl5-python/commit/0552f311bf13ffbdd9d606aa0eee0e0ef637a56d))
+
+- **qa**: Set up the daily QA sweep ([#220](https://github.com/stillwater-sc/mtl5-python/pull/220),
+  [`64d42be`](https://github.com/stillwater-sc/mtl5-python/commit/64d42be821ad820cdd73c07257a1805b81acbae3))
+
+### Documentation
+
+- **mixed**: The backward-error bound is normwise; test repeat order
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+### Testing
+
+- **mixed**: Backward-error comparisons accept no absolute slack
+  ([#226](https://github.com/stillwater-sc/mtl5-python/pull/226),
+  [`f29d3de`](https://github.com/stillwater-sc/mtl5-python/commit/f29d3de2464f10881a01d0f423d8f7e65ef0f754))
+
+
 ## v5.27.1 (2026-12-01)
 
 ### Bug Fixes
