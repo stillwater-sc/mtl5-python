@@ -318,18 +318,49 @@ def _state_without_placement(con, run_id: str) -> str:
     return state_class(dict(fields or {}), placement=False)
 
 
+def _wanted_set(wanted: Sequence[str]) -> frozenset[str]:
+    """``wanted`` as :func:`_matches` compares it: without trailing slashes."""
+    return frozenset(w.rstrip("/") for w in wanted)
+
+
+def _matches_set(entry_id: str, want: frozenset[str]) -> bool:
+    """:func:`_matches` against a prepared :func:`_wanted_set`.
+
+    ``e == w or e.startswith(w + "/")`` holds exactly when ``w`` is one of
+    ``e``'s prefixes by whole segments, so each id is checked by looking up
+    its few prefixes instead of comparing it with every wanted entry.
+    """
+    if not isinstance(entry_id, str):
+        return False
+    without_area = entry_id.split("/", 1)[1] if "/" in entry_id else entry_id
+    for e in (entry_id, without_area):
+        parts = e.split("/")
+        if any("/".join(parts[:k]) in want for k in range(1, len(parts) + 1)):
+            return True
+    return False
+
+
 def _matches(entry_id: str, wanted: Sequence[str]) -> bool:
     """Whether ``entry_id`` is one of ``wanted`` or under one, by whole segments.
 
     The area may be left out: ``"gemm/f64"`` matches ``blas3/gemm/f64/...``.
     """
-    without_area = entry_id.split("/", 1)[1] if "/" in entry_id else entry_id
-    for w in wanted:
-        w = w.rstrip("/")
-        for e in (entry_id, without_area):
-            if e == w or e.startswith(w + "/"):
-                return True
-    return False
+    return _matches_set(entry_id, _wanted_set(wanted))
+
+
+def _match_mask(entry_ids, wanted: Sequence[str]):
+    """:func:`_matches` over a Series of entry ids, as a boolean Series.
+
+    The wanted set is built once and each distinct id is checked once, so the
+    cost is linear in the rows plus the entries. Mapping :func:`_matches` per
+    row compared every row with every wanted entry (#224): 4-7 s for the 13.5k
+    rows and ~4500 entries of one ``tracking_trends`` call.
+    """
+    want = _wanted_set(wanted)
+    hit = {e: _matches_set(e, want) for e in entry_ids.unique()}
+    # As bool: an empty frame maps to an empty object Series, which as an
+    # indexer selects columns, not rows.
+    return entry_ids.map(hit).astype(bool)
 
 
 def thread_scaling(
@@ -413,9 +444,7 @@ def thread_scaling(
         ).df()
     df = res.merge(chosen, on="run_id")
     if entries is not None:
-        # As bool: an empty frame maps to an empty object Series, which as an
-        # indexer selects columns, not rows.
-        df = df[df["entry_id"].map(lambda e: _matches(e, entries)).astype(bool)]
+        df = df[_match_mask(df["entry_id"], entries)]
     base = df[df["threads"] == 1].set_index("entry_id")["median_s"]
     df = df[df["entry_id"].isin(base.index)].copy()
     df["speedup"] = df["entry_id"].map(base) / df["median_s"]
@@ -519,8 +548,27 @@ def _session_of(path: str) -> str:
     return parts[-2] if len(parts) >= 2 else ""
 
 
+def _latest_first(df):
+    """``df`` ordered latest run first: by run time, then run id, as a tiebreak
+    that does not depend on the order a query returned the rows in."""
+    return df.sort_values(["run_timestamp", "run_id"], ascending=[False, True], na_position="last")
+
+
 def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
-    """Each machine's runs of ``labels`` at one commit, with their sessions."""
+    """Each machine's runs of ``labels`` at one commit, with their sessions.
+
+    A machine (``_origin``) is a fingerprint, not a ``machine`` label: two
+    boxes given one label stay two machines (#224). A run whose sidecar names
+    no hardware and no host has the empty identity's fingerprint, which every
+    such run shares, so its machine is the directory holding its sessions
+    instead, as :func:`sweep_gap` does: one such directory's newer commit
+    must not drop another's runs. A run's ``machine`` is its label, or its
+    directory, or else its fingerprint; a label two machines share gets the
+    fingerprint (or that directory) appended, so the two never pool in one
+    row. ``_dir`` is the run's directory, which pairs runs into a session.
+    """
+    import posixpath
+
     import pandas as pd
 
     runs = _named_code(
@@ -539,14 +587,21 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     )
     if commit is not None:
         runs = runs[runs["git_commit"].map(lambda c: c.startswith(commit)).astype(bool)]
+    from .sysinfo import machine_fingerprint
+
+    nobody = machine_fingerprint({})
+    parent = runs["path"].map(lambda p: posixpath.dirname(posixpath.dirname(p)))
+    unidentified = runs["machine_fingerprint"] == nobody
+    runs = runs.assign(
+        _origin=runs["machine_fingerprint"].where(~unidentified, "unidentified:" + parent),
+        _where=runs["machine_fingerprint"].where(~unidentified, parent),
+    )
     picked = []
-    for _, group in runs.groupby("machine", sort=True):
+    for _, group in runs.groupby("_origin", sort=True):
         refs = group[group["label"] == reference]
         if refs.empty:
             continue
-        latest = refs.sort_values(
-            ["run_timestamp", "run_id"], ascending=[False, True], na_position="last"
-        ).iloc[0]
+        latest = _latest_first(refs).iloc[0]
         picked.append(group[group["git_commit"] == latest["git_commit"]])
     if not picked:
         what = [f"machine={machine!r}"] if machine is not None else []
@@ -560,8 +615,43 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
             + f"; machines: {', '.join(_machines(con, tiers)) or 'none'}"
         )  # fmt: skip
     runs = pd.concat(picked).reset_index(drop=True)
+    named = runs["machine"].notna() & (runs["machine"] != "")
+    runs["machine"] = runs["machine"].where(named, runs["machine_fingerprint"])
+    # Until every name is one machine's: a label can itself read like a
+    # renamed one ("box [fp]"), so one round of suffixes may collide again.
+    for _ in range(len(runs)):
+        shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
+        if not shared.any():
+            break
+        runs.loc[shared, "machine"] = (
+            runs.loc[shared, "machine"] + " [" + runs.loc[shared, "_where"] + "]"
+        )
+    runs = runs.drop(columns=["_where"])
     runs["session"] = runs["path"].map(_session_of)
+    runs["_dir"] = runs["path"].map(posixpath.dirname)
     return runs
+
+
+def _one_run_per_build(runs):
+    """Refuse a session holding two runs of one label at one thread count.
+
+    The reference used to be whichever such run the query returned first, and
+    two MTL5 runs of one label were pooled into the median as though they were
+    two sessions (#224). A run's time is its directory's, so the runs of one
+    session tie, and neither can be taken as the current one.
+    """
+    key = ["_origin", "threads", "_dir", "label"]
+    dup = runs[runs.duplicated(key, keep=False)]
+    if dup.empty:
+        return
+    first = dup.sort_values([*key, "path"]).iloc[0]
+    same = dup[(dup[key] == first[key]).all(axis=1)]
+    raise LookupError(
+        f"session {first['_dir']!r} of {first['machine']!r} has {len(same)} {first['label']!r} "
+        f"runs at threads={first['threads']}: {', '.join(sorted(same['path']))}. A session "
+        "holds one run of each build, and their times, which are the directory's, cannot "
+        "tell which is current; remove the others from the tree, or ingest a copy without them"
+    )
 
 
 def _gap_results(con, run_ids):
@@ -621,12 +711,22 @@ def vendor_gap(
     or the one ``commit`` starts. Only runs with a recorded commit and a
     clean tree are read. The provenance columns are the latest session's
     MTL5 run.
+
+    A machine is a fingerprint: two boxes given one ``machine`` label are two
+    machines, and their rows' ``machine`` gets the fingerprint appended. A
+    session is one directory of one machine, and it is the unit of
+    comparability: its runs share the machine state (``state_class``) by how
+    MTL5's driver takes them, and differ in ``build_config``, which is the
+    point. A session holding two runs of one label at one thread count is
+    refused: a run's time is its directory's, so nothing tells which of the
+    two is current.
     """
     import pandas as pd
 
     labels = list(dict.fromkeys([*mtl5, reference]))
     with _Db(db) as con:
         runs = _gap_runs(con, machine, threads, commit, labels, reference, tiers)
+        _one_run_per_build(runs)
         res = _gap_results(con, runs["run_id"])
     rows = []
 
@@ -639,11 +739,12 @@ def vendor_gap(
                 "mtl5": mtl5_name, "reference": ref_name,
                 "area": area, "op": op, "reference_op": r_op, "dtype": dtype, "shape": shape,
                 "mtl5_s": t_m, "reference_s": t_r,
-                "session": run["session"], "run_id": run["run_id"],
+                "session": run["session"], "_dir": run["_dir"], "run_id": run["run_id"],
+                "_origin": run["_origin"],
             }
         )  # fmt: skip
 
-    for _, group in runs.groupby(["machine", "threads", "session"], sort=True):
+    for _, group in runs.groupby(["_origin", "threads", "_dir"], sort=True):
         refs = group[group["label"] == reference]
         if not refs.empty:
             ref = refs.iloc[0]
@@ -677,16 +778,17 @@ def vendor_gap(
         return pd.DataFrame(columns=cols)
     df = pd.DataFrame(rows)
     df["pct"] = 100.0 * df["reference_s"] / df["mtl5_s"]
-    df = df.sort_values("session")
+    df = df.sort_values(["session", "run_id"])
     out = (
-        df.groupby(_GAP_KEY, dropna=False, sort=True)
+        # The machine's identity, not only its name, so two machines never pool.
+        df.groupby([*_GAP_KEY, "_origin"], dropna=False, sort=True)
         .agg(
             pct=("pct", "median"),
             pct_lo=("pct", "min"),
             pct_hi=("pct", "max"),
             mtl5_s=("mtl5_s", "median"),
             reference_s=("reference_s", "median"),
-            sessions=("session", "nunique"),
+            sessions=("_dir", "nunique"),
             run_id=("run_id", "last"),
         )
         .reset_index()
@@ -1069,7 +1171,7 @@ def cross_machine(
             """,
             [list(runs["run_id"])],
         ).df()
-    res = res[res["entry_id"].map(lambda e: _matches(e, entries)).astype(bool)]
+    res = res[_match_mask(res["entry_id"], entries)]
     df = res.merge(runs, on="run_id")
     df["metric"] = metric
     df["unit"] = METRICS[metric]
@@ -1135,7 +1237,7 @@ def trend(
             f"no complete run of {machine!r} with label={label!r} and threads={threads}; "
             f"machines: {', '.join(known) or 'none'}"
         )
-    df = df[df["entry_id"].map(lambda e: _matches(e, entries)).astype(bool)]
+    df = df[_match_mask(df["entry_id"], entries)]
     df["metric"] = metric
     df["unit"] = METRICS[metric]
     return df.reset_index(drop=True)
