@@ -2310,6 +2310,37 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.4 (2026-12-05)
+
+### Bug Fixes
+
+- **pandas**: Compare non-number operands as float64 does
+  ([#236](https://github.com/stillwater-sc/mtl5-python/pull/236),
+  [`5154526`](https://github.com/stillwater-sc/mtl5-python/commit/5154526d7bc6508aa33ffc0a8c15afbd34debe95))
+
+- **pandas**: Posit16Array reductions, operators, NA, aliasing; interop tests
+  ([#236](https://github.com/stillwater-sc/mtl5-python/pull/236),
+  [`5154526`](https://github.com/stillwater-sc/mtl5-python/commit/5154526d7bc6508aa33ffc0a8c15afbd34debe95))
+
+- **pandas**: Posit16Array reductions, operators, NA, aliasing; interop tests (#234)
+  ([#236](https://github.com/stillwater-sc/mtl5-python/pull/236),
+  [`5154526`](https://github.com/stillwater-sc/mtl5-python/commit/5154526d7bc6508aa33ffc0a8c15afbd34debe95))
+
+- **pandas**: Read-only through copy=False, 1-D results, 0-d operands; pandas 2.0
+  ([#236](https://github.com/stillwater-sc/mtl5-python/pull/236),
+  [`5154526`](https://github.com/stillwater-sc/mtl5-python/commit/5154526d7bc6508aa33ffc0a8c15afbd34debe95))
+
+- **pandas**: Value_counts(sort=False) keeps encounter order
+  ([#236](https://github.com/stillwater-sc/mtl5-python/pull/236),
+  [`5154526`](https://github.com/stillwater-sc/mtl5-python/commit/5154526d7bc6508aa33ffc0a8c15afbd34debe95))
+
+### Documentation
+
+- Session log and CHANGELOG for #231 (#225), claude-plugins #8
+  ([#232](https://github.com/stillwater-sc/mtl5-python/pull/232),
+  [`18a9d53`](https://github.com/stillwater-sc/mtl5-python/commit/18a9d53ce16f2cc358661325de0808050aec88e8))
+
+
 ## v5.28.3 (2026-12-05)
 
 ### Bug Fixes
