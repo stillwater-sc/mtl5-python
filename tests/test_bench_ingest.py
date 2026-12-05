@@ -1262,3 +1262,34 @@ class TestTrackingReports:
         assert _status(report, TRACK).status == "removed"
         assert _scalar(con, "SELECT count(*) FROM current_tracking") == 0
         con.close()
+
+
+class TestInferredVersionDates:
+    """A result written before MTL5 5.26 carries no definition version; it
+    gets its entry's version on the run's date (#224's regression gap)."""
+
+    SYMV = {"area": "blas2", "op": "symv", "dtype": "f64"}
+
+    def test_a_run_with_no_date_is_taken_as_current(self):
+        from mtl5.bench.ingest import _inferred_version
+
+        assert _inferred_version(self.SYMV, None) == 2
+
+    def test_the_change_applies_from_its_day(self):
+        from datetime import datetime, timedelta
+
+        from mtl5.bench.ingest import _inferred_version
+
+        day = datetime(2026, 11, 8)
+        assert _inferred_version(self.SYMV, day) == 2
+        assert _inferred_version(self.SYMV, day + timedelta(hours=23, minutes=59)) == 2
+        assert _inferred_version(self.SYMV, day - timedelta(seconds=1)) == 1
+
+    def test_an_entry_never_redefined_is_version_one(self):
+        from datetime import datetime
+
+        from mtl5.bench.ingest import _inferred_version
+
+        gemm = {"area": "blas3", "op": "gemm", "dtype": "f64"}
+        assert _inferred_version(gemm, None) == 1
+        assert _inferred_version(gemm, datetime(2030, 1, 1)) == 1
