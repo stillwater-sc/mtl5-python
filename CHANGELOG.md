@@ -15,6 +15,25 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **Refinement reports `converged` by default** (#223, #226).
+  `mixed.lu_iterative_refine` and every `mixed.iterative_refine` default to
+  `rel_tol=None`. MTL5 reads the old default, 0, as "no test", so every solve
+  reported `converged=False`, a solved system and a diverged one alike. With
+  `None` (or 0), refinement still runs until it stops improving. `converged`
+  now means the normwise backward error ‖r‖/(‖A‖‖x‖+‖b‖) is at most float64
+  epsilon, and `info` gains `backward_error`. A `rel_tol` above 0 keeps
+  MTL5's stopping test and meaning.
+  - **Why not a tolerance on ‖r‖/‖b‖:** its floor grows with ‖A‖‖x‖/‖b‖.
+    Measured at n = 50 to 500 with cond ≈ 1e2, the working type's epsilon
+    stopped f32 refinement at 6e-9 instead of 3e-14. float64's epsilon was
+    out of reach even for a fully refined f64 solve (2e-15). The backward
+    error of those solves is 1e-17 to 4e-17.
+- **float32 Krylov solves default to `rtol` = √eps ≈ 3.5e-4** (#223, #226).
+  float64 keeps 1e-10. float32 stalls near cond(A)·eps, and at 1e-10 six of
+  the eight solvers the QA sweep tried ran to `maxiter` on a system they had
+  solved. `mtl5.sparse.default_rtol()` reports the value. An explicit `rtol`
+  is used as given.
+
 - **MTL5 pinned to v5.28.0** (was v5.27.0), and the package version set to
   5.28.0, since its minor tracks MTL5's. The `find_package` floor stays at
   5.27.0: no binding needs anything new from 5.28.0, and no binding source
@@ -924,6 +943,29 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **`mg.galerkin` wrote past its output** when P had more columns than R has
+  rows (#223, #226). It checked only that the shapes chain. It now also
+  requires A square and `P.num_cols == R.num_rows`.
+- **Smoother parameters are checked** (#223, #226). SOR `omega` outside
+  (0, 2), where the iterates grow every sweep, and negative `nu_pre` or
+  `nu_post` are refused.
+- **Multigrid builds each smoother once per level**, not once per sweep
+  (#223, #226). Construction costs about two thirds of a sweep (2.7 ms
+  against 4.3 ms at n = 2^20). A V-cycle there went from 170 to 159 ms.
+- **`lu_iterative_refine` takes every `mtl5.dtypes()` entry** as its working
+  precision (#223, #226). cfloat32, takum16/32 and the cascades were refused.
+- **Refinement refuses non-finite input and raises on a non-finite solution**
+  (#223, #226). NaN in b returned an all-NaN x with `rel_residual` 0.0, and
+  an fp8 factor that overflowed returned NaN with no error.
+- **`mixed.backward_error` never reads 0 by accident** (#226). MTL5's
+  `normwise_backward_error` drops a NaN through `std::max`, and turns a
+  denominator that overflows, or a product that underflows, into 0. The
+  dense and sparse bindings now share a helper that works on copies scaled by
+  powers of two and returns NaN for non-finite input.
+- **`sparse_vector()` from unsorted indices is no longer O(k²)** (#223,
+  #226). The entries are sorted first, so the sorted storage only appends:
+  0.52 s to 0.02 s at k = 1e5. Repeats keep their input order.
 
 - **The stability and componentwise notebooks measure errors with the
   residual in quad-double** (for #166).
