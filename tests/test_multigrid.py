@@ -111,6 +111,33 @@ class TestSmoothers:
         with pytest.raises(ValueError, match="sweeps"):
             g.smooth(A, mtl5.vector(np.zeros(7)), mtl5.vector(np.ones(7)), sweeps=0)
 
+    @pytest.mark.parametrize("kind", ["sor", "backward_sor", "symmetric_sor"])
+    @pytest.mark.parametrize("omega", [0.0, 2.0, 2.5, -0.5, float("nan")])
+    def test_sor_omega_outside_0_2_is_refused(self, kind, omega):
+        """#223: omega=2.5 was accepted and the iterates grew every sweep."""
+        A = ms.from_scipy(poisson1d(15))
+        with pytest.raises(ValueError, match="0 < omega < 2"):
+            g.smooth(A, mtl5.vector(np.zeros(15)), mtl5.vector(np.ones(15)), kind=kind, omega=omega)
+
+    def test_omega_is_ignored_by_non_sor_smoothers(self):
+        A = ms.from_scipy(poisson1d(15))
+        x = g.smooth(
+            A, mtl5.vector(np.zeros(15)), mtl5.vector(np.ones(15)), kind="jacobi", omega=2.5
+        )
+        assert np.all(np.isfinite(x.to_numpy()))
+
+    @pytest.mark.parametrize("sweeps", [0, -1])
+    def test_non_positive_sweeps_are_refused(self, sweeps):
+        A = ms.from_scipy(poisson1d(15))
+        with pytest.raises(ValueError, match="sweeps"):
+            g.smooth(A, mtl5.vector(np.zeros(15)), mtl5.vector(np.ones(15)), sweeps=sweeps)
+
+    @pytest.mark.parametrize("kind", SMOOTHERS)
+    def test_zero_diagonal_is_refused(self, kind):
+        A = ms.from_scipy(sp.csr_matrix(np.array([[0.0, 1.0], [1.0, 2.0]])))
+        with pytest.raises(Exception, match="(?i)diagonal"):
+            g.smooth(A, mtl5.vector(np.zeros(2)), mtl5.vector(np.ones(2)), kind=kind)
+
     def test_smoothers_are_listed(self):
         assert sorted(g.smoothers()) == sorted(SMOOTHERS)
 
@@ -171,6 +198,24 @@ class TestGalerkin:
                 ms.from_scipy(poisson1d(31)),
                 g.make_prolongation_1d(31),
             )
+
+    def test_p_wider_than_r_is_tall_is_refused(self):
+        """#223: R 3x7, A 7x7, P 7x5 chained, and the 3x3 result and row
+        buffer were indexed by P's 5 columns: a heap overflow."""
+        rng = np.random.default_rng(1)
+        R = ms.from_scipy(sp.csr_matrix(rng.standard_normal((3, 7))))
+        A = ms.from_scipy(sp.csr_matrix(rng.standard_normal((7, 7))))
+        P = ms.from_scipy(sp.csr_matrix(rng.standard_normal((7, 5))))
+        with pytest.raises(ValueError, match="P 7x5"):
+            g.galerkin(R, A, P)
+
+    def test_non_square_a_is_refused(self):
+        rng = np.random.default_rng(2)
+        R = ms.from_scipy(sp.csr_matrix(rng.standard_normal((3, 7))))
+        A = ms.from_scipy(sp.csr_matrix(rng.standard_normal((7, 6))))
+        P = ms.from_scipy(sp.csr_matrix(rng.standard_normal((6, 3))))
+        with pytest.raises(ValueError, match="A 7x6"):
+            g.galerkin(R, A, P)
 
 
 class TestMultigridConverges:
@@ -320,6 +365,29 @@ class TestRejections:
         """Not on the first cycle, which would be a confusing place to learn."""
         with pytest.raises(ValueError, match="unknown smoother"):
             g.multigrid_1d(ms.from_scipy(poisson1d(63)), smoother="chebyshev")
+
+    @pytest.mark.parametrize("pre, post", [(-1, 2), (2, -1)])
+    def test_negative_smoothing_steps(self, pre, post):
+        """#223: nu_pre=-1 built a hierarchy."""
+        with pytest.raises(ValueError, match="nu_pre and nu_post"):
+            g.multigrid_1d(ms.from_scipy(poisson1d(15)), nu_pre=pre, nu_post=post)
+
+    def test_zero_smoothing_steps_on_one_side_are_allowed(self):
+        M = g.multigrid_1d(ms.from_scipy(poisson1d(63)), nu_pre=0, nu_post=2)
+        b = np.ones(63)
+        x = M.vcycle(mtl5.vector(np.zeros(63)), mtl5.vector(b), cycles=5).to_numpy()
+        assert residual(poisson1d(63), x, b) < residual(poisson1d(63), np.zeros(63), b)
+
+    def test_sor_omega_is_checked_at_build_time(self):
+        with pytest.raises(ValueError, match="0 < omega < 2"):
+            g.multigrid_1d(ms.from_scipy(poisson1d(63)), smoother="sor", omega=2.5)
+
+    @pytest.mark.parametrize("cycles", [0, -1])
+    def test_non_positive_cycles(self, cycles):
+        M = g.multigrid_1d(ms.from_scipy(poisson1d(63)))
+        for run in (M.vcycle, M.wcycle):
+            with pytest.raises(ValueError, match="cycles"):
+                run(mtl5.vector(np.zeros(63)), mtl5.vector(np.ones(63)), cycles=cycles)
 
     def test_mismatched_vector(self):
         M = g.multigrid_1d(ms.from_scipy(poisson1d(63)))

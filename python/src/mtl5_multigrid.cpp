@@ -5,9 +5,10 @@
 // **Smoothers** are seven class templates upstream (jacobi, gauss_seidel and
 // sor, each of the latter two with backward and symmetric variants). They share
 // one interface -- `x = M(x, b)`, a relaxation sweep in place -- so they are
-// bound as a single `smooth(A, x, b, kind=...)` rather than seven classes. A
-// smoother has no state worth keeping between calls: it is rebuilt from A each
-// time, which is what the upstream constructors do anyway.
+// bound as a single `smooth(A, x, b, kind=...)` rather than seven classes.
+// Construction scans A for its diagonal, which costs about two thirds of a
+// sweep (2.7 ms against 4.3 ms at n = 2^20), so a smoother is built once per
+// smooth() call and once per level per cycle call, never per sweep (#223).
 //
 // **Grid transfer** is bound as-is, plus a `galerkin(R, A, P)` that upstream
 // does not provide. Building the coarse operator is what multigrid's own
@@ -44,6 +45,8 @@
 #include <mtl/operation/mult.hpp>
 
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -62,25 +65,58 @@ const char* const kSmootherHelp =
     "valid smoothers: 'jacobi', 'gauss_seidel', 'backward_gauss_seidel', "
     "'symmetric_gauss_seidel', 'sor', 'backward_sor', 'symmetric_sor'";
 
+bool is_sor_family(const std::string& kind) {
+    return kind == "sor" || kind == "backward_sor" || kind == "symmetric_sor";
+}
+
+/// Refuse parameters the smoothers would accept and then diverge on. SOR
+/// converges only for 0 < omega < 2 (Kahan), and outside it the iterates grow
+/// with every sweep instead of failing. Called before the GIL is released.
+void check_omega(const std::string& kind, double omega) {
+    if (is_sor_family(kind) && !(omega > 0.0 && omega < 2.0))
+        throw std::invalid_argument(
+            "'" + kind + "' needs 0 < omega < 2, got " + std::to_string(omega));
+}
+
+/// One relaxation sweep, in place on x.
+using SmoothFn = std::function<void(Vec&, const Vec&)>;
+
+/// Build the named smoother for A once. The result is copyable, as
+/// mg::multigrid needs (it copies what the factory returns), and its copies
+/// share one smoother. It keeps a reference to A, which must outlive it.
+SmoothFn make_smoother(const std::string& kind, const SMat& A, double omega) {
+    auto wrap = [](auto ptr) -> SmoothFn {
+        return [ptr](Vec& x, const Vec& b) { (*ptr)(x, b); };
+    };
+    if (kind == "jacobi")                 return wrap(std::make_shared<sm::jacobi<SMat>>(A));
+    if (kind == "gauss_seidel")           return wrap(std::make_shared<sm::gauss_seidel<SMat>>(A));
+    if (kind == "backward_gauss_seidel")  return wrap(std::make_shared<sm::backward_gauss_seidel<SMat>>(A));
+    if (kind == "symmetric_gauss_seidel") return wrap(std::make_shared<sm::symmetric_gauss_seidel<SMat>>(A));
+    if (kind == "sor")                    return wrap(std::make_shared<sm::sor<SMat>>(A, omega));
+    if (kind == "backward_sor")           return wrap(std::make_shared<sm::backward_sor<SMat>>(A, omega));
+    if (kind == "symmetric_sor")          return wrap(std::make_shared<sm::symmetric_sor<SMat>>(A, omega));
+    throw std::invalid_argument("unknown smoother '" + kind + "'; " + kSmootherHelp);
+}
+
 /// Run `sweeps` relaxation sweeps of the named smoother, in place on x.
 void apply_smoother(const std::string& kind, const SMat& A, Vec& x, const Vec& b,
                     int sweeps, double omega) {
-    auto run = [&](auto&& s) { for (int i = 0; i < sweeps; ++i) s(x, b); };
-    if (kind == "jacobi")                 { sm::jacobi<SMat> s(A);                   run(s); }
-    else if (kind == "gauss_seidel")      { sm::gauss_seidel<SMat> s(A);             run(s); }
-    else if (kind == "backward_gauss_seidel") { sm::backward_gauss_seidel<SMat> s(A); run(s); }
-    else if (kind == "symmetric_gauss_seidel"){ sm::symmetric_gauss_seidel<SMat> s(A); run(s); }
-    else if (kind == "sor")               { sm::sor<SMat> s(A, omega);               run(s); }
-    else if (kind == "backward_sor")      { sm::backward_sor<SMat> s(A, omega);      run(s); }
-    else if (kind == "symmetric_sor")     { sm::symmetric_sor<SMat> s(A, omega);     run(s); }
-    else throw std::invalid_argument("unknown smoother '" + kind + "'; " + kSmootherHelp);
+    const SmoothFn s = make_smoother(kind, A, omega);
+    for (int i = 0; i < sweeps; ++i) s(x, b);
 }
 
 /// Sparse triple product R * A * P, formed without a dense intermediate.
 SMat galerkin(const SMat& R, const SMat& A, const SMat& P) {
-    if (R.num_cols() != A.num_rows() || A.num_cols() != P.num_rows())
+    // All four conditions, not just the chaining ones: the result and the row
+    // buffer below are nc x nc, indexed by P's column indices, so a P with
+    // more columns than R has rows wrote past both.
+    if (A.num_rows() != A.num_cols() || R.num_cols() != A.num_rows() ||
+        A.num_cols() != P.num_rows() || P.num_cols() != R.num_rows())
         throw std::invalid_argument(
-            "galerkin: shapes must chain as R(c x f) A(f x f) P(f x c)");
+            "galerkin: shapes must chain as R(c x f) A(f x f) P(f x c); got R " +
+            std::to_string(R.num_rows()) + "x" + std::to_string(R.num_cols()) +
+            ", A " + std::to_string(A.num_rows()) + "x" + std::to_string(A.num_cols()) +
+            ", P " + std::to_string(P.num_rows()) + "x" + std::to_string(P.num_cols()));
     const std::size_t nc = R.num_rows();
     // (RA)(i, :) = sum_k R(i,k) * A(k, :), accumulated in a dense row buffer
     // that is nc-wide only after the second product, so nothing fine-sized is
@@ -130,19 +166,19 @@ struct Multigrid {
 
     /// Rebuilt per call: mg::multigrid holds references into the vectors above
     /// and captures the factory lambdas, so keeping one alive across calls
-    /// would mean pinning all of that. Construction is cheap next to a cycle.
+    /// would mean pinning all of that. The smoothers are built here, once per
+    /// level, and reused by every sweep of every cycle in the call; building
+    /// one per sweep cost about two thirds of a sweep each time (#223).
     template <typename F>
     void with_solver(F&& f) {
         const std::string kind = smoother;
         const double w = omega;
-        auto factory = [kind, w](const SMat& M) {
-            return [&M, kind, w](Vec& x, const Vec& b) {
-                apply_smoother(kind, M, x, b, 1, w);
-            };
-        };
-        const SMat& coarsest = levels.back();
-        auto coarse = [&coarsest, kind, w](Vec& x, const Vec& b) {
-            apply_smoother(kind, coarsest, x, b, 200, w);
+        // mg::multigrid passes its own copy of each level, which lives as
+        // long as the solver, so the smoother's reference to it stays valid.
+        auto factory = [kind, w](const SMat& M) { return make_smoother(kind, M, w); };
+        const SmoothFn coarse_sweep = make_smoother(kind, levels.back(), w);
+        auto coarse = [coarse_sweep](Vec& x, const Vec& b) {
+            for (int i = 0; i < 200; ++i) coarse_sweep(x, b);
         };
         mg::multigrid<double> solver(levels, restrictors, prolongators,
                                      factory, coarse, nu_pre, nu_post);
@@ -156,6 +192,9 @@ Multigrid build_1d(const SMat& A, int n_levels, const std::string& smoother,
         throw std::invalid_argument("multigrid_1d: A must be square");
     if (n_levels < 2)
         throw nb::value_error("multigrid_1d: n_levels must be at least 2");
+    if (nu_pre < 0 || nu_post < 0)
+        throw nb::value_error("multigrid_1d: nu_pre and nu_post must be >= 0");
+    check_omega(smoother, omega);
     // Validate the smoother name up front rather than on the first cycle.
     { Vec probe_x(1, 0.0), probe_b(1, 0.0); SMat one(1, 1);
       { mtl::mat::inserter<SMat> ins(one); ins[0][0] << 1.0; }
@@ -196,6 +235,7 @@ void register_multigrid(nb::module_& m) {
         if (x.vec.size() != A.num_rows() || b.vec.size() != A.num_rows())
             throw std::invalid_argument("smooth: x and b must match A");
         if (sweeps < 1) throw nb::value_error("smooth: sweeps must be >= 1");
+        check_omega(kind, omega);
         Vec out(A.num_rows()), rhs(A.num_rows());
         for (std::size_t i = 0; i < A.num_rows(); ++i) {
             out[i] = x.vec[i];
@@ -210,7 +250,7 @@ void register_multigrid(nb::module_& m) {
        "omega"_a = 1.0,
        "Run relaxation sweeps of `kind` on A x = b, starting from x. Returns "
        "the updated x; the input is not modified. `omega` applies to the SOR "
-       "variants and is ignored by the others.");
+       "variants, which need 0 < omega < 2, and is ignored by the others.");
 
     g.def("smoothers", []() {
         return std::vector<std::string>{
@@ -306,5 +346,7 @@ void register_multigrid(nb::module_& m) {
           "Coarsens with standard 1-D full-weighting restriction and linear "
           "interpolation, forming each coarse operator as the Galerkin product "
           "R A P. Coarsening stops early if a level would fall below 4 rows, so "
-          "n_levels is an upper bound -- check `level_sizes`.");
+          "n_levels is an upper bound -- check `level_sizes`. `nu_pre` and "
+          "`nu_post` (the smoothing sweeps before and after each coarse-grid "
+          "correction) must be >= 0, and an SOR smoother needs 0 < omega < 2.");
 }

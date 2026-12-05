@@ -99,11 +99,24 @@ to the accuracy of the `float64` solve.
 
 - `iters` is the number of corrections applied.
 - `rel_residual` is $\|b - Ax\|_\infty / \|b\|_\infty$ for the returned $x$.
-- `converged` is true when `rel_tol` was met. `rel_tol` defaults to 0, which
-  disables the test: refinement then runs until the residual stops improving
-  for `patience` consecutive steps (default 3), or for `max_iter` steps
-  (default 20), and reports `converged=False` even when it reached the
-  `float64` floor. Pass a `rel_tol` when you want the flag to mean something.
+- `backward_error` is the normwise backward error
+  $\|b - Ax\|_\infty / (\|A\|_\infty \|x\|_\infty + \|b\|_\infty)$ for the
+  returned $x$.
+- `converged` depends on `rel_tol`. With the default, `None` (or 0),
+  refinement runs until the residual stops improving for `patience`
+  consecutive steps (default 3), or for `max_iter` steps (default 20), and
+  `converged` means `backward_error` is at most `float64`'s epsilon: $x$ is
+  the exact solution of a system within rounding of the given one. A
+  `rel_tol` greater than 0 instead stops refinement once `rel_residual` falls
+  to it, and `converged` says whether that happened.
+
+Why not a tolerance on `rel_residual` by default? Its floor is about
+$\epsilon \|A\| \|x\| / \|b\|$, which grows with the size and conditioning of
+the system, so no fixed value means "solved" for every $A$. The backward
+error divides that factor out.
+
+A and b must be finite, and a solution that overflows the working precision
+raises an error rather than coming back as NaN.
 
 The returned $x$ is always the best iterate seen, so a generous `max_iter`
 never makes the answer worse.
@@ -250,8 +263,8 @@ Three things to read off the table:
   in its last pivot happens to fall. Do not rely on it.
 - **Well past it, refinement stalls.** The corrections no longer contract,
   `converged` stays false, and the answer can be several orders of magnitude
-  worse than the `float64` solve. Always pass a `rel_tol` and check
-  `info["converged"]`: a stalled refinement raises no error.
+  worse than the `float64` solve. Check `info["converged"]`: a stalled
+  refinement raises no error.
 
 ### What to do instead: GMRES with the narrow factor
 

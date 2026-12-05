@@ -42,6 +42,7 @@
 #include <mtl/math/exact_accumulator.hpp>
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -821,16 +822,34 @@ refine_fn refine_for_dtype(const std::string& dtype) {
     if (dtype == "fixpnt16") return &run_lu_refine<fixpnt16>;
     if (dtype == "lns16")    return &run_lu_refine<lns16>;
     if (dtype == "lns32")    return &run_lu_refine<lns32>;
+    if (dtype == "cfloat32")   return &run_lu_refine<cfloat32>;
+    if (dtype == "takum16")    return &run_lu_refine<takum16>;
+    if (dtype == "takum32")    return &run_lu_refine<takum32>;
+    if (dtype == "dd_cascade") return &run_lu_refine<dd_cascade>;
+    if (dtype == "td_cascade") return &run_lu_refine<td_cascade>;
+    if (dtype == "qd_cascade") return &run_lu_refine<qd_cascade>;
     throw std::invalid_argument(
-        "unknown working precision '" + dtype + "'; valid: f32, f64, fp8, fp16, "
-        "posit8, posit16, posit32, posit64, fixpnt8, fixpnt16, lns16, lns32");
+        "unknown working precision '" + dtype + "'; " + kDtypeHelp);
 }
 
-nb::dict refine_result_dict(const mtl::lu_refine_result& r) {
+/// Dense normwise backward error, NaN when x is not finite. MTL5's
+/// normwise_backward_error takes the norms with std::max, which drops a NaN,
+/// so an all-NaN x would otherwise report 0.
+double backward_error_or_nan(const mtl::mat::dense2D<double>& A,
+                             const mtl::vec::dense_vector<double>& x,
+                             const mtl::vec::dense_vector<double>& b) {
+    for (std::size_t i = 0; i < x.size(); ++i)
+        if (!std::isfinite(x[i])) return std::numeric_limits<double>::quiet_NaN();
+    return mtl::normwise_backward_error(A, x, b);
+}
+
+nb::dict refine_result_dict(const mtl::lu_refine_result& r,
+                            const std::optional<double>& rel_tol, double bwd) {
     nb::dict d;
-    d["iters"]        = r.iters;
-    d["rel_residual"] = r.rel_residual;
-    d["converged"]    = r.converged;
+    d["iters"]          = r.iters;
+    d["rel_residual"]   = r.rel_residual;
+    d["backward_error"] = bwd;
+    d["converged"]      = refine_converged(rel_tol, r.converged, bwd);
     return d;
 }
 
@@ -969,7 +988,7 @@ void register_mixed_precision(nb::module_& m) {
     mx.def("lu_iterative_refine",
            [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu> A_np,
               nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> b_np,
-              const std::string& working, int max_iter, double rel_tol,
+              const std::string& working, int max_iter, std::optional<double> rel_tol,
               bool scaled, int patience) {
         const std::size_t n = A_np.shape(0);
         if (A_np.shape(1) != n)
@@ -978,19 +997,25 @@ void register_mixed_precision(nb::module_& m) {
             throw std::invalid_argument("lu_iterative_refine: len(b) must match A");
         if (patience < 1)
             throw std::invalid_argument("lu_iterative_refine: patience must be >= 1");
+        if (rel_tol && !(*rel_tol >= 0.0))
+            throw std::invalid_argument("lu_iterative_refine: rel_tol must be >= 0 (or None)");
 
         refine_fn fn = refine_for_dtype(working);   // may throw before any work
         const double* Ap = A_np.data();
         const double* bp = b_np.data();
+        // A NaN or inf gave an all-NaN x reported with rel_residual 0.
+        if (!all_finite(Ap, n * n) || !all_finite(bp, n))
+            throw std::invalid_argument("lu_iterative_refine: A and b must be finite");
 
         mtl::lu_refine_options opt;
         opt.max_iter = max_iter;
-        opt.rel_tol  = rel_tol;
+        opt.rel_tol  = rel_tol.value_or(0.0);
         opt.scaled   = scaled;
         opt.patience = patience;
 
         double* buf = new double[n];
         mtl::lu_refine_result res;
+        double bwd = 0.0;
         try {
             nogil guard;
             mtl::mat::dense2D<double> A(n, n);
@@ -1000,6 +1025,16 @@ void register_mixed_precision(nb::module_& m) {
             for (std::size_t i = 0; i < n; ++i) b[i] = bp[i];
 
             res = fn(A, b, x, opt);
+            // A Working type too narrow for A can overflow without a NaN
+            // pivot (fp8 on entries above its range), and x came back all
+            // NaN with converged false and no error.
+            for (std::size_t i = 0; i < n; ++i)
+                if (!std::isfinite(x[i]))
+                    throw std::runtime_error(
+                        "lu_iterative_refine: the solution is not finite; the '" +
+                        working + "' working precision overflowed. Try scaled=True "
+                        "or a wider working type");
+            bwd = backward_error_or_nan(A, x, b);
             for (std::size_t i = 0; i < n; ++i) buf[i] = x[i];
         } catch (...) {
             delete[] buf;   // no capsule owns it yet
@@ -1009,11 +1044,18 @@ void register_mixed_precision(nb::module_& m) {
         std::size_t shape[1] = { n };
         nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
         auto out = nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
-        return std::make_pair(out, refine_result_dict(res));
-    }, "A"_a, "b"_a, "working"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+        return std::make_pair(out, refine_result_dict(res, rel_tol, bwd));
+    }, "A"_a, "b"_a, "working"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
        "scaled"_a = false, "patience"_a = 3,
        "Solve A x = b by factoring in `working` precision and refining with a "
-       "float64 residual. Returns (x, info).");
+       "float64 residual. `working` is any entry of mtl5.dtypes(); A and b are "
+       "float64 and must be finite. Returns (x, info), info holding iters, "
+       "rel_residual (||r||inf / ||b||inf), backward_error (||r||inf / "
+       "(||A||inf ||x||inf + ||b||inf)) and converged.\n\n"
+       "With rel_tol=None (the default) or 0, refinement runs until it stops "
+       "improving (patience) or max_iter, and converged means backward_error "
+       "<= float64 epsilon. A rel_tol > 0 instead stops once rel_residual <= "
+       "rel_tol, and converged means that happened.");
 
     mx.def("backward_error",
            [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu> A_np,
@@ -1027,6 +1069,8 @@ void register_mixed_precision(nb::module_& m) {
         const double* Ap = A_np.data();
         const double* xp = x_np.data();
         const double* bp = b_np.data();
+        if (!all_finite(Ap, n * n) || !all_finite(xp, n) || !all_finite(bp, n))
+            return std::numeric_limits<double>::quiet_NaN();
         nogil guard;
         mtl::mat::dense2D<double> A(n, n);
         for (std::size_t r = 0; r < n; ++r)
@@ -1035,13 +1079,15 @@ void register_mixed_precision(nb::module_& m) {
         for (std::size_t i = 0; i < n; ++i) { x[i] = xp[i]; b[i] = bp[i]; }
         return mtl::normwise_backward_error(A, x, b);
     }, "A"_a, "x"_a, "b"_a,
-       "Normwise backward error ||b - Ax||_inf / (||A||_inf ||x||_inf + ||b||_inf)");
+       "Normwise backward error ||b - Ax||_inf / (||A||_inf ||x||_inf + ||b||_inf). "
+       "NaN when any input is not finite. When the denominator is 0 (A, x and "
+       "b all zero) it is the residual norm, 0.");
 
     // ----- Sparse iterative refinement through a factorization ---------------
     mx.def("iterative_refine", &sparse_refine_through<ILU0d>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3, kRefineDoc);
     mx.def("iterative_refine", &sparse_refine_through<IC0d>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
 }
