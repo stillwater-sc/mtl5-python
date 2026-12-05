@@ -468,7 +468,7 @@ class TestLuIterativeRefineDefaults:
         x, info = mtl5.mixed.lu_iterative_refine(A, b, working)
         assert info["converged"], info
         assert info["backward_error"] <= self.EPS
-        assert info["backward_error"] == pytest.approx(mtl5.mixed.backward_error(A, x, b))
+        assert info["backward_error"] == pytest.approx(mtl5.mixed.backward_error(A, x, b), abs=0)
         # The case a rel_tol of eps on ||r||/||b|| would have called a failure.
         assert info["rel_residual"] > self.EPS
 
@@ -597,7 +597,7 @@ class TestBackwardError:
         x = np.ones(2)
         b = np.array([1e300, 1.0])
         got = mtl5.mixed.backward_error(A, x, b)
-        assert got == pytest.approx(1 / (2e8 + 1), rel=1e-12)  # 1e300 / (2e308 + 1e300)
+        assert got == pytest.approx(1 / (2e8 + 1), rel=1e-12, abs=0)  # 1e300 / (2e308 + 1e300)
 
     def test_an_underflowing_product_is_not_zero(self):
         """A x and ||A|| ||x|| both underflow to 0 unscaled, and 0 / 0 read
@@ -617,7 +617,7 @@ class TestBackwardError:
         x = np.full(2, 2.0**537)
         b = np.full(2, 2.0**1023)
         got = mtl5.mixed.backward_error(A, x, b)
-        assert got == pytest.approx(1 / (2.0**51 + 1), rel=1e-12)
+        assert got == pytest.approx(1 / (2.0**51 + 1), rel=1e-12, abs=0)
 
     @pytest.mark.parametrize(
         "A, x, b, expected",
@@ -638,7 +638,7 @@ class TestBackwardError:
         ref = np.max(np.abs(b - A @ x)) / (
             np.max(np.abs(A).sum(axis=1)) * np.max(np.abs(x)) + np.max(np.abs(b))
         )
-        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(ref, rel=1e-12)
+        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(ref, rel=1e-12, abs=0)
 
     @pytest.mark.parametrize("which", [0, 1, 2])
     def test_non_finite_input_gives_nan(self, which):
@@ -694,7 +694,7 @@ class TestSparseIterativeRefine:
         assert info["converged"], info
         assert info["backward_error"] <= np.finfo(np.float64).eps
         dense_bwd = mtl5.mixed.backward_error(A.toarray(), x, b)
-        assert info["backward_error"] == pytest.approx(dense_bwd, rel=1e-12, abs=1e-30)
+        assert info["backward_error"] == pytest.approx(dense_bwd, rel=1e-12, abs=0)
 
     def test_too_few_iterations_report_false(self):
         sp = pytest.importorskip("scipy.sparse")
