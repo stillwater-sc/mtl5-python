@@ -165,3 +165,63 @@ def test_a_size_beyond_int64_is_refused():
     v = ms.SparseVector_f64(2**63 - 1)
     v.insert(0, 1.0)
     assert v[0] == 1.0 and v[-1] == 0.0
+
+
+def _reference(size, indices, values, accumulate):
+    """What the build means, entry by entry in input order."""
+    out = {}
+    for i, x in zip(indices, values):
+        i = i + size if i < 0 else i
+        out[i] = out.get(i, 0.0) + x if accumulate else x
+    return sorted(out.items())
+
+
+@pytest.mark.parametrize("accumulate", [False, True])
+def test_unsorted_and_negative_repeats(accumulate):
+    """#223: the build now sorts before inserting (it was O(k^2) for unsorted
+    input), so check that the repeat rules survived the sort: the last value
+    kept, or the values summed, with a negative index meeting its positive
+    twin."""
+    idx = [5, -2, 0, 3, 5, 8, -10, 3, 0, -5]
+    val = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    v = ms.sparse_vector(10, idx, val, accumulate=accumulate)
+    assert v.items() == _reference(10, idx, val, accumulate)
+
+
+@pytest.mark.parametrize("accumulate", [False, True])
+def test_a_large_random_build_matches_the_reference(accumulate):
+    rng = np.random.default_rng(7)
+    n, k = 500, 5000
+    idx = rng.integers(-n, n, k)
+    val = rng.standard_normal(k)
+    v = ms.sparse_vector(n, idx, val, accumulate=accumulate)
+    ref = _reference(n, idx.tolist(), val.tolist(), accumulate)
+    assert v.indices.tolist() == [i for i, _ in ref]
+    np.testing.assert_allclose(v.values, [x for _, x in ref], rtol=1e-12)
+
+
+def test_repeats_are_summed_in_input_order():
+    """Floating addition does not reassociate: 1e16 - 1e16 + 1 is 1, while
+    1e16 + 1 - 1e16 is 0. Index 2 is reached once through -8, between other
+    entries, so the sort must keep each index's values in input order."""
+    v = ms.sparse_vector(10, [2, 5, -8, 0, 2], [1e16, 3.0, -1e16, 7.0, 1.0], accumulate=True)
+    assert v.items() == [(0, 7.0), (2, 1.0), (5, 3.0)]
+
+
+def test_the_last_negative_zero_is_kept():
+    v = ms.sparse_vector(4, [1, 1], [3.0, -0.0])
+    assert v.items() == [(1, 0.0)] and np.signbit(v.values[0])
+
+
+def test_size_zero():
+    v = ms.sparse_vector(0)
+    assert (v.size, v.nnz) == (0, 0)
+    v = ms.sparse_vector(0, [], [])
+    assert v.nnz == 0
+    with pytest.raises(IndexError):
+        ms.sparse_vector(0, [0], [1.0])
+
+
+def test_f32_dot_with_a_float64_vector():
+    v = ms.sparse_vector(4, [0, 2], [1.5, 2.5], dtype="f32")
+    assert v.dot(np.ones(4, np.float64)) == pytest.approx(4.0)

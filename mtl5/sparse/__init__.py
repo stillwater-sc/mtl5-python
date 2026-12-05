@@ -210,10 +210,19 @@ def sparse_vector(size: int, indices=None, values=None, *, dtype="f64", accumula
         bad = raw[(raw < -n) | (raw >= n)][0] if raw.dtype.kind == "i" else raw[raw >= n][0]
         raise IndexError(f"index {int(bad)} out of range for a sparse vector of size {n}")
     idx = np.ascontiguousarray(raw, dtype=np.int64)
+    # Hand the entries over in index order. The storage is two sorted arrays,
+    # so each out-of-order insert shifts every later entry: unsorted input
+    # cost O(k^2) (#223), sorted input appends. The sort is stable, so repeats
+    # keep their input order: summed in it, or the last one kept.
+    idx = np.where(idx < 0, idx + n, idx)
+    order = np.argsort(idx, kind="stable")
+    idx, val = idx[order], val[order]
     if accumulate:
         v.accumulate(idx, val)
     else:
-        for i, x in zip(idx.tolist(), val.tolist()):
+        last = np.ones(idx.size, dtype=bool)
+        last[:-1] = idx[1:] != idx[:-1]
+        for i, x in zip(idx[last].tolist(), val[last].tolist()):
             v.insert(i, x)
     return v
 
@@ -385,8 +394,11 @@ _SOLVER_DOC = """
     ----------
     A : MTL5 SparseMatrix or scipy.sparse matrix
     b : array-like
-    rtol : float
-        Relative residual tolerance.
+    rtol : float, optional
+        Relative residual tolerance. None (the default) picks one for the
+        element type: 1e-10 for float64, and sqrt(eps) of float32 (about
+        3.5e-4) for float32, whose solvers stall near cond(A) * eps and
+        would otherwise run to `maxiter` on systems they had solved (#223).
     maxiter : int
         Iteration cap. `info` is 1 if it is reached without converging.
     M : preconditioner, optional
@@ -422,11 +434,35 @@ _SOLVER_DOC = """
     """
 
 
+_DEFAULT_RTOL = {
+    np.float64: 1e-10,
+    # float32 reaches about cond(A) * eps (1.2e-7). sqrt(eps) is the usual
+    # "half the digits" stopping point and leaves room for cond(A) up to ~1e3.
+    np.float32: float(np.sqrt(np.finfo(np.float32).eps)),
+}
+
+
+def default_rtol(dtype):
+    """The `rtol` a Krylov solver uses when given None, for an element type.
+
+    1e-10 for float64 and sqrt(eps) of float32 (about 3.5e-4) for float32.
+    `dtype` is a NumPy dtype or type, or MTL5's "f64" / "f32".
+    """
+    key = {"f64": np.float64, "f32": np.float32}.get(dtype, None)
+    if key is None:
+        key = np.dtype(dtype).type
+    if key not in _DEFAULT_RTOL:
+        raise TypeError(f"no default rtol for {dtype!r}: the solvers take float32 or float64")
+    return _DEFAULT_RTOL[key]
+
+
 def _run(name, A, b, rtol, maxiter, M, callback, device, restart=30, ell=2, s=4, full_output=False):
-    """Shared body: coerce, default the preconditioner, dispatch."""
+    """Shared body: coerce, default the preconditioner and rtol, dispatch."""
     _check_unsupported_kwargs(callback, device)
     mat = _coerce_matrix(A)
     dtype = np.float64 if mat.dtype == "f64" else np.float32
+    if rtol is None:
+        rtol = _DEFAULT_RTOL[dtype]
     bv = _coerce_vector(b, dtype)
     if M is None:
         M = identity(mat)
@@ -451,7 +487,7 @@ def iterative_solve(
     b,
     *,
     solver="gmres",
-    rtol=1e-10,
+    rtol=None,
     maxiter=1000,
     M=None,
     callback=None,
@@ -487,15 +523,13 @@ def _solver_doc(f):
 
 
 @_solver_doc
-def cg(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False):
+def cg(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """Conjugate Gradient, for symmetric positive definite systems."""
     return _run("cg", A, b, rtol, maxiter, M, callback, device, full_output=full_output)
 
 
 @_solver_doc
-def minres(
-    A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False
-):
+def minres(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """MINRES, for symmetric systems that may be indefinite — where CG does not
     apply.
     """
@@ -504,7 +538,7 @@ def minres(
 
 @_solver_doc
 def bicgstab(
-    A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False
+    A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False
 ):
     """BiCGSTAB, for general non-symmetric systems. A good default."""
     return _run("bicgstab", A, b, rtol, maxiter, M, callback, device, full_output=full_output)
@@ -512,7 +546,7 @@ def bicgstab(
 
 @_solver_doc
 def bicgstab_ell(
-    A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, ell=2, full_output=False
+    A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, ell=2, full_output=False
 ):
     """BiCGSTAB(ell), which smooths BiCGSTAB's irregular convergence by taking
     `ell` minimal-residual steps at a time.
@@ -523,7 +557,7 @@ def bicgstab_ell(
 
 
 @_solver_doc
-def cgs(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False):
+def cgs(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """Conjugate Gradient Squared, for non-symmetric systems. Avoids A^T but
     converges more erratically than BiCGSTAB.
     """
@@ -535,7 +569,7 @@ def gmres(
     A,
     b,
     *,
-    rtol=1e-10,
+    rtol=None,
     maxiter=1000,
     M=None,
     callback=None,
@@ -553,7 +587,7 @@ def gmres(
 
 @_solver_doc
 def idr_s(
-    A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, s=4, full_output=False
+    A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, s=4, full_output=False
 ):
     """IDR(s), for non-symmetric systems. Larger `s` usually means fewer
     iterations and more memory.
@@ -562,13 +596,13 @@ def idr_s(
 
 
 @_solver_doc
-def tfqmr(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False):
+def tfqmr(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """Transpose-free QMR, for non-symmetric systems."""
     return _run("tfqmr", A, b, rtol, maxiter, M, callback, device, full_output=full_output)
 
 
 @_solver_doc
-def bicg(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False):
+def bicg(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """BiCG, for non-symmetric systems.
 
     Needs a preconditioner with an **exact adjoint** (`M.has_exact_adjoint`).
@@ -581,7 +615,7 @@ def bicg(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, 
 
 
 @_solver_doc
-def qmr(A, b, *, rtol=1e-10, maxiter=1000, M=None, callback=None, device=None, full_output=False):
+def qmr(A, b, *, rtol=None, maxiter=1000, M=None, callback=None, device=None, full_output=False):
     """QMR, for non-symmetric systems. Needs a preconditioner with an exact
     adjoint — see `bicg` for why.
     """
@@ -955,6 +989,7 @@ __all__ = [
     "ilu0",
     "ilut",
     "iterative_solve",
+    "default_rtol",
     "klu",
     "ldlt",
     "diagonal",

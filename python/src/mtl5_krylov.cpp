@@ -550,11 +550,11 @@ void register_krylov(nb::module_& m) {
     nb::module_ mx = nb::borrow<nb::module_>(m.attr("mixed"));
     mx.def("iterative_refine",
            &sparse_refine_through<PCImpl<pc::ilu_0<double>, double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine",
            &sparse_refine_through<PCImpl<pc::ic_0<double>, double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
 
     m.def("preconditioners", []() {

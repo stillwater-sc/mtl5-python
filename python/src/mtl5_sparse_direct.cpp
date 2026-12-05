@@ -1300,41 +1300,41 @@ void register_sparse_direct(nb::module_& m) {
     // mixed-precision direct solve; that pairing is the reason both exist.
     nb::module_ mx = m.attr("mixed");
     mx.def("iterative_refine", &sparse_refine_through<SparseLU<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3, kRefineDoc);
     mx.def("iterative_refine", &sparse_refine_through<SparseLU<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<KLU<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<KLU<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     // QR is intentionally absent: it solves a least-squares problem, not the
     // square system iterative_refine corrects.
     mx.def("iterative_refine", &sparse_refine_through<SparseCholesky<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SparseCholesky<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SparseLDLT<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SparseLDLT<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SupernodalLU<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SupernodalLU<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SupernodalLDLT<double>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
     mx.def("iterative_refine", &sparse_refine_through<SupernodalLDLT<float>>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = 0.0,
+           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
            "scaled"_a = false, "patience"_a = 3);
 }

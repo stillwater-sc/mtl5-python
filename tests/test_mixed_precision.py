@@ -446,7 +446,209 @@ class TestLuIterativeRefine:
             mtl5.mixed.lu_iterative_refine(np.eye(3), np.ones(2), working="f64")
 
 
+class TestLuIterativeRefineDefaults:
+    """#223: rel_tol defaulted to 0, which MTL5 reads as "no test", so every
+    solve reported converged=False, a solved system and a diverged one alike.
+    The default now refines until the result stops improving and reports
+    converged when the normwise backward error is at most float64 eps."""
+
+    EPS = np.finfo(np.float64).eps
+
+    @pytest.fixture
+    def system(self):
+        rng = np.random.default_rng(0)
+        n = 50
+        A = rng.standard_normal((n, n))  # cond ~ 2e2: ||r||/||b|| stalls above eps
+        b = rng.standard_normal(n)
+        return A, b
+
+    @pytest.mark.parametrize("working", ["f64", "f32", "cfloat32", "takum32", "dd_cascade"])
+    def test_a_solved_system_reports_converged(self, system, working):
+        A, b = system
+        x, info = mtl5.mixed.lu_iterative_refine(A, b, working)
+        assert info["converged"], info
+        assert info["backward_error"] <= self.EPS
+        assert info["backward_error"] == pytest.approx(mtl5.mixed.backward_error(A, x, b), abs=0)
+        # The case a rel_tol of eps on ||r||/||b|| would have called a failure.
+        assert info["rel_residual"] > self.EPS
+
+    def test_an_unconverged_refinement_reports_false(self, system):
+        A, b = system
+        _, info = mtl5.mixed.lu_iterative_refine(A, b, "fp16", max_iter=1)
+        assert not info["converged"]
+        assert info["backward_error"] > self.EPS
+
+    def test_explicit_zero_means_the_default(self, system):
+        A, b = system
+        _, default = mtl5.mixed.lu_iterative_refine(A, b, "f32")
+        _, zero = mtl5.mixed.lu_iterative_refine(A, b, "f32", rel_tol=0.0)
+        assert zero == default
+
+    def test_a_positive_rel_tol_keeps_mtl5_semantics(self, system):
+        A, b = system
+        _, info = mtl5.mixed.lu_iterative_refine(A, b, "f32", rel_tol=1e-6)
+        assert info["converged"] and info["rel_residual"] <= 1e-6
+        _, info = mtl5.mixed.lu_iterative_refine(A, b, "f32", rel_tol=self.EPS)
+        assert not info["converged"], "||r||/||b|| cannot reach eps here"
+
+    @pytest.mark.parametrize("bad", [-1e-3, float("nan")])
+    def test_bad_rel_tol(self, system, bad):
+        A, b = system
+        with pytest.raises(ValueError, match="rel_tol"):
+            mtl5.mixed.lu_iterative_refine(A, b, "f64", rel_tol=bad)
+
+
+class TestLuIterativeRefineWorkingTypes:
+    """#223: cfloat32, takum16/32 and the cascades are in mtl5.dtypes() but
+    were refused as working precisions."""
+
+    def test_every_dtype_is_a_working_precision(self):
+        rng = np.random.default_rng(5)
+        n = 12
+        A = rng.standard_normal((n, n)) + n * np.eye(n)
+        xt = rng.standard_normal(n)
+        b = A @ xt
+        for w in mtl5.dtypes():
+            if w == "fp8":  # e2m5: the diagonal (about 12) overflows it
+                continue
+            x, info = mtl5.mixed.lu_iterative_refine(A, b, w, scaled=True, max_iter=60)
+            assert np.all(np.isfinite(x)), w
+            if w != "fixpnt8":  # 4 fraction bits: too coarse to refine to double
+                err = np.linalg.norm(x - xt) / np.linalg.norm(xt)
+                assert err < 1e-10, f"{w}: forward error {err:.1e}"
+                assert info["converged"], w
+
+    def test_an_overflowing_working_type_raises(self):
+        """fp8 overflowed without a NaN pivot and returned an all-NaN x with
+        no error."""
+        rng = np.random.default_rng(5)
+        A = rng.standard_normal((12, 12)) + 12 * np.eye(12)
+        b = A @ rng.standard_normal(12)
+        with pytest.raises(RuntimeError, match="'fp8' working precision overflowed"):
+            mtl5.mixed.lu_iterative_refine(A, b, "fp8")
+
+    def test_an_underflowing_working_type_reports_not_converged(self):
+        """The other way fp8 fails: x underflows to 0. That is finite, so it is
+        returned, and backward_error 1 says it is no solution."""
+        rng = np.random.default_rng(5)
+        A = rng.standard_normal((12, 12)) + 12 * np.eye(12)
+        _, info = mtl5.mixed.lu_iterative_refine(A, np.ones(12), "fp8")
+        assert not info["converged"]
+        assert info["backward_error"] == pytest.approx(1.0)
+
+    def test_unknown_names_the_valid_ones(self):
+        with pytest.raises(ValueError, match="takum32.*dd_cascade"):
+            mtl5.mixed.lu_iterative_refine(np.eye(2), np.ones(2), "bfloat16")
+
+
+class TestLuIterativeRefineEdges:
+    def test_singular(self):
+        with pytest.raises(RuntimeError, match="zero or NaN pivot"):
+            mtl5.mixed.lu_iterative_refine(np.zeros((3, 3)), np.ones(3), "f64")
+
+    @pytest.mark.parametrize("where", ["A", "b"])
+    @pytest.mark.parametrize("value", [np.nan, np.inf])
+    def test_non_finite_input_is_refused(self, where, value):
+        """It used to return an all-NaN x with rel_residual 0.0."""
+        A, b = np.eye(3), np.ones(3)
+        (A if where == "A" else b)[1] = value
+        with pytest.raises(ValueError, match="must be finite"):
+            mtl5.mixed.lu_iterative_refine(A, b, "f64")
+
+    def test_max_iter_zero_returns_the_initial_solve(self):
+        A = 2.0 * np.eye(3)
+        x, info = mtl5.mixed.lu_iterative_refine(A, np.ones(3), "f64", max_iter=0)
+        assert info["iters"] == 0
+        np.testing.assert_allclose(x, 0.5)
+        assert info["converged"]
+
+    def test_empty_system(self):
+        x, info = mtl5.mixed.lu_iterative_refine(np.zeros((0, 0)), np.zeros(0), "f64")
+        assert x.shape == (0,)
+        assert info["converged"] and info["backward_error"] == 0.0
+
+    def test_patience(self):
+        with pytest.raises(ValueError, match="patience"):
+            mtl5.mixed.lu_iterative_refine(np.eye(2), np.ones(2), "f64", patience=0)
+        rng = np.random.default_rng(6)
+        A = rng.standard_normal((30, 30))
+        b = rng.standard_normal(30)
+        _, short = mtl5.mixed.lu_iterative_refine(A, b, "f64", patience=1, max_iter=50)
+        _, long = mtl5.mixed.lu_iterative_refine(A, b, "f64", patience=5, max_iter=50)
+        assert short["iters"] < long["iters"]
+
+
 class TestBackwardError:
+    def test_shape_errors(self):
+        with pytest.raises(ValueError, match="must be square"):
+            mtl5.mixed.backward_error(np.ones((2, 3)), np.ones(3), np.ones(2))
+        with pytest.raises(ValueError, match="len\\(x\\)/len\\(b\\)"):
+            mtl5.mixed.backward_error(np.eye(3), np.ones(2), np.ones(3))
+
+    def test_zero_denominator(self):
+        """A, x and b all zero: the residual norm, 0, not 0/0."""
+        assert mtl5.mixed.backward_error(np.zeros((2, 2)), np.zeros(2), np.zeros(2)) == 0.0
+
+    def test_an_overflowing_denominator_is_not_zero(self):
+        """||A|| ||x|| + ||b|| overflows here (||A||inf = 2e308), and the
+        ratio rnorm / inf read as 0, a perfect solution. The true value is
+        1e300 / (2e308 + 1e300), about 5e-9."""
+        A = np.array([[1e308, -1e308], [0.0, 1.0]])
+        x = np.ones(2)
+        b = np.array([1e300, 1.0])
+        got = mtl5.mixed.backward_error(A, x, b)
+        assert got == pytest.approx(1 / (2e8 + 1), rel=1e-12, abs=0)  # 1e300 / (2e308 + 1e300)
+
+    def test_an_underflowing_product_is_not_zero(self):
+        """A x and ||A|| ||x|| both underflow to 0 unscaled, and 0 / 0 read
+        as 0. With b = 0 the residual is A x itself: backward error 1."""
+        tiny = 2.0**-600
+        assert mtl5.mixed.backward_error(
+            np.array([[tiny]]), np.array([tiny]), np.zeros(1)
+        ) == pytest.approx(1.0)
+
+    def test_b_survives_when_the_scale_factors_would_cancel(self):
+        """A = [[a, -a], [a, -a]], a = 2^536, x = [2^537, 2^537]: A x = 0
+        and ||A|| ||x|| = 2^1074 overflows, while b = 2^1023 is finite. A
+        combined scale 2^-536 * 2^-537 rounds to 0 and would drop b. The
+        value is 2^1023 / (2^1074 + 2^1023) = 1 / (2^51 + 1)."""
+        a = 2.0**536
+        A = np.array([[a, -a], [a, -a]])
+        x = np.full(2, 2.0**537)
+        b = np.full(2, 2.0**1023)
+        got = mtl5.mixed.backward_error(A, x, b)
+        assert got == pytest.approx(1 / (2.0**51 + 1), rel=1e-12, abs=0)
+
+    @pytest.mark.parametrize(
+        "A, x, b, expected",
+        [
+            (np.zeros((2, 2)), np.ones(2), np.ones(2), 1.0),  # r = b, denominator ||b||
+            (np.eye(2), np.zeros(2), np.full(2, 1e-300), 1.0),
+            (np.zeros((2, 2)), np.full(2, 1e300), np.full(2, 1e-300), 1.0),
+        ],
+    )
+    def test_degenerate_scales(self, A, x, b, expected):
+        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(expected)
+
+    def test_scaling_does_not_change_an_ordinary_result(self):
+        rng = np.random.default_rng(8)
+        A = rng.standard_normal((20, 20))
+        x = rng.standard_normal(20)
+        b = rng.standard_normal(20)
+        ref = np.max(np.abs(b - A @ x)) / (
+            np.max(np.abs(A).sum(axis=1)) * np.max(np.abs(x)) + np.max(np.abs(b))
+        )
+        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(ref, rel=1e-12, abs=0)
+
+    @pytest.mark.parametrize("which", [0, 1, 2])
+    def test_non_finite_input_gives_nan(self, which):
+        """MTL5 takes the norms with std::max, which drops a NaN and used to
+        report 0 for an all-NaN x."""
+        args = [np.eye(2), np.ones(2), np.ones(2)]
+        args[which] = args[which].copy()
+        args[which].flat[0] = np.nan
+        assert np.isnan(mtl5.mixed.backward_error(*args))
+
     def test_exact_solution_has_tiny_backward_error(self):
         rng = np.random.default_rng(4)
         n = 50
@@ -481,6 +683,68 @@ class TestSparseIterativeRefine:
         x, info = mtl5.mixed.iterative_refine(Am, M, b, max_iter=100, rel_tol=1e-12)
         assert info["converged"]
         assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-10
+
+    def test_default_reports_converged_by_backward_error(self, spd_system):
+        """#223: the same default as the dense refinement."""
+        import mtl5.sparse as ms
+
+        A, _, b = spd_system
+        Am = ms.from_scipy(A)
+        x, info = mtl5.mixed.iterative_refine(Am, mtl5._core.IC0_f64(Am), b, max_iter=200)
+        assert info["converged"], info
+        assert info["backward_error"] <= np.finfo(np.float64).eps
+        dense_bwd = mtl5.mixed.backward_error(A.toarray(), x, b)
+        assert info["backward_error"] == pytest.approx(dense_bwd, rel=1e-12, abs=0)
+
+    def test_too_few_iterations_report_false(self):
+        sp = pytest.importorskip("scipy.sparse")
+        import mtl5.sparse as ms
+
+        # IC(0) of a tridiagonal matrix is its exact Cholesky factor, which
+        # needs no refinement; a 2-D Laplacian's is incomplete.
+        k = 12
+        T = sp.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(k, k))
+        A = (sp.kron(sp.eye(k), T) + sp.kron(T, sp.eye(k))).tocsr()
+        b = np.ones(k * k)
+        Am = ms.from_scipy(A)
+        _, info = mtl5.mixed.iterative_refine(Am, mtl5._core.IC0_f64(Am), b, max_iter=1)
+        assert not info["converged"]
+        assert info["backward_error"] > np.finfo(np.float64).eps
+
+    def test_scaled(self, spd_system):
+        import mtl5.sparse as ms
+
+        A, xt, b = spd_system
+        Am = ms.from_scipy(A)
+        x, info = mtl5.mixed.iterative_refine(
+            Am, mtl5._core.ILU0_f64(Am), b, max_iter=200, scaled=True
+        )
+        assert info["converged"]
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-10
+
+    def test_non_square_a(self):
+        sp = pytest.importorskip("scipy.sparse")
+        import mtl5.sparse as ms
+
+        M = mtl5._core.ILU0_f64(ms.from_scipy(sp.eye(3, format="csr")))
+        with pytest.raises(ValueError, match="must be square"):
+            mtl5.mixed.iterative_refine(
+                ms.from_scipy(sp.csr_matrix(np.ones((3, 4)))), M, np.ones(3)
+            )
+
+    @pytest.mark.parametrize("where", ["A", "b"])
+    def test_non_finite_input_is_refused(self, spd_system, where):
+        import mtl5.sparse as ms
+
+        A, _, b = spd_system
+        A, b = A.copy(), b.copy()
+        M = mtl5._core.IC0_f64(ms.from_scipy(A))
+        if where == "A":
+            A.data[0] = np.nan
+        else:
+            b[0] = np.inf
+        with pytest.raises(ValueError, match="must be finite"):
+            mtl5.mixed.iterative_refine(ms.from_scipy(A), M, b)
 
     def test_size_mismatch_rejected(self, spd_system):
         import mtl5.sparse as ms

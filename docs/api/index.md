@@ -103,6 +103,7 @@ suffixes.
    bicgstab
    minres
    iterative_solve
+   default_rtol
    SolveReport
    ilu0
    ic0

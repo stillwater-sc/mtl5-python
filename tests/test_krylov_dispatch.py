@@ -364,3 +364,94 @@ class TestBackwardCompatibility:
             x, info = mtl5.mixed.iterative_refine(ms.from_scipy(A), M, b, max_iter=30)
             assert x.shape == b.shape
             assert "iters" in info
+
+
+def laplacian_1d(n, dtype):
+    off = -np.ones(n - 1)
+    return sp.diags([off, 2.0 * np.ones(n), off], [-1, 0, 1], format="csr").astype(dtype)
+
+
+ALL_SOLVERS = SYMMETRIC_SOLVERS + GENERAL_SOLVERS + ADJOINT_SOLVERS
+
+
+class TestDefaultRtolFollowsTheDtype:
+    """#223: rtol defaulted to 1e-10 for float32 too, below what float32 can
+    reach, so most solvers ran to maxiter and reported info=1 on a system
+    they had solved (gmres: 1000 iterations, relative residual 2.1e-5)."""
+
+    def test_the_defaults(self):
+        assert ms.default_rtol(np.float64) == 1e-10
+        assert ms.default_rtol("f64") == 1e-10
+        assert ms.default_rtol(np.float32) == pytest.approx(np.sqrt(np.finfo(np.float32).eps))
+        assert ms.default_rtol(np.dtype("float32")) == ms.default_rtol("f32")
+        with pytest.raises(TypeError, match="float32 or float64"):
+            ms.default_rtol(np.float16)
+
+    @pytest.mark.parametrize("solver", ALL_SOLVERS)
+    def test_every_solver_converges_in_float32(self, solver):
+        n = 50
+        A = laplacian_1d(n, np.float32)
+        x_true = np.linspace(1.0, 2.0, n).astype(np.float32)
+        b = (A @ x_true).astype(np.float32)
+        x, info, rep = ms.iterative_solve(A, b, solver=solver, full_output=True)
+        assert info == 0, f"{solver}: info={info} after {rep.iterations} iterations"
+        assert rep.relative_residual <= ms.default_rtol(np.float32) * (1 + 1e-3)
+        # Forward error is bounded by cond(A) ~ 1e3 times the residual.
+        np.testing.assert_allclose(x, x_true, rtol=0.5)
+
+    @pytest.mark.parametrize("solver", ["cg", "gmres", "bicgstab"])
+    def test_named_wrappers_default_too(self, solver):
+        A = laplacian_1d(50, np.float32)
+        _, info = getattr(ms, solver)(A, np.ones(50, np.float32))
+        assert info == 0
+
+    def test_float64_default_is_unchanged(self):
+        A = laplacian_1d(50, np.float64)
+        b = np.ones(50)
+        _, info, rep = ms.cg(A, b, full_output=True)
+        assert info == 0
+        assert rep.relative_residual <= 1e-10 * (1 + 1e-6)
+
+    def test_an_explicit_rtol_still_wins(self):
+        """1e-10 is out of float32's reach, so honouring it means running to
+        maxiter, which the default no longer does."""
+        A = laplacian_1d(50, np.float32)
+        b = np.ones(50, np.float32)
+        _, info, rep = ms.gmres(A, b, rtol=1e-10, maxiter=200, full_output=True)
+        assert (info, rep.iterations) == (1, 200)
+        _, info = ms.gmres(A, b, maxiter=200)
+        assert info == 0
+
+
+class TestFloat32Preconditioners:
+    @pytest.mark.parametrize("pc", ["diagonal", "ic0", "ildl", "ilu0", "ssor", "ilut"])
+    @pytest.mark.parametrize("solver", ["cg", "gmres", "bicgstab", "qmr"])
+    def test_converges(self, pc, solver):
+        A = laplacian_1d(50, np.float32)
+        x_true = np.linspace(1.0, 2.0, 50).astype(np.float32)
+        b = (A @ x_true).astype(np.float32)
+        x, info = ms.iterative_solve(A, b, solver=solver, M=getattr(ms, pc)(A))
+        assert info == 0
+        np.testing.assert_allclose(x, x_true, rtol=0.05)
+
+    def test_block_diagonal(self):
+        A = laplacian_1d(50, np.float32)
+        _, info = ms.gmres(A, np.ones(50, np.float32), M=ms.block_diagonal(A, 5))
+        assert info == 0
+
+
+class TestFactorizationPreconditionerFailures:
+    @pytest.mark.parametrize("pc", ["ilu0", "ic0", "ildl"])
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_zero_pivot(self, pc, dtype):
+        A = sp.csr_matrix(
+            np.array([[0.0, 1.0, 0.0], [1.0, 2.0, 1.0], [0.0, 1.0, 2.0]], dtype=dtype)
+        )
+        with pytest.raises(RuntimeError, match="zero or missing diagonal"):
+            getattr(ms, pc)(A)
+
+    def test_non_square_a_with_a_square_preconditioner(self):
+        """The solver's own check, behind the preconditioner's."""
+        M = ms.identity(sp.eye(3, format="csr"))
+        with pytest.raises(ValueError, match="A must be square"):
+            ms.gmres(sp.csr_matrix(np.ones((3, 4))), np.ones(3), M=M)
