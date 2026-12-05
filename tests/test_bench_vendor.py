@@ -581,6 +581,37 @@ class TestVendorGapMachines:
                  & (g["shape"] == GEMM[2]) & (g["dtype"] == "f64")]  # fmt: skip
         assert sorted(rows["sessions"]) == [1, 2]
 
+    def test_a_label_that_reads_like_a_renamed_one_still_stays_apart(self, root):
+        """Labels "box", "box" and "box [<first box's fingerprint>]": the
+        first round of suffixes makes the first and third names equal."""
+        boxes = {}
+        for host in ("sw-91", "sw-92", "sw-93"):
+            where = root / f"box-{host}" / "mtl5_bench" / "20261128T030000Z"
+            for run in ("blas-t1", "native-t1", "native-fast-t1"):
+                _copy_run(root, SESSIONS[0], run, run, dest=where,
+                          sidecar_edits={"preflight_host": host})  # fmt: skip
+            boxes[host] = where
+        con, _ = bench.ingest(root, time_from_git=False)
+        fp = dict(
+            con.execute(
+                "SELECT split_part(path, '/', 1), machine_fingerprint FROM current_runs "
+                "WHERE path LIKE 'box-%'"
+            ).fetchall()
+        )
+        labels = {"sw-91": "box", "sw-92": "box", "sw-93": f"box [{fp['box-sw-91']}]"}
+        for host, where in boxes.items():
+            for run in ("blas-t1", "native-t1", "native-fast-t1"):
+                _copy_run(root, SESSIONS[0], run, run, dest=where,
+                          sidecar_edits={"preflight_host": host, "machine": labels[host]},
+                          json_edits={"machine": labels[host]})  # fmt: skip
+        con, _ = bench.ingest(root, time_from_git=False)
+        g = analyze.vendor_gap(con, threads=1)
+        gemm = g[(g["comparison"] == "build") & (g["mtl5"] == "native") & (g["op"] == "gemm")
+                 & (g["shape"] == GEMM[2]) & (g["dtype"] == "f64")]  # fmt: skip
+        boxes_rows = gemm[gemm["machine"].str.startswith("box")]
+        assert len(boxes_rows) == 3 and boxes_rows["machine"].is_unique
+        assert (boxes_rows["sessions"] == 1).all()
+
     def test_one_fingerprint_keeps_its_plain_name(self, con):
         assert set(analyze.vendor_gap(con)["machine"]) == {"i7-12700k"}
 

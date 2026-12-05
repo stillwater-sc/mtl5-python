@@ -617,10 +617,15 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     runs = pd.concat(picked).reset_index(drop=True)
     named = runs["machine"].notna() & (runs["machine"] != "")
     runs["machine"] = runs["machine"].where(named, runs["machine_fingerprint"])
-    shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
-    runs.loc[shared, "machine"] = (
-        runs.loc[shared, "machine"] + " [" + runs.loc[shared, "_where"] + "]"
-    )
+    # Until every name is one machine's: a label can itself read like a
+    # renamed one ("box [fp]"), so one round of suffixes may collide again.
+    for _ in range(len(runs)):
+        shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
+        if not shared.any():
+            break
+        runs.loc[shared, "machine"] = (
+            runs.loc[shared, "machine"] + " [" + runs.loc[shared, "_where"] + "]"
+        )
     runs = runs.drop(columns=["_where"])
     runs["session"] = runs["path"].map(_session_of)
     runs["_dir"] = runs["path"].map(posixpath.dirname)
@@ -735,6 +740,7 @@ def vendor_gap(
                 "area": area, "op": op, "reference_op": r_op, "dtype": dtype, "shape": shape,
                 "mtl5_s": t_m, "reference_s": t_r,
                 "session": run["session"], "_dir": run["_dir"], "run_id": run["run_id"],
+                "_origin": run["_origin"],
             }
         )  # fmt: skip
 
@@ -774,7 +780,8 @@ def vendor_gap(
     df["pct"] = 100.0 * df["reference_s"] / df["mtl5_s"]
     df = df.sort_values(["session", "run_id"])
     out = (
-        df.groupby(_GAP_KEY, dropna=False, sort=True)
+        # The machine's identity, not only its name, so two machines never pool.
+        df.groupby([*_GAP_KEY, "_origin"], dropna=False, sort=True)
         .agg(
             pct=("pct", "median"),
             pct_lo=("pct", "min"),
