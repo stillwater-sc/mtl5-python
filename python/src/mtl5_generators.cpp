@@ -272,8 +272,13 @@ void register_generators(nb::module_& m) {
                                    std::size_t num_negative,
                                    std::optional<std::uint64_t> seed) {
         require_positive(n, "randsym_indefinite");
-        if (!(kappa >= 1.0))
-            throw std::invalid_argument("randsym_indefinite: kappa must be >= 1");
+        // Checked here, as randspd does, so the message names this function:
+        // MTL5's make_sigma says "randsvd" for every caller (#225).
+        if (!(kappa >= 1.0) || !std::isfinite(kappa))
+            throw std::invalid_argument("randsym_indefinite: kappa must be finite and >= 1");
+        if (mode < 1 || mode > 5)
+            throw std::invalid_argument("randsym_indefinite: mode must be 1-5, got " +
+                                        std::to_string(mode));
         if (num_negative > n)
             throw std::invalid_argument("randsym_indefinite: num_negative must be <= n");
         nogil guard;

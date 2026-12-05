@@ -98,8 +98,10 @@ struct ComplexLU {
     explicit ComplexLU(mtl::mat::dense2D<T> A) : LU(std::move(A)), n(LU.num_rows()) {
         int info = mtl::lu_factor(LU, pivot);
         if (info != 0)
-            throw std::runtime_error("lu: singular matrix (zero pivot at row " +
-                                     std::to_string(info - 1) + ")");
+            // MTL5 refuses a pivot that is zero or NaN; a NaN one (posit's
+            // NaR, a NaN entry) is not a sign of singularity (#225).
+            throw std::runtime_error("lu: singular matrix, or a NaN in it (zero or NaN pivot "
+                                     "at row " + std::to_string(info - 1) + ")");
     }
 };
 

@@ -78,6 +78,48 @@ def test_universal_factors(dtype, tol):
     _check_factors(f, A, tol)
 
 
+# The rest of mtl5.dtypes(), each at a tolerance its precision supports. fp8
+# (e2m5) tops out at 3.9375, so its matrix is scaled into range.
+_MORE_TYPES = [
+    ("f32", 1e-6, 1.0), ("fp8", 1e-1, 0.25), ("fp16", 1e-3, 1.0),
+    ("posit8", 1e-1, 1.0), ("posit64", 1e-14, 1.0), ("fixpnt8", 2e-1, 0.25),
+    ("fixpnt16", 1e-2, 1.0), ("lns16", 1e-2, 1.0), ("lns32", 1e-5, 1.0),
+    ("takum16", 1e-3, 1.0), ("takum32", 1e-6, 1.0), ("td_cascade", 1e-14, 1.0),
+    ("qd_cascade", 1e-14, 1.0),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("dtype, tol, scale", _MORE_TYPES)
+def test_every_other_element_type(dtype, tol, scale):
+    """#225: only posit32, cfloat32, dd_cascade and posit16 were covered."""
+    A = scale * np.array([[4.0, 1.0, 2.0], [1.0, 3.0, 0.5], [2.0, 1.0, 5.0]])
+    f = mtl5.lu(mtl5.convert(A, dtype))
+    assert f.L.dtype == f.U.dtype == dtype
+    _check_factors(f, np.asarray(mtl5.convert(A, dtype).to_numpy(), dtype=np.float64), tol)
+
+
+def test_every_type_is_covered():
+    covered = {d for d, _, _ in _MORE_TYPES} | {"f64", "posit32", "cfloat32", "dd_cascade",
+                                                 "posit16"}  # fmt: skip
+    assert covered == set(mtl5.dtypes())
+
+
+@pytest.mark.parametrize("dtype", ["f64", "posit16", "fixpnt16", "dd_cascade"])
+def test_empty_and_one_by_one(dtype):
+    for n in (0, 1):
+        A = 2.0 * np.eye(n)
+        f = mtl5.lu(mtl5.convert(A, dtype))
+        assert f.L.to_numpy().shape == f.U.to_numpy().shape == (n, n)
+        assert np.asarray(f.perm).tolist() == list(range(n))
+        np.testing.assert_array_equal(np.asarray(f.U.to_numpy(), dtype=np.float64), A)
+
+
+def test_a_nan_pivot_is_named():
+    """A NaN is not singularity, so the message says which it may be (#225)."""
+    with pytest.raises(RuntimeError, match=r"singular matrix, or a NaN in it \(zero or NaN pivot"):
+        mtl5.lu(mtl5.matrix(np.array([[np.nan, 1.0], [1.0, 2.0]])))
+
+
 def test_a_known_interchange():
     f = mtl5.lu(mtl5.matrix(SWAP))
     assert np.asarray(f.pivots).tolist() == [1, 1]  # step 0 swaps rows 0 and 1
