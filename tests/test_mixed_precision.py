@@ -589,6 +589,26 @@ class TestBackwardError:
         """A, x and b all zero: the residual norm, 0, not 0/0."""
         assert mtl5.mixed.backward_error(np.zeros((2, 2)), np.zeros(2), np.zeros(2)) == 0.0
 
+    def test_an_overflowing_denominator_is_not_zero(self):
+        """||A|| ||x|| + ||b|| overflows here (||A||inf = 2e308), and the
+        ratio rnorm / inf read as 0, a perfect solution. The true value is
+        1e300 / (2e308 + 1e300), about 5e-9."""
+        A = np.array([[1e308, -1e308], [0.0, 1.0]])
+        x = np.ones(2)
+        b = np.array([1e300, 1.0])
+        got = mtl5.mixed.backward_error(A, x, b)
+        assert got == pytest.approx(1 / (2e8 + 1), rel=1e-12)  # 1e300 / (2e308 + 1e300)
+
+    def test_scaling_does_not_change_an_ordinary_result(self):
+        rng = np.random.default_rng(8)
+        A = rng.standard_normal((20, 20))
+        x = rng.standard_normal(20)
+        b = rng.standard_normal(20)
+        ref = np.max(np.abs(b - A @ x)) / (
+            np.max(np.abs(A).sum(axis=1)) * np.max(np.abs(x)) + np.max(np.abs(b))
+        )
+        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(ref, rel=1e-12)
+
     @pytest.mark.parametrize("which", [0, 1, 2])
     def test_non_finite_input_gives_nan(self, which):
         """MTL5 takes the norms with std::max, which drops a NaN and used to

@@ -28,7 +28,6 @@
 #include <mtl/operation/norms.hpp>
 #include <mtl/operation/mult.hpp>
 #include <mtl/operation/lu_iterative_refine.hpp>
-#include <mtl/operation/backward_error.hpp>
 #include "mtl5_sparse_refine.hpp"
 #include <mtl/itl/pc/ilu_0.hpp>
 #include <mtl/itl/pc/ic_0.hpp>
@@ -832,15 +831,19 @@ refine_fn refine_for_dtype(const std::string& dtype) {
         "unknown working precision '" + dtype + "'; " + kDtypeHelp);
 }
 
-/// Dense normwise backward error, NaN when x is not finite. MTL5's
-/// normwise_backward_error takes the norms with std::max, which drops a NaN,
-/// so an all-NaN x would otherwise report 0.
-double backward_error_or_nan(const mtl::mat::dense2D<double>& A,
-                             const mtl::vec::dense_vector<double>& x,
-                             const mtl::vec::dense_vector<double>& b) {
-    for (std::size_t i = 0; i < x.size(); ++i)
-        if (!std::isfinite(x[i])) return std::numeric_limits<double>::quiet_NaN();
-    return mtl::normwise_backward_error(A, x, b);
+/// Dense normwise backward error from row-major data, through the same
+/// helper as the sparse one (mtl5_sparse_refine.hpp). Not MTL5's
+/// normwise_backward_error: its std::max drops a NaN, so an all-NaN x
+/// reported 0, and an overflowing denominator also gave 0.
+double dense_backward_error(std::size_t n, const double* A, const double* x,
+                            const double* b) {
+    if (!all_finite(A, n * n)) return std::numeric_limits<double>::quiet_NaN();
+    return backward_error_from_rows(
+        n,
+        [&](std::size_t i, auto&& f) {
+            for (std::size_t j = 0; j < n; ++j) f(A[i * n + j], j);
+        },
+        x, b);
 }
 
 nb::dict refine_result_dict(const mtl::lu_refine_result& r,
@@ -1034,7 +1037,7 @@ void register_mixed_precision(nb::module_& m) {
                         "lu_iterative_refine: the solution is not finite; the '" +
                         working + "' working precision overflowed. Try scaled=True "
                         "or a wider working type");
-            bwd = backward_error_or_nan(A, x, b);
+            bwd = dense_backward_error(n, Ap, n ? &x[0] : nullptr, bp);
             for (std::size_t i = 0; i < n; ++i) buf[i] = x[i];
         } catch (...) {
             delete[] buf;   // no capsule owns it yet
@@ -1069,19 +1072,13 @@ void register_mixed_precision(nb::module_& m) {
         const double* Ap = A_np.data();
         const double* xp = x_np.data();
         const double* bp = b_np.data();
-        if (!all_finite(Ap, n * n) || !all_finite(xp, n) || !all_finite(bp, n))
-            return std::numeric_limits<double>::quiet_NaN();
         nogil guard;
-        mtl::mat::dense2D<double> A(n, n);
-        for (std::size_t r = 0; r < n; ++r)
-            for (std::size_t c = 0; c < n; ++c) A(r, c) = Ap[r * n + c];
-        mtl::vec::dense_vector<double> x(n), b(n);
-        for (std::size_t i = 0; i < n; ++i) { x[i] = xp[i]; b[i] = bp[i]; }
-        return mtl::normwise_backward_error(A, x, b);
+        return dense_backward_error(n, Ap, xp, bp);
     }, "A"_a, "x"_a, "b"_a,
        "Normwise backward error ||b - Ax||_inf / (||A||_inf ||x||_inf + ||b||_inf). "
        "NaN when any input is not finite. When the denominator is 0 (A, x and "
-       "b all zero) it is the residual norm, 0.");
+       "b all zero) it is the residual norm, 0. A denominator that overflows "
+       "is handled by rescaling A and x, so it never reads as 0.");
 
     // ----- Sparse iterative refinement through a factorization ---------------
     mx.def("iterative_refine", &sparse_refine_through<ILU0d>,

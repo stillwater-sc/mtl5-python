@@ -32,6 +32,7 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 /// Shared lock on a direct factorization's `mtx` (see FactorLock in
@@ -65,29 +66,71 @@ inline bool refine_converged(const std::optional<double>& rel_tol, bool mtl_conv
     return std::isfinite(backward_error) && backward_error <= kRefineBackwardTol;
 }
 
-/// Normwise backward error ||b - A x||inf / (||A||inf ||x||inf + ||b||inf) of
-/// a sparse system, in double. NaN when x is not finite: MTL5's dense version
-/// takes the norms with std::max, which drops a NaN and would report 0.
+/// max() that keeps a NaN. std::max(m, NaN) returns m, which is how MTL5's
+/// normwise_backward_error reports 0 for an all-NaN x.
+inline double nan_max(double m, double v) { return (v > m || std::isnan(v)) ? v : m; }
+
+/// Normwise backward error ||b - A x||inf / (||A||inf ||x||inf + ||b||inf),
+/// in double, for any matrix given as a row visitor: rows(i, f) calls
+/// f(a_ij, j) for each stored entry of row i.
+///
+/// NaN, never 0, when it cannot be computed. A non-finite input gives NaN.
+/// When a norm or the denominator overflows -- entries near the double range,
+/// or a factor that does not match A driving x huge -- the ratio rnorm / inf
+/// would be 0 and look converged. That case is redone with A scaled by
+/// alpha and x by beta (powers of two, exact): the residual and the
+/// denominator both scale by alpha * beta, so the ratio is unchanged and the
+/// scaled norms are at most n. If even that overflows, the result is NaN.
+template <typename Rows>
+double backward_error_from_rows(std::size_t n, Rows&& rows, const double* x,
+                                const double* b) {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    if (!all_finite(x, n) || !all_finite(b, n)) return nan;
+    auto pass = [&](double alpha, double beta) {
+        double rnorm = 0.0, anorm = 0.0, xnorm = 0.0, bnorm = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            double ax = 0.0, rowsum = 0.0;
+            rows(i, [&](double a, std::size_t j) {
+                a *= alpha;
+                ax += a * (beta * x[j]);
+                rowsum += std::abs(a);
+            });
+            const double bi = (alpha * beta) * b[i];
+            rnorm = nan_max(rnorm, std::abs(bi - ax));
+            anorm = nan_max(anorm, rowsum);
+            xnorm = nan_max(xnorm, std::abs(beta * x[i]));
+            bnorm = nan_max(bnorm, std::abs(bi));
+        }
+        return std::pair<double, double>(rnorm, anorm * xnorm + bnorm);
+    };
+    auto [rnorm, denom] = pass(1.0, 1.0);
+    if (!std::isfinite(rnorm) || !std::isfinite(denom)) {
+        double amax = 0.0, xmax = 0.0;
+        for (std::size_t i = 0; i < n; ++i) {
+            rows(i, [&](double a, std::size_t) { amax = nan_max(amax, std::abs(a)); });
+            xmax = std::max(xmax, std::abs(x[i]));
+        }
+        if (!std::isfinite(amax)) return nan;
+        int ea = 0, ex = 0;
+        std::frexp(amax, &ea);
+        std::frexp(xmax, &ex);
+        std::tie(rnorm, denom) = pass(std::ldexp(1.0, -ea), std::ldexp(1.0, -ex));
+        if (!std::isfinite(rnorm) || !std::isfinite(denom)) return nan;
+    }
+    return denom > 0.0 ? rnorm / denom : rnorm;
+}
+
+/// The backward error of a sparse system; see backward_error_from_rows.
 inline double sparse_backward_error(const mtl::mat::compressed2D<double>& A,
                                     const mtl::vec::dense_vector<double>& x,
                                     const mtl::vec::dense_vector<double>& b) {
-    const std::size_t n = A.num_rows();
     const auto& st = A.ref_major(); const auto& ix = A.ref_minor(); const auto& v = A.ref_data();
-    double rnorm = 0.0, anorm = 0.0, xnorm = 0.0, bnorm = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!std::isfinite(x[i])) return std::numeric_limits<double>::quiet_NaN();
-        double ax = 0.0, rowsum = 0.0;
-        for (std::size_t k = st[i]; k < st[i + 1]; ++k) {
-            ax += v[k] * x[ix[k]];
-            rowsum += std::abs(v[k]);
-        }
-        rnorm = std::max(rnorm, std::abs(b[i] - ax));
-        anorm = std::max(anorm, rowsum);
-        xnorm = std::max(xnorm, std::abs(x[i]));
-        bnorm = std::max(bnorm, std::abs(b[i]));
-    }
-    const double denom = anorm * xnorm + bnorm;
-    return denom > 0.0 ? rnorm / denom : rnorm;
+    return backward_error_from_rows(
+        A.num_rows(),
+        [&](std::size_t i, auto&& f) {
+            for (std::size_t k = st[i]; k < st[i + 1]; ++k) f(v[k], ix[k]);
+        },
+        x.size() ? &x[0] : nullptr, b.size() ? &b[0] : nullptr);
 }
 
 /// Refine x for A x = b through `M`, returning (x, info).
