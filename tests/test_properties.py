@@ -327,6 +327,50 @@ class TestGrowthFactor:
         # fp16's largest finite value is 65504 < 2**17.
         assert P.growth_factor(self.wilkinson(18), "fp16") == np.inf
 
+    @pytest.mark.parametrize("dtype, n", [("fixpnt8", 5), ("fixpnt16", 8)])
+    def test_a_saturating_format_past_its_range_reads_infinite(self, dtype, n):
+        """#225: fixpnt clamps instead of overflowing, so the growth came
+        back as its largest value over max|A|: 7.9375 for fixpnt8's 16, and
+        127.996 for fixpnt16's 128."""
+        assert P.growth_factor(self.wilkinson(n), dtype) == np.inf
+
+    @pytest.mark.parametrize("dtype, n", [("fixpnt8", 3), ("fixpnt16", 7)])
+    def test_a_saturating_format_within_its_range_is_exact(self, dtype, n):
+        # 4 < 7.9375 and 64 < 127.996: Wilkinson's U is exact in fixpnt.
+        assert P.growth_factor(self.wilkinson(n), dtype) == 2.0 ** (n - 1)
+
+    @pytest.mark.parametrize("dtype", ["lns16", "takum16", "takum32"])
+    def test_lns_and_takum_saturate_too(self, dtype):
+        # A scaled so its U (16 times max|A|) passes the format's largest value.
+        _, hi = P._saturation(dtype)
+        A = self.wilkinson(5) * 2.0 ** np.floor(np.log2(hi / 8))
+        assert P.growth_factor(A, dtype) == np.inf
+        B = self.wilkinson(5) * 2.0 ** np.floor(np.log2(hi / 64))
+        assert P.growth_factor(B, dtype) == 16.0
+
+    def test_an_entry_past_a_saturating_range_is_refused(self):
+        # fixpnt8 would clamp 100 to 7.9375 without a word.
+        with pytest.raises(ValueError, match=r"overflows fixpnt8: .*\[-8, 7.9375\]"):
+            P.growth_factor(np.array([[100.0]]), "fixpnt8")
+        with pytest.raises(ValueError, match="overflows fixpnt8"):
+            P.growth_factor(np.array([[-8.5]]), "fixpnt8")
+        # The ends themselves are in range.
+        assert P.growth_factor(np.array([[-8.0]]), "fixpnt8") == 1.0
+
+    def test_the_saturation_points(self):
+        assert P._saturation("fixpnt8") == (-8.0, 7.9375)
+        assert P._saturation("f32") == (-np.inf, np.inf)
+        assert P._saturation("posit8") == (-(2.0**24), 2.0**24)
+        for dtype in ("f64", "dd_cascade", "fp16", "lns32"):  # these keep an infinity
+            assert P._saturation(dtype) == (-np.inf, np.inf), dtype
+
+    def test_a_u_entry_at_float64s_largest_value_is_a_value(self):
+        """float64's largest finite value is reached, not clamped to: the
+        growth here is M / p = 2 - 2**-52, not infinite."""
+        M = np.finfo(np.float64).max
+        p = 2.0**1023
+        assert P.growth_factor(np.array([[p, p], [-p, M - p]])) == 2 - 2.0**-52
+
     def test_empty_is_one(self):
         assert P.growth_factor(np.zeros((0, 0))) == 1.0
 

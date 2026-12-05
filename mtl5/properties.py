@@ -33,6 +33,8 @@ A e = b − Ax̂ with the residual and the solve both in quad-double.
 
 from __future__ import annotations
 
+import functools
+
 import numpy as np
 
 import mtl5
@@ -70,6 +72,26 @@ _CASCADE_UNIT_ROUNDOFF = {
 def _check_dtype(dtype: str) -> None:
     if dtype not in mtl5.dtypes():
         raise ValueError(f"unknown dtype {dtype!r}; mtl5.dtypes() lists the formats")
+
+
+@functools.cache
+def _saturation(dtype: str) -> tuple[float, float]:
+    """Where ``dtype`` clamps, or ``(-inf, inf)`` if it does not.
+
+    A format saturates when an infinity does not survive conversion into it:
+    fixpnt and lns16 clamp it, posit and takum make it NaR. Those give their
+    most negative and most positive values, the ones float64's extremes
+    round to, which fixpnt does not mirror: fixpnt8 runs from -8 to 7.9375.
+    A format that keeps an infinity (the IEEE ones, float64 and the
+    cascades) overflows to it instead, and gives ``(-inf, inf)``: its largest
+    finite value is an ordinary value, not a clamp.
+    """
+    inf = np.asarray(mtl5.convert(np.array([np.inf]), dtype).to_numpy(), dtype=np.float64)[0]
+    if inf == np.inf:
+        return -np.inf, np.inf
+    big = np.finfo(np.float64).max
+    lo, hi = np.asarray(mtl5.convert(np.array([-big, big]), dtype).to_numpy(), dtype=np.float64)
+    return float(lo), float(hi)
 
 
 def _real_array(x, name: str, ndim: int | None = None) -> np.ndarray:
@@ -484,10 +506,17 @@ def growth_factor(A, dtype: str = "f64") -> float:
     with ρ_U = ρ.
 
     It is 1.0 for an empty matrix, and infinite if an entry of U overflows
-    the format. :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is
-    unusable: exactly zero (a matrix it finds singular), or itself overflowed
-    to inf or NaN. And ``ValueError`` is raised for an A that is not
-    finite, or is not finite or all zero once rounded to the format.
+    the format. A format that saturates instead of overflowing (posit,
+    fixpnt, lns16, takum) clamps an entry past its range to its largest
+    value, so an entry of U at either end of the range, where that end lies
+    beyond max|A|, counts as overflow too: the growth is at least that
+    large, and how much larger is lost.
+    :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is unusable:
+    exactly zero (a matrix it finds singular), or NaN (an inf minus an inf,
+    or a posit's or takum's NaR). An infinite pivot is not refused, and
+    shows as an infinite growth. And ``ValueError`` is raised for an A that is not finite, that
+    lies outside the format's range (where a saturating format would clamp
+    it), or that is all zero once rounded to the format.
     """
     _check_dtype(dtype)
     A = _square(A)
@@ -495,6 +524,10 @@ def growth_factor(A, dtype: str = "f64") -> float:
         raise ValueError("A must be finite")
     if A.shape[0] == 0:
         return 1.0
+    lo, hi = _saturation(dtype)
+    # A saturating format would clamp these to its range without a word.
+    if (A < lo).any() or (A > hi).any():
+        raise ValueError(f"A overflows {dtype}: an entry is outside [{lo:g}, {hi:g}]")
     Af = mtl5.convert(A, dtype)
     a = np.asarray(Af.to_numpy(), dtype=np.float64)
     if not np.isfinite(a).all():
@@ -506,6 +539,12 @@ def growth_factor(A, dtype: str = "f64") -> float:
     if not np.isfinite(U).all():
         # A is finite in the format, so an inf in U, or a NaN made from one
         # (inf - inf), is overflow: the growth exceeds the format's range.
+        return float("inf")
+    # Saturated (#225): fixpnt8 reported 7.9375 for a growth of 16, its
+    # largest value over max|A| = 1. An end of the range counts only where it
+    # lies beyond max|A|: there growth reached it, while an A that holds the
+    # end itself (fixpnt8's -8) has a U that may hold it unchanged.
+    if ((U >= hi) & (hi > amax)).any() or ((U <= lo) & (-lo > amax)).any():
         return float("inf")
     return float(np.abs(U).max() / amax)
 

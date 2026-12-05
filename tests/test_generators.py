@@ -369,6 +369,11 @@ class TestRandsymIndefinite:
             ((6, 10.0), {"num_negative": 7}, "num_negative"),
             ((6, 0.5), {"num_negative": 1}, "kappa"),
             ((0, 10.0), {"num_negative": 0}, "randsym_indefinite"),
+            # #225: these reached MTL5, whose message said "randsvd".
+            ((5, 10.0, 0), {"num_negative": 2}, "randsym_indefinite: mode must be 1-5, got 0"),
+            ((5, 10.0, 6), {"num_negative": 2}, "randsym_indefinite: mode must be 1-5, got 6"),
+            ((5, float("inf")), {"num_negative": 2}, "randsym_indefinite: kappa must be finite"),
+            ((5, float("nan")), {"num_negative": 2}, "randsym_indefinite: kappa must be finite"),
         ],
     )
     def test_invalid_arguments(self, args, kwargs, match):

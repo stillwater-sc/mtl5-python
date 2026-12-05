@@ -944,6 +944,35 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`properties.growth_factor` sees saturation** (#225, #231).
+  - **The bug:** fixpnt, lns16, posit and takum clamp instead of
+    overflowing, so fixpnt8 reported 7.9375 for a growth of 16.
+  - **Now:** a U entry at the format's clamp, where the clamp lies beyond
+    max|A|, reads as infinite growth, and an A outside the format's range is
+    refused.
+- **`convert` refuses NaN into fixpnt8/16** (#225, #231). fixpnt has no NaN,
+  and Universal stored it as 0.
+- **Smaller fixes** (#225, #231):
+  - `generators.randsym_indefinite` checks `mode` and a finite `kappa`
+    itself, so its errors no longer say `randsvd:`.
+  - The SparseLU, KLU and SupernodalLU thresholds round up when narrowed to
+    float32: 1e-50 was refused once it became 0, and 1.00000001 passed as
+    1.0.
+  - `lu`'s error names a NaN pivot as well as a zero one.
+- **`bench.analyze.vendor_gap` compares one run per build per session, and
+  tells machines apart** (#224, #229).
+  - **Duplicate runs:** a session's reference was whichever of two runs the
+    query returned first, and two MTL5 runs of one label were pooled while
+    `sessions` counted 1. Such a session is now refused, naming the files.
+  - **Machines:** a machine is its fingerprint, not its `machine` label.
+    Two boxes sharing a label get the fingerprint appended and never pool. A
+    run without a label is named by its fingerprint instead of being
+    dropped. Runs with no hardware identity count as one machine per
+    directory.
+  - **Unchanged output:** the notebook sample gives the same frame as before.
+- **`trend` and the other entry filters are linear** (#224, #229). They
+  compared every row with every wanted entry: 4.6 s for 13.5k rows and 4500
+  entries, now 2.9 ms, with the same matches.
 - **`mg.galerkin` wrote past its output** when P had more columns than R has
   rows (#223, #226). It checked only that the shapes chain. It now also
   requires A square and `P.num_cols == R.num_rows`.
@@ -2280,6 +2309,56 @@ policy (minor follows the MTL5 release built against), not new surface.
   ([#57](https://github.com/stillwater-sc/mtl5-python/pull/57))
 
 <!-- version list -->
+
+## v5.28.3 (2026-12-05)
+
+### Bug Fixes
+
+- Growth_factor on saturating formats, NaN into fixpnt, narrowed thresholds, error names
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+- Growth_factor on saturating formats, NaN into fixpnt, threshold narrowing, error names (#225)
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+- Saturation only where an infinity does not survive; GIL-free NaN scan
+  ([#231](https://github.com/stillwater-sc/mtl5-python/pull/231),
+  [`e000d45`](https://github.com/stillwater-sc/mtl5-python/commit/e000d45ea74e0dfd630c5cfa0e172aca89e43ee7))
+
+### Documentation
+
+- Session log and CHANGELOG for #229 (#224), MTL5 #1064
+  ([#230](https://github.com/stillwater-sc/mtl5-python/pull/230),
+  [`2d2c660`](https://github.com/stillwater-sc/mtl5-python/commit/2d2c660543d62428bce679f00d2dbd646008a400))
+
+
+## v5.28.2 (2026-12-05)
+
+### Bug Fixes
+
+- **bench**: Runs with no machine identity pair per directory in vendor_gap
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap aggregates by machine identity, not its name
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap pairing by machine and session; linear entry filter (#224)
+  ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+- **bench**: Vendor_gap pairs one run per build per session, by machine fingerprint; linear entry
+  filter ([#229](https://github.com/stillwater-sc/mtl5-python/pull/229),
+  [`9f8a8e2`](https://github.com/stillwater-sc/mtl5-python/commit/9f8a8e274b5a95529d6ddbe4dfc5b84b87d5ce08))
+
+### Documentation
+
+- Session log for 2026-12-05, the first QA sweep and #226
+  ([#227](https://github.com/stillwater-sc/mtl5-python/pull/227),
+  [`b6abad2`](https://github.com/stillwater-sc/mtl5-python/commit/b6abad23919638a6aefbe23d5b2e6388a7257bd5))
+
 
 ## v5.28.1 (2026-12-05)
 

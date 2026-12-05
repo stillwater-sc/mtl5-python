@@ -956,17 +956,44 @@ void register_mixed_precision(nb::module_& m) {
        "means 'accumulate in the element precision')");
 
     // ----- convert() ---------------------------------------------------------
-    m.def("convert", [](nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> a,
-                        const std::string& dtype) {
-        return vec_ctor_for(dtype)(a.data(), a.shape(0));
+    // fixpnt has no NaN: Universal turns one into 0, a valid value, with no
+    // sign of it (#225). Refuse it there. Its infinities saturate, which is
+    // the format's documented overflow, and posit and takum map an infinity
+    // to NaR (NaN), which is theirs.
+    auto refuse_nan = [](const double* p, std::size_t n, const std::string& dtype) {
+        if (dtype.rfind("fixpnt", 0) != 0) return;
+        std::size_t bad = n;
+        {
+            nogil guard;   // a scan of the whole input, like the conversion's
+            for (std::size_t i = 0; i < n; ++i)
+                if (std::isnan(p[i])) { bad = i; break; }
+        }
+        if (bad < n)
+            throw std::invalid_argument(
+                "convert: " + dtype + " has no NaN, and would store one as 0 "
+                "(entry " + std::to_string(bad) + ")");
+    };
+    m.def("convert", [refuse_nan](nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
+                                              nb::device::cpu> a,
+                                  const std::string& dtype) {
+        auto ctor = vec_ctor_for(dtype);   // an unknown dtype first
+        refuse_nan(a.data(), a.shape(0), dtype);
+        return ctor(a.data(), a.shape(0));
     }, "a"_a, "dtype"_a,
-       "Re-quantize a 1-D float64 array into another number system");
+       "Re-quantize a 1-D float64 array into another number system. A NaN "
+       "into fixpnt8/16, which has none, is a ValueError; a value past a "
+       "saturating format's range is clamped to it.");
 
-    m.def("convert", [](nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu> a,
-                        const std::string& dtype) {
-        return mat_ctor_for(dtype)(a.data(), a.shape(0), a.shape(1));
+    m.def("convert", [refuse_nan](nb::ndarray<const double, nb::ndim<2>, nb::c_contig,
+                                              nb::device::cpu> a,
+                                  const std::string& dtype) {
+        auto ctor = mat_ctor_for(dtype);
+        refuse_nan(a.data(), a.shape(0) * a.shape(1), dtype);
+        return ctor(a.data(), a.shape(0), a.shape(1));
     }, "a"_a, "dtype"_a,
-       "Re-quantize a 2-D float64 array into another number system");
+       "Re-quantize a 2-D float64 array into another number system. A NaN "
+       "into fixpnt8/16, which has none, is a ValueError; a value past a "
+       "saturating format's range is clamped to it.");
 
     m.def("dtypes", []() {
         return std::vector<std::string>{

@@ -100,6 +100,37 @@ class TestConvert:
         with pytest.raises(ValueError, match="unknown dtype"):
             mtl5.convert(np.zeros(3), "bfloat16")
 
+    @pytest.mark.parametrize("dtype", ["fixpnt8", "fixpnt16"])
+    @pytest.mark.parametrize("shape", [(3,), (1, 3)])
+    def test_nan_into_fixpnt_is_refused(self, dtype, shape):
+        """#225: fixpnt has no NaN, and Universal stored one as 0."""
+        x = np.array([1.0, np.nan, 2.0]).reshape(shape)
+        with pytest.raises(ValueError, match=f"{dtype} has no NaN"):
+            mtl5.convert(x, dtype)
+
+    @pytest.mark.parametrize(
+        "dtype, lo, hi", [("fixpnt8", -8.0, 7.9375), ("fixpnt16", -128.0, 127.99609375)]
+    )
+    def test_fixpnt_saturates_past_its_range(self, dtype, lo, hi):
+        x = np.array([np.inf, -np.inf, 1e6, -1e6, hi, lo])
+        np.testing.assert_array_equal(mtl5.convert(x, dtype).to_numpy(), [hi, lo, hi, lo, hi, lo])
+
+    def test_nan_survives_into_a_format_that_has_one(self):
+        for dtype in ("f32", "posit16", "lns32", "dd_cascade"):
+            assert np.isnan(mtl5.convert(np.array([np.nan]), dtype).to_numpy()[0]), dtype
+
+    @pytest.mark.parametrize("dtype", ["posit16", "fixpnt8", "f64"])
+    def test_empty_input(self, dtype):
+        assert mtl5.convert(np.zeros(0), dtype).to_numpy().shape == (0,)
+        assert mtl5.convert(np.zeros((0, 3)), dtype).to_numpy().shape == (0, 3)
+
+    @pytest.mark.parametrize("dtype", ["posit16", "fixpnt16", "f64"])
+    def test_non_contiguous_input_is_read_in_order(self, dtype):
+        a = np.arange(12.0).reshape(3, 4)
+        for view in (a[:, ::2], a.T, a[::2], np.arange(10.0)[::3]):
+            assert not view.flags.c_contiguous
+            np.testing.assert_array_equal(mtl5.convert(view, dtype).to_numpy(), view)
+
 
 class TestAccumulatorPolicy:
     @pytest.fixture
