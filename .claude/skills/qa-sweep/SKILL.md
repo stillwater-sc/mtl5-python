@@ -5,7 +5,7 @@ disable-model-invocation: true
 allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(gh api *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at f3346d6 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at 7741255 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 # Daily QA sweep
 
@@ -210,10 +210,14 @@ gh api repos/<repo>/issues -f 'labels[]=qa-sweep' \
   -f body="$(cat <<'BODY'
 <the body above>
 BODY
-)" --jq '.number, .html_url'
+)" --jq '.number, .html_url, ([.labels[].name] | index("qa-sweep") != null)'
 ```
 
-It prints the new issue's number and URL.
+It prints the new issue's number, its URL, and whether the `qa-sweep` label
+was applied. GitHub drops `labels` without an error when the caller cannot
+label issues, and the next sweep finds this one only by its label. If the
+third line is `false`, the sweep is not recorded: say so in your final
+output, with the issue's URL, as a failure to file.
 
 Leave out a section with no entries. If the sweep found nothing, still file
 the issue, saying so, and close it right away:
