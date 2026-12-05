@@ -944,6 +944,21 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`properties.growth_factor` sees saturation** (#225, #231).
+  - **The bug:** fixpnt, lns16, posit and takum clamp instead of
+    overflowing, so fixpnt8 reported 7.9375 for a growth of 16.
+  - **Now:** a U entry at the format's clamp, where the clamp lies beyond
+    max|A|, reads as infinite growth, and an A outside the format's range is
+    refused.
+- **`convert` refuses NaN into fixpnt8/16** (#225, #231). fixpnt has no NaN,
+  and Universal stored it as 0.
+- **Smaller fixes** (#225, #231):
+  - `generators.randsym_indefinite` checks `mode` and a finite `kappa`
+    itself, so its errors no longer say `randsvd:`.
+  - The SparseLU, KLU and SupernodalLU thresholds round up when narrowed to
+    float32: 1e-50 was refused once it became 0, and 1.00000001 passed as
+    1.0.
+  - `lu`'s error names a NaN pivot as well as a zero one.
 - **`bench.analyze.vendor_gap` compares one run per build per session, and
   tells machines apart** (#224, #229).
   - **Duplicate runs:** a session's reference was whichever of two runs the
