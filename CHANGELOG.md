@@ -944,6 +944,29 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **The posit16 pandas column supports what its docstring promised**
+  (#234, #236).
+  - **Reductions and operators:**
+    - `sum`, `mean`, `std` and the other reductions, `cumsum` and the
+      other accumulations, `groupby().sum()`, `agg` and `describe()` used to
+      raise. So did `2 * s`, `-s` and `s > 1`.
+    - Each result is computed in float64 and rounded to posit16 once. A
+      string operand compares as it does with float64.
+  - **Missing values:** `pd.NA`, `None` and NaN are stored as NaN, and
+    `to_numpy(na_value=)` is honoured.
+  - **Aliasing:**
+    - `to_numpy()` returns a new array, so writing to it can no longer store
+      an unrounded value.
+    - `np.asarray(arr)` gives a read-only view, and
+      `__array__(dtype, copy=False)` raises when it would have to copy.
+    - `Posit16Array(other, copy=False)` shares storage, as pandas allows,
+      and a read-only source stays read-only.
+  - **pandas 3:** the read-only flag is honoured.
+  - **Tests:** pandas' own ExtensionArray conformance suite now runs on the
+    column. It passes on pandas 2.3 and 3.1.
+- **The universal_dtypes round trips run on every CI platform** (#234,
+  #236). `build-and-test` installs the `universal` extra
+  (`universal_dtypes>=3.0`); before, only `ecosystem-test` ran them.
 - **`properties.growth_factor` sees saturation** (#225, #231).
   - **The bug:** fixpnt, lns16, posit and takum clamp instead of
     overflowing, so fixpnt8 reported 7.9375 for a growth of 16.
