@@ -944,6 +944,20 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`bench.analyze.vendor_gap` compares one run per build per session, and
+  tells machines apart** (#224, #229).
+  - **Duplicate runs:** a session's reference was whichever of two runs the
+    query returned first, and two MTL5 runs of one label were pooled while
+    `sessions` counted 1. Such a session is now refused, naming the files.
+  - **Machines:** a machine is its fingerprint, not its `machine` label.
+    Two boxes sharing a label get the fingerprint appended and never pool. A
+    run without a label is named by its fingerprint instead of being
+    dropped. Runs with no hardware identity count as one machine per
+    directory.
+  - **Unchanged output:** the notebook sample gives the same frame as before.
+- **`trend` and the other entry filters are linear** (#224, #229). They
+  compared every row with every wanted entry: 4.6 s for 13.5k rows and 4500
+  entries, now 2.9 ms, with the same matches.
 - **`mg.galerkin` wrote past its output** when P had more columns than R has
   rows (#223, #226). It checked only that the shapes chain. It now also
   requires A square and `P.num_cols == R.num_rows`.
