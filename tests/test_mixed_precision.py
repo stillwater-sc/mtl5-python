@@ -599,6 +599,37 @@ class TestBackwardError:
         got = mtl5.mixed.backward_error(A, x, b)
         assert got == pytest.approx(1 / (2e8 + 1), rel=1e-12)  # 1e300 / (2e308 + 1e300)
 
+    def test_an_underflowing_product_is_not_zero(self):
+        """A x and ||A|| ||x|| both underflow to 0 unscaled, and 0 / 0 read
+        as 0. With b = 0 the residual is A x itself: backward error 1."""
+        tiny = 2.0**-600
+        assert mtl5.mixed.backward_error(
+            np.array([[tiny]]), np.array([tiny]), np.zeros(1)
+        ) == pytest.approx(1.0)
+
+    def test_b_survives_when_the_scale_factors_would_cancel(self):
+        """A = [[a, -a], [a, -a]], a = 2^536, x = [2^537, 2^537]: A x = 0
+        and ||A|| ||x|| = 2^1074 overflows, while b = 2^1023 is finite. A
+        combined scale 2^-536 * 2^-537 rounds to 0 and would drop b. The
+        value is 2^1023 / (2^1074 + 2^1023) = 1 / (2^51 + 1)."""
+        a = 2.0**536
+        A = np.array([[a, -a], [a, -a]])
+        x = np.full(2, 2.0**537)
+        b = np.full(2, 2.0**1023)
+        got = mtl5.mixed.backward_error(A, x, b)
+        assert got == pytest.approx(1 / (2.0**51 + 1), rel=1e-12)
+
+    @pytest.mark.parametrize(
+        "A, x, b, expected",
+        [
+            (np.zeros((2, 2)), np.ones(2), np.ones(2), 1.0),  # r = b, denominator ||b||
+            (np.eye(2), np.zeros(2), np.full(2, 1e-300), 1.0),
+            (np.zeros((2, 2)), np.full(2, 1e300), np.full(2, 1e-300), 1.0),
+        ],
+    )
+    def test_degenerate_scales(self, A, x, b, expected):
+        assert mtl5.mixed.backward_error(A, x, b) == pytest.approx(expected)
+
     def test_scaling_does_not_change_an_ordinary_result(self):
         rng = np.random.default_rng(8)
         A = rng.standard_normal((20, 20))
