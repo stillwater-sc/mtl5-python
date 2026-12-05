@@ -2,10 +2,10 @@
 name: qa-sweep
 description: Daily QA sweep of a C++ or Python repository. Builds and runs the tests, reviews the commits since the last sweep, takes a deep pass over one area in rotation (with sanitizers), and files the findings as one GitHub issue labelled qa-sweep. Reads the repository's .claude/qa-sweep.md for everything repo-specific. Meant for a scheduled run; read-only on the code.
 disable-model-invocation: true
-allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(gh issue list *) Bash(gh issue view *) Bash(gh issue create *) Bash(gh issue close *) Bash(gh label list *) Bash(gh label create *) Bash(date *) Bash(nproc) Bash(mkdir *)
+allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash(gh api *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at d264dec by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at f3346d6 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 # Daily QA sweep
 
@@ -38,14 +38,17 @@ If the file is missing, file no issue. Report that the repository has no
 
 - **Read-only on the repository.** Don't edit tracked files, commit, push,
   open pull requests, or comment on any existing issue or PR. Your only write
-  to GitHub is the one sweep issue in step 6, and creating the `qa-sweep`
-  label if it is missing. The `allowed-tools` above pre-approve only the
-  read-only `git` subcommands and those `gh` operations; they don't block
+  to GitHub is the one sweep issue in step 7, and creating the `qa-sweep`
+  label if it is missing. The `allowed-tools` above pre-approve the read-only
+  `git` subcommands and all of `gh api`, writes included; they don't block
   anything else, so these rules still apply.
+- **GitHub through `gh api` only.** Use the REST calls below, not `gh issue`
+  or `gh label`: those use GitHub's GraphQL API, which cloud sessions block
+  (the call fails with a 403). REST works the same locally and in the cloud.
 - **Builds:** only the commands and build directories the config gives, at
   its `-j` limit. Scratch programs go under `build-qa-scratch/`. Run long
-  builds in the background and wait for them; a foreground command can time
-  out.
+  builds in the background and wait for the task to finish, not with a long
+  `sleep`; a foreground command can time out.
 - Use the `qa-reviewer` agent for the reviews in steps 3 and 4 (when this
   skill is loaded as a plugin, the agent is `qa-sweep:qa-reviewer`). Pass it
   the config's **Review focus** with every request. It knows what counts as a
@@ -56,9 +59,12 @@ If the file is missing, file no issue. Report that the repository has no
 ```bash
 date -u +%F                         # the sweep's date
 git rev-parse HEAD                  # the commit being swept
-gh issue list --repo <repo> --label qa-sweep --state all \
-  --limit 1 --json number,body
+gh api --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | {number, body}' | head -n 1
 ```
+
+The list is newest first. It includes pull requests, so the `select` drops
+any that carry the label; the first line left is the last sweep.
 
 The last sweep's issue body has a line `Swept commit: <sha>`. The range for
 step 3 is `<sha>..HEAD`. If there is no earlier sweep, or the sha is not in
@@ -112,41 +118,62 @@ Then:
    functional bug. Give the test, the report's first frame inside the
    project's own sources, and the error kind.
 
-## 5. Drop what is already reported
+## 5. Confirm the findings against the build
+
+The reviews in steps 3 and 4 can start while step 2's build is still
+running. If so, tell each reviewer that a build is running and not to build
+or install anything itself, so it doesn't race the build.
+
+Once the build and tests have finished, and if the build succeeded, go back
+over every functional bug still marked **unconfirmed**. Confirm it against
+the build step 2 made (the installed package, or the config's build
+directories) with a short scratch program under `build-qa-scratch/`, either
+yourself or by sending the findings back to `qa-reviewer` and telling it the
+build is done and which build to use. Mark each one **confirmed** with the
+values the program printed, or drop it if the program shows it is wrong. A
+finding that can't be checked in a few lines stays **unconfirmed**. Don't
+rebuild or reinstall to do this.
+
+## 6. Drop what is already reported
 
 ```bash
-gh issue list --repo <repo> --label qa-sweep --state open \
-  --limit 50 --json number,title,body
-gh issue list --repo <repo> --state open --limit 1000 --json number,title
+gh api --paginate 'repos/<repo>/issues?labels=qa-sweep&state=open&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | {number, title, body}'
+gh api --paginate 'repos/<repo>/issues?state=open&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | {number, title}'
 ```
 
 Then, for each finding, search the open issues' titles and bodies for its
 file, function or symptom:
 
 ```bash
-gh issue list --repo <repo> --state open --limit 200 \
-  --search '<file or symbol> in:title,body' --json number,title,body
+gh api --paginate -X GET search/issues -f per_page=100 \
+  -f q='repo:<repo> is:issue is:open <file or symbol> in:title,body' \
+  --jq '{total_count, incomplete_results}, (.items[] | {number, title, body})'
 ```
 
-If a search returns all 200, it was cut off. Split it by creation date
-without changing the terms (add `created:<YYYY-MM-DD` to one search and
-`created:>=YYYY-MM-DD` to the other), and keep splitting until every part
-returns fewer than 200. `created:` also takes times
+A search that timed out returns partial results with `incomplete_results`
+true. Run it again; if it is still incomplete, split it as below. The search
+API also returns at most 1000 results, so if `total_count` is over 1000, the
+search was cut off. Split it by creation date without changing the terms
+(add `created:<YYYY-MM-DD` to one search and `created:>=YYYY-MM-DD` to the
+other), and keep splitting until every part is complete, with a
+`total_count` of 1000 or less. `created:` also takes times
 (`created:2026-01-05T00:00:00..2026-01-05T11:59:59`), so a single day that
-still returns 200 is split by hours, down to the second if need be. Check
+is still cut off is split by hours, down to the second if need be. Check
 every part before deciding that no open issue reports the finding.
 
 Leave out a finding that an open issue already reports. Mention it under
 "Still open" with the issue number, and don't comment on that issue.
 
-## 6. File the sweep issue
+## 7. File the sweep issue
 
 Create the label if it doesn't exist:
 
 ```bash
-gh label list --repo <repo> --search qa-sweep --json name
-gh label create qa-sweep --repo <repo> --color 5319e7 \
-  --description "Findings of the daily QA sweep"
+gh api repos/<repo>/labels/qa-sweep --jq .name   # fails with a 404 if it is missing
+gh api repos/<repo>/labels -f name=qa-sweep -f color=5319e7 \
+  -f description="Findings of the daily QA sweep"
 ```
 
 File one issue, titled `QA sweep YYYY-MM-DD: <area>`, labelled `qa-sweep`,
@@ -161,7 +188,7 @@ Build and tests: <passed / which failed>
 Sanitizers: <passed / which reported / none configured>
 
 ## Functional bugs
-- **<title>**: `<file:line>`. <triggering input and effect>. <confirmed with a test program / unconfirmed>.
+- **<title>**: `<file:line>`. <triggering input and effect>. <confirmed with a test program, and what it printed / unconfirmed>.
 
 ## Regression gaps
 - ...
@@ -178,19 +205,19 @@ Sanitizers: <passed / which reported / none configured>
 File it with the body passed inline, so nothing is written to the checkout:
 
 ```bash
-gh issue create --repo <repo> --label qa-sweep \
-  --title "QA sweep YYYY-MM-DD: <area>" \
-  --body "$(cat <<'BODY'
+gh api repos/<repo>/issues -f 'labels[]=qa-sweep' \
+  -f title="QA sweep YYYY-MM-DD: <area>" \
+  -f body="$(cat <<'BODY'
 <the body above>
 BODY
-)"
+)" --jq '.number, .html_url'
 ```
 
-`gh issue create` prints the new issue's URL; its number is the last part.
+It prints the new issue's number and URL.
 
 Leave out a section with no entries. If the sweep found nothing, still file
 the issue, saying so, and close it right away:
-`gh issue close <n> --repo <repo> --reason completed`. The closed issue keeps
+`gh api -X PATCH repos/<repo>/issues/<n> -f state=closed -f state_reason=completed`. The closed issue keeps
 the `Swept commit` line for the next sweep, without adding an open issue.
 
 If the issue can't be filed (`gh` not logged in, no network, a refused
