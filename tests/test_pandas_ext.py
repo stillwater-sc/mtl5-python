@@ -265,6 +265,19 @@ class TestOperators:
         other = pd.Series(pd.array([1.0, 2.0, 4.0], dtype="posit16"))
         assert list(s > other) == [False, True, False]
 
+    @pytest.mark.parametrize("other", ["1", "x", pd.Timestamp("2020-01-01")])
+    def test_non_numbers_compare_as_float64_does(self, s, other):
+        # "1" is not 1.0: no float conversion may reinterpret the operand.
+        f = s.astype("float64")
+        assert list(s == other) == list(f == other) == [False] * 3
+        assert list(s != other) == list(f != other) == [True] * 3
+
+    def test_ordering_or_arithmetic_with_a_string_raises(self, s):
+        with pytest.raises(TypeError):
+            s < "x"  # noqa: B015
+        with pytest.raises(TypeError):
+            s + "1"
+
     def test_numpy_scalar_on_the_left(self, s):
         r = np.float64(2.0) * s.array
         assert isinstance(r, mtl5.Posit16Array)

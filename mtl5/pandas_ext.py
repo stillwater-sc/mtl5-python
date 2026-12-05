@@ -20,6 +20,7 @@ Only posit16 is implemented, as a reference for the other Universal types.
 
 from __future__ import annotations
 
+import numbers
 import operator
 from typing import Any
 
@@ -83,6 +84,8 @@ if HAS_PANDAS:
 
         def __repr__(self) -> str:
             return "Posit16Dtype()"
+
+    _NUMERIC_KINDS = ("floating", "integer", "mixed-integer-float", "boolean", "empty")
 
     _REDUCTIONS = {
         "sum": np.sum,
@@ -314,16 +317,28 @@ if HAS_PANDAS:
 
         # ---- Arithmetic and comparisons --------------------------------------
         def _operand(self, other):
-            if isinstance(other, (pd.Series, pd.Index, pd.DataFrame)):
-                return NotImplemented
+            """``other`` as float64, or None when it isn't numbers (a string,
+            a timestamp, a complex value), which no float conversion may
+            reinterpret: ``"1"`` is not 1.0."""
             if isinstance(other, Posit16Array):
                 return other._data
-            return _as_float64(other)
+            if not is_list_like(other):
+                if isinstance(other, (numbers.Real, np.integer, np.floating)):
+                    return np.float64(other)
+                return np.float64(np.nan) if pd.isna(other) else None
+            arr = np.asarray(other)
+            if arr.dtype.kind in "biuf":
+                return arr.astype(np.float64)
+            if arr.dtype == object and infer_dtype(arr, skipna=True) in _NUMERIC_KINDS:
+                return _as_float64(arr)
+            return None
 
         def _arith(self, other, op):
-            rhs = self._operand(other)
-            if rhs is NotImplemented:
+            if isinstance(other, (pd.Series, pd.Index, pd.DataFrame)):
                 return NotImplemented
+            rhs = self._operand(other)
+            if rhs is None:
+                return NotImplemented  # Python then raises TypeError
             with np.errstate(all="ignore"):
                 result = np.asarray(op(self._data, rhs), dtype=np.float64)
             if result.ndim != 1:
@@ -331,9 +346,14 @@ if HAS_PANDAS:
             return type(self)._from_quantized(_quantize(np.ascontiguousarray(result)))
 
         def _cmp(self, other, op):
-            rhs = self._operand(other)
-            if rhs is NotImplemented:
+            if isinstance(other, (pd.Series, pd.Index, pd.DataFrame)):
                 return NotImplemented
+            rhs = self._operand(other)
+            if rhs is None:
+                # Not numbers: compare as Python objects, as float64 does.
+                # == is False and != True; an ordering raises TypeError.
+                rhs = np.asarray(other, dtype=object) if is_list_like(other) else other
+                return np.asarray(op(self._data.astype(object), rhs), dtype=bool)
             return np.asarray(op(self._data, rhs), dtype=bool)
 
         def __add__(self, other):
