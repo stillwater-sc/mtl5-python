@@ -104,7 +104,7 @@ def test_every_type_is_covered():
     assert covered == set(mtl5.dtypes())
 
 
-@pytest.mark.parametrize("dtype", ["f64", "posit16", "fixpnt16", "dd_cascade"])
+@pytest.mark.parametrize("dtype", mtl5.dtypes())
 def test_empty_and_one_by_one(dtype):
     for n in (0, 1):
         A = 2.0 * np.eye(n)

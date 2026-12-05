@@ -962,11 +962,16 @@ void register_mixed_precision(nb::module_& m) {
     // to NaR (NaN), which is theirs.
     auto refuse_nan = [](const double* p, std::size_t n, const std::string& dtype) {
         if (dtype.rfind("fixpnt", 0) != 0) return;
-        for (std::size_t i = 0; i < n; ++i)
-            if (std::isnan(p[i]))
-                throw std::invalid_argument(
-                    "convert: " + dtype + " has no NaN, and would store one as 0 "
-                    "(entry " + std::to_string(i) + ")");
+        std::size_t bad = n;
+        {
+            nogil guard;   // a scan of the whole input, like the conversion's
+            for (std::size_t i = 0; i < n; ++i)
+                if (std::isnan(p[i])) { bad = i; break; }
+        }
+        if (bad < n)
+            throw std::invalid_argument(
+                "convert: " + dtype + " has no NaN, and would store one as 0 "
+                "(entry " + std::to_string(bad) + ")");
     };
     m.def("convert", [refuse_nan](nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
                                               nb::device::cpu> a,

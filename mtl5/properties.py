@@ -76,13 +76,19 @@ def _check_dtype(dtype: str) -> None:
 
 @functools.cache
 def _saturation(dtype: str) -> tuple[float, float]:
-    """Where ``dtype`` clamps: the values float64's extremes round to.
+    """Where ``dtype`` clamps, or ``(-inf, inf)`` if it does not.
 
-    A format that overflows to infinity (the IEEE ones) gives ``(-inf, inf)``.
-    One that saturates (posit, fixpnt, lns16, takum) gives its most negative
-    and most positive values, which fixpnt does not mirror: fixpnt8 runs
-    from -8 to 7.9375. float64 and the cascades give float64's own limits.
+    A format saturates when an infinity does not survive conversion into it:
+    fixpnt and lns16 clamp it, posit and takum make it NaR. Those give their
+    most negative and most positive values, the ones float64's extremes
+    round to, which fixpnt does not mirror: fixpnt8 runs from -8 to 7.9375.
+    A format that keeps an infinity (the IEEE ones, float64 and the
+    cascades) overflows to it instead, and gives ``(-inf, inf)``: its largest
+    finite value is an ordinary value, not a clamp.
     """
+    inf = np.asarray(mtl5.convert(np.array([np.inf]), dtype).to_numpy(), dtype=np.float64)[0]
+    if inf == np.inf:
+        return -np.inf, np.inf
     big = np.finfo(np.float64).max
     lo, hi = np.asarray(mtl5.convert(np.array([-big, big]), dtype).to_numpy(), dtype=np.float64)
     return float(lo), float(hi)
