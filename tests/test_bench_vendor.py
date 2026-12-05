@@ -608,6 +608,32 @@ class TestVendorGapMachines:
         assert row["sessions"] == 3
 
 
+class TestVendorGapUnidentifiedRuns:
+    """Runs whose sidecars name no hardware and no host share the empty
+    identity's fingerprint. Each directory of them is its own machine, so one
+    directory's newer commit does not drop another's runs."""
+
+    IDENTITY = ("cpu_vendor", "cpu_brand", "cpu_arch", "cpu_logical_cores", "preflight_host")
+
+    def _unidentified(self, root, where, commit):
+        dest = root / where / "mtl5_bench" / SESSIONS[0]
+        blank = {k: "" for k in self.IDENTITY} | {"git_commit": commit}
+        for run in ("blas-t1", "native-t1", "native-fast-t1"):
+            _copy_run(root, SESSIONS[0], run, run, dest=dest, sidecar_edits=blank)
+
+    def test_two_directories_at_different_commits_both_appear(self, tmp_path):
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root, ignore=shutil.ignore_patterns(LATEST))
+        self._unidentified(root, "box-a", "aaaaaaaaaaaa")
+        self._unidentified(root, "box-b", "bbbbbbbbbbbb")
+        con, _ = bench.ingest(root, time_from_git=False)
+        g = analyze.vendor_gap(con, tiers=BOTH)
+        commits = set(g["git_commit"])
+        assert {"aaaaaaaaaaaa", "bbbbbbbbbbbb"} <= commits, commits
+        box = g[g["git_commit"] == "aaaaaaaaaaaa"]
+        assert (box["sessions"] == 1).all()
+
+
 class TestSweepGapSingleBackendOlderSweep:
     """The #222 sweep's gap: an older sweep that measured one backend."""
 

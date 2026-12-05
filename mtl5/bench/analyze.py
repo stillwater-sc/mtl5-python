@@ -557,11 +557,15 @@ def _latest_first(df):
 def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     """Each machine's runs of ``labels`` at one commit, with their sessions.
 
-    A machine is a fingerprint, not a ``machine`` label: two boxes given one
-    label stay two machines (#224). A run's ``machine`` is its label, or its
-    directory, or else its fingerprint; a label that two fingerprints share
-    gets the fingerprint appended, so the two never pool in one row.
-    ``_dir`` is the run's directory, which is what pairs runs into a session.
+    A machine (``_origin``) is a fingerprint, not a ``machine`` label: two
+    boxes given one label stay two machines (#224). A run whose sidecar names
+    no hardware and no host has the empty identity's fingerprint, which every
+    such run shares, so its machine is the directory holding its sessions
+    instead, as :func:`sweep_gap` does: one such directory's newer commit
+    must not drop another's runs. A run's ``machine`` is its label, or its
+    directory, or else its fingerprint; a label two machines share gets the
+    fingerprint (or that directory) appended, so the two never pool in one
+    row. ``_dir`` is the run's directory, which pairs runs into a session.
     """
     import posixpath
 
@@ -583,8 +587,17 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     )
     if commit is not None:
         runs = runs[runs["git_commit"].map(lambda c: c.startswith(commit)).astype(bool)]
+    from .sysinfo import machine_fingerprint
+
+    nobody = machine_fingerprint({})
+    parent = runs["path"].map(lambda p: posixpath.dirname(posixpath.dirname(p)))
+    unidentified = runs["machine_fingerprint"] == nobody
+    runs = runs.assign(
+        _origin=runs["machine_fingerprint"].where(~unidentified, "unidentified:" + parent),
+        _where=runs["machine_fingerprint"].where(~unidentified, parent),
+    )
     picked = []
-    for _, group in runs.groupby("machine_fingerprint", sort=True):
+    for _, group in runs.groupby("_origin", sort=True):
         refs = group[group["label"] == reference]
         if refs.empty:
             continue
@@ -604,10 +617,11 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     runs = pd.concat(picked).reset_index(drop=True)
     named = runs["machine"].notna() & (runs["machine"] != "")
     runs["machine"] = runs["machine"].where(named, runs["machine_fingerprint"])
-    shared = runs.groupby("machine")["machine_fingerprint"].transform("nunique") > 1
+    shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
     runs.loc[shared, "machine"] = (
-        runs.loc[shared, "machine"] + " [" + runs.loc[shared, "machine_fingerprint"] + "]"
+        runs.loc[shared, "machine"] + " [" + runs.loc[shared, "_where"] + "]"
     )
+    runs = runs.drop(columns=["_where"])
     runs["session"] = runs["path"].map(_session_of)
     runs["_dir"] = runs["path"].map(posixpath.dirname)
     return runs
@@ -621,7 +635,7 @@ def _one_run_per_build(runs):
     two sessions (#224). A run's time is its directory's, so the runs of one
     session tie, and neither can be taken as the current one.
     """
-    key = ["machine_fingerprint", "threads", "_dir", "label"]
+    key = ["_origin", "threads", "_dir", "label"]
     dup = runs[runs.duplicated(key, keep=False)]
     if dup.empty:
         return
@@ -724,7 +738,7 @@ def vendor_gap(
             }
         )  # fmt: skip
 
-    for _, group in runs.groupby(["machine_fingerprint", "threads", "_dir"], sort=True):
+    for _, group in runs.groupby(["_origin", "threads", "_dir"], sort=True):
         refs = group[group["label"] == reference]
         if not refs.empty:
             ref = refs.iloc[0]
