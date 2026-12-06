@@ -448,11 +448,17 @@ def default_rtol(dtype):
     1e-10 for float64 and sqrt(eps) of float32 (about 3.5e-4) for float32.
     `dtype` is a NumPy dtype or type, or MTL5's "f64" / "f32".
     """
+    msg = f"no default rtol for {dtype!r}: the solvers take float32 or float64"
     key = {"f64": np.float64, "f32": np.float32}.get(dtype, None)
     if key is None:
-        key = np.dtype(dtype).type
+        try:
+            key = np.dtype(dtype).type
+        except TypeError:
+            # A name NumPy does not know on this platform, such as "f16"
+            # (float128) on macOS: the same answer as for a known one.
+            raise TypeError(msg) from None
     if key not in _DEFAULT_RTOL:
-        raise TypeError(f"no default rtol for {dtype!r}: the solvers take float32 or float64")
+        raise TypeError(msg)
     return _DEFAULT_RTOL[key]
 
 

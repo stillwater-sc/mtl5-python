@@ -388,9 +388,13 @@ class TestDefaultRtolFollowsTheDtype:
             ms.default_rtol(np.float16)
 
     @pytest.mark.parametrize(
-        "dtype", [np.int32, np.int64, "int32", np.complex64, np.complex128, "complex128", "f16"]
+        "dtype",
+        [np.int32, np.int64, "int32", np.complex64, np.complex128, "complex128", "f16", "fp16"],
     )
     def test_no_default_for_other_types(self, dtype):
+        # "f16" is float128 where NumPy has it and unknown where it does not
+        # (macOS); "fp16" is MTL5's half, a name NumPy never knows. Both are
+        # refused the same way.
         with pytest.raises(TypeError, match="float32 or float64"):
             ms.default_rtol(dtype)
 
