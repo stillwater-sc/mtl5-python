@@ -2333,6 +2333,65 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.5 (2026-12-06)
+
+### Bug Fixes
+
+- **sparse**: Default_rtol refuses a dtype name NumPy does not know like any other
+  ([#239](https://github.com/stillwater-sc/mtl5-python/pull/239),
+  [`16b1c65`](https://github.com/stillwater-sc/mtl5-python/commit/16b1c65b4c99123f3d858f7534d08a55007c6dd0))
+
+### Chores
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #10 (0.3.4)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #11 (0.3.5)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #6 (0.3.0)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #7 (0.3.1)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #8 (0.3.2)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins #9 (0.3.3)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins (0.3.5)
+  ([#233](https://github.com/stillwater-sc/mtl5-python/pull/233),
+  [`32b11b8`](https://github.com/stillwater-sc/mtl5-python/commit/32b11b8cf4ec51da297fb72f385cca8d776fdd96))
+
+### Documentation
+
+- Session log and CHANGELOG for #236 (#234), claude-plugins #9 and #10
+  ([#237](https://github.com/stillwater-sc/mtl5-python/pull/237),
+  [`cf54c8e`](https://github.com/stillwater-sc/mtl5-python/commit/cf54c8eecce0e4fcfb77f860aa8651a0954a2f90))
+
+### Testing
+
+- Sum_k/dot_k limits and non-finite input, extended types at their edges, dtype-list sync, #226's
+  smoother and perf tests ([#239](https://github.com/stillwater-sc/mtl5-python/pull/239),
+  [`16b1c65`](https://github.com/stillwater-sc/mtl5-python/commit/16b1c65b4c99123f3d858f7534d08a55007c6dd0))
+
+- Sum_k/dot_k limits, extended types at their edges, dtype-list sync, #226's smoother and perf tests
+  (#235) ([#239](https://github.com/stillwater-sc/mtl5-python/pull/239),
+  [`16b1c65`](https://github.com/stillwater-sc/mtl5-python/commit/16b1c65b4c99123f3d858f7534d08a55007c6dd0))
+
+- **extended**: Cfloat32 at the exact binary32 overflow midpoint
+  ([#239](https://github.com/stillwater-sc/mtl5-python/pull/239),
+  [`16b1c65`](https://github.com/stillwater-sc/mtl5-python/commit/16b1c65b4c99123f3d858f7534d08a55007c6dd0))
+
+
 ## v5.28.4 (2026-12-05)
 
 ### Bug Fixes
