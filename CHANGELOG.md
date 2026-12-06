@@ -944,6 +944,31 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`sparse.default_rtol` refuses every unsupported dtype the same way**
+  (#235, #239). A name NumPy cannot parse raised NumPy's "data type not
+  understood" instead of `default_rtol`'s own `TypeError`: `"fp16"`
+  everywhere, and `"f16"` (float128 on Linux) on macOS and Windows.
+- **Edge-case tests from the QA sweep in #228** (#235, #239). None found a
+  bug in the library; they pin what was measured.
+  - **`sum_k` / `dot_k`:** the paper's bounds for k = 2..10 at cond up to
+    1e100. Infinities stay infinite for every k, as do intermediate
+    overflows, and NaN propagates. Subnormals and read-only arrays work, and
+    so does a zero-length `DenseVector`. Non-IEEE, integer and complex
+    containers are refused. A 0-d scalar is accepted as a vector of one, as
+    `np.sum` accepts it.
+  - **cfloat32** matches `np.float32` bit for bit at binary32's edges,
+    including the overflow midpoint 2^128 − 2^103. **takum16/32** round to
+    nearest, ties to even, saturate at maxpos and minpos, and map NaN and ±inf
+    to NaR. A conversion is held to half an ulp, and the cascades round-trip
+    exactly. Cascade GEMM and GEMV are correctly rounded (td, qd) or within
+    1e-9 (dd) at cond 1e20, where float64 has no correct digit.
+  - **Dtype lists:** `tests/test_dtype_lists.py` checks the bound classes
+    against `type_suffix<T>()`, and `dtypes()` against the bound types without
+    the integer and complex ones.
+  - **Multigrid:** `mg._smoother_builds()` is a test hook that counts
+    smoother constructions. A cycle call builds one smoother per level, for
+    1 cycle as for 10, and k cycles equal k single cycles bit for bit.
+  - **Perf guard:** an unsorted `sparse_vector` build stays near-linear.
 - **The posit16 pandas column supports what its docstring promised**
   (#234, #236).
   - **Reductions and operators:**
