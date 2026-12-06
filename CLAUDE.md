@@ -64,7 +64,7 @@ sphinx-build -E -W --keep-going -b html docs docs/_build/html
 
 ### Element types
 
-Every element type has its own `DenseVector_<suffix>` / `DenseMatrix_<suffix>` class and `vector_<suffix>` / `matrix_<suffix>` factory. The source of truth is `type_suffix<T>()` in `python/src/mtl5_types.hpp`.
+Every element type has its own `DenseVector_<suffix>` / `DenseMatrix_<suffix>` class. The Universal types also have a `vector_<suffix>` / `matrix_<suffix>` factory; the NumPy-native ones (float, complex, integer) have none, as `mtl5.vector` / `mtl5.matrix` pick their class from the ndarray's dtype. The source of truth is `type_suffix<T>()` in `python/src/mtl5_types.hpp`; `tests/test_dtype_lists.py` keeps the lists in step.
 
 | Suffix | C++ type | Notes |
 |---|---|---|

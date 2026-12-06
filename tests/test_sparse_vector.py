@@ -225,3 +225,34 @@ def test_size_zero():
 def test_f32_dot_with_a_float64_vector():
     v = ms.sparse_vector(4, [0, 2], [1.5, 2.5], dtype="f32")
     assert v.dot(np.ones(4, np.float64)) == pytest.approx(4.0)
+
+
+def _best_time(f, repeat=5):
+    import time
+
+    best = float("inf")
+    for _ in range(repeat):
+        t = time.perf_counter()
+        f()
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("accumulate", [False, True])
+def test_an_unsorted_build_stays_near_linear(accumulate):
+    """#223: each entry was inserted into the sorted storage as it came, so an
+    unsorted build of k entries was O(k^2); it now sorts first (#226). Ten
+    times the entries must cost about ten times as much, not a hundred: the
+    band's ceiling of 40 is 4x above n log n and 2.5x below quadratic. Measured
+    at 10.5x (k = 1e4: 1.9 ms, 1e5: 20 ms)."""
+    rng = np.random.default_rng(0)
+
+    def build(k):
+        idx = rng.permutation(10 * k)[:k]
+        vals = np.ones(k)
+        return lambda: ms.sparse_vector(10 * k, idx, vals, accumulate=accumulate)
+
+    small, large = build(10**4), build(10**5)
+    ratio = _best_time(large) / _best_time(small)
+    assert ratio < 40, f"a 10x larger unsorted build took {ratio:.1f}x as long"

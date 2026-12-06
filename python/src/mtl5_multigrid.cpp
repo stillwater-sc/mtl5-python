@@ -44,6 +44,7 @@
 #include <mtl/itl/smoother/sor.hpp>
 #include <mtl/operation/mult.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -81,10 +82,17 @@ void check_omega(const std::string& kind, double omega) {
 /// One relaxation sweep, in place on x.
 using SmoothFn = std::function<void(Vec&, const Vec&)>;
 
+/// Smoothers built since the module loaded, read by mg._smoother_builds():
+/// the tests pin that a cycle call builds one per level whatever its cycles
+/// and sweeps (#223, #235). A timing test could not tell that from one per
+/// sweep, which costs only about 1.7x as much.
+std::atomic<std::size_t> g_smoother_builds{0};
+
 /// Build the named smoother for A once. The result is copyable, as
 /// mg::multigrid needs (it copies what the factory returns), and its copies
 /// share one smoother. It keeps a reference to A, which must outlive it.
 SmoothFn make_smoother(const std::string& kind, const SMat& A, double omega) {
+    g_smoother_builds.fetch_add(1, std::memory_order_relaxed);
     auto wrap = [](auto ptr) -> SmoothFn {
         return [ptr](Vec& x, const Vec& b) { (*ptr)(x, b); };
     };
@@ -257,6 +265,10 @@ void register_multigrid(nb::module_& m) {
             "jacobi", "gauss_seidel", "backward_gauss_seidel",
             "symmetric_gauss_seidel", "sor", "backward_sor", "symmetric_sor"};
     }, "The smoothers accepted by smooth() and multigrid_1d()");
+
+    g.def("_smoother_builds", []() {
+        return g_smoother_builds.load(std::memory_order_relaxed);
+    }, "Smoothers constructed since import; a test hook, not a public API.");
 
     g.def("make_restriction_1d", &mg::make_restriction_1d, "n_fine"_a,
           "Full-weighting restriction from n_fine to (n_fine - 1) / 2 points");

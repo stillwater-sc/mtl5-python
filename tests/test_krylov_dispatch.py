@@ -387,6 +387,13 @@ class TestDefaultRtolFollowsTheDtype:
         with pytest.raises(TypeError, match="float32 or float64"):
             ms.default_rtol(np.float16)
 
+    @pytest.mark.parametrize(
+        "dtype", [np.int32, np.int64, "int32", np.complex64, np.complex128, "complex128", "f16"]
+    )
+    def test_no_default_for_other_types(self, dtype):
+        with pytest.raises(TypeError, match="float32 or float64"):
+            ms.default_rtol(dtype)
+
     @pytest.mark.parametrize("solver", ALL_SOLVERS)
     def test_every_solver_converges_in_float32(self, solver):
         n = 50
@@ -395,9 +402,19 @@ class TestDefaultRtolFollowsTheDtype:
         b = (A @ x_true).astype(np.float32)
         x, info, rep = ms.iterative_solve(A, b, solver=solver, full_output=True)
         assert info == 0, f"{solver}: info={info} after {rep.iterations} iterations"
-        assert rep.relative_residual <= ms.default_rtol(np.float32) * (1 + 1e-3)
-        # Forward error is bounded by cond(A) ~ 1e3 times the residual.
-        np.testing.assert_allclose(x, x_true, rtol=0.5)
+        rtol = ms.default_rtol(np.float32)
+        assert rep.relative_residual <= rtol * (1 + 1e-3)
+        # The forward error is at most cond(A) times the relative residual
+        # (2-norms), and cond(A) is about 1e3 here, so float32's default rtol
+        # of 3.5e-4 allows about 0.35. The residual is recomputed in float64:
+        # the solver's recurrence can drift from the true one.
+        A64, x64, b64 = A.astype(np.float64), x.astype(np.float64), b.astype(np.float64)
+        cond = np.linalg.cond(A64.toarray())
+        assert 1e3 < cond < 1.1e3
+        true_res = np.linalg.norm(b64 - A64 @ x64) / np.linalg.norm(b64)
+        assert true_res <= rtol * 1.01
+        fwd = np.linalg.norm(x64 - x_true) / np.linalg.norm(x_true)
+        assert fwd <= cond * true_res * (1 + 1e-6)
 
     @pytest.mark.parametrize("solver", ["cg", "gmres", "bicgstab"])
     def test_named_wrappers_default_too(self, solver):
