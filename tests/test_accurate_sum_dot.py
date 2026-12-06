@@ -71,8 +71,12 @@ class TestSumK:
         p = np.random.default_rng(1).standard_normal(1000) * 1e3
         assert mtl5.sum_k(p, k=1) == reduce(lambda a, b: a + b, p.tolist(), 0.0)
 
-    @pytest.mark.parametrize("cond", [1e4, 1e12, 1e20, 1e40])
-    @pytest.mark.parametrize("k", [2, 3, 4, 5])
+    # k runs to the maximum of 10: an off-by-one in the C++ dispatch over
+    # K = 1..10 would show only at the top of the range (#235). At cond 1e100
+    # the bound for k = 7 is about 1e16 times looser than for k = 8, so a k
+    # dispatched to K - 1 fails it.
+    @pytest.mark.parametrize("cond", [1e4, 1e12, 1e20, 1e40, 1e100])
+    @pytest.mark.parametrize("k", range(2, 11))
     def test_meets_the_papers_bound(self, cond, k):
         g = mtl5.generators.gen_sum(200, cond, seed=7)
         p = np.asarray(g.p)
@@ -120,13 +124,20 @@ class TestSumK:
         with pytest.raises(ValueError, match="k must be between 1 and 10"):
             mtl5.sum_k(np.ones(3), k=k)
 
+    @pytest.mark.parametrize("k", [8, 9, 10])
+    def test_correctly_rounded_at_the_top_of_the_range(self, k):
+        # Each pass gains a factor of about 1e16, so from k = 8 a sum at cond
+        # 1e100 rounds correctly. A k = 10 that reached no K would return 0.
+        g = mtl5.generators.gen_sum(200, 1e100, seed=7)
+        assert mtl5.sum_k(g.p, k=k) == g.sum != 0.0
+
 
 # ---------------------------------------------------------------------------
 # dot_k
 # ---------------------------------------------------------------------------
 class TestDotK:
-    @pytest.mark.parametrize("cond", [1e4, 1e12, 1e24, 1e40])
-    @pytest.mark.parametrize("k", [2, 3, 4, 6])
+    @pytest.mark.parametrize("cond", [1e4, 1e12, 1e24, 1e40, 1e100])
+    @pytest.mark.parametrize("k", range(2, 11))
     def test_meets_the_papers_bound(self, cond, k):
         g = mtl5.generators.gen_dot(100, cond, seed=11)
         x, y = np.asarray(g.x), np.asarray(g.y)
@@ -174,6 +185,11 @@ class TestDotK:
     def test_k_out_of_range(self, k):
         with pytest.raises(ValueError, match="k must be between 2 and 10"):
             mtl5.dot_k(np.ones(3), np.ones(3), k=k)
+
+    @pytest.mark.parametrize("k", [8, 9, 10])
+    def test_correctly_rounded_at_the_top_of_the_range(self, k):
+        g = mtl5.generators.gen_dot(100, 1e100, seed=11)
+        assert mtl5.dot_k(g.x, g.y, k=k) == g.dot != 0.0
 
     def test_float32_with_float64_widens_exactly(self):
         # nanobind converts the float32 operand to float64, which is exact, so
@@ -357,3 +373,144 @@ class TestLayoutKeepsPrecision:
         # wrapper; the C++ function itself is kept as _core_mixed_dot.
         with pytest.raises(TypeError):
             mtl5._core_mixed_dot(np.ones(4)[::2], np.ones(4)[::2])
+
+
+# ---------------------------------------------------------------------------
+# Non-finite, overflowing and subnormal input (#235)
+# ---------------------------------------------------------------------------
+SUM_KS = list(range(1, 11))
+DOT_KS = list(range(2, 11))
+
+
+class TestNonFiniteAndSubnormal:
+    """Pinned on main as measured. A textbook TwoSum of an infinity gives an
+    error term of inf - inf = NaN, so the sweep (#228) expected sum_k to turn an
+    infinite sum into NaN. It does not: every k returns the infinity, as a plain
+    sum does, and only a NaN input or opposite infinities give NaN."""
+
+    @pytest.mark.parametrize("k", SUM_KS)
+    def test_an_infinity_stays_infinite(self, k):
+        assert mtl5.sum_k([np.inf, 1.0], k) == np.inf
+        assert mtl5.sum_k([-np.inf, 1.0], k) == -np.inf
+
+    @pytest.mark.parametrize("k", SUM_KS)
+    def test_opposite_infinities_are_nan(self, k):
+        assert math.isnan(mtl5.sum_k([np.inf, -np.inf], k))
+
+    @pytest.mark.parametrize("k", SUM_KS)
+    def test_an_intermediate_overflow_is_infinite(self, k):
+        # The exact sum, 1e308, is finite: the recursive sum overflows at its
+        # first addition, and no compensation brings it back.
+        assert mtl5.sum_k([1e308, 1e308, -1e308], k) == np.inf
+
+    @pytest.mark.parametrize("k", SUM_KS)
+    def test_a_nan_propagates(self, k):
+        assert math.isnan(mtl5.sum_k(np.array([np.nan, 1.0]), k))
+        assert math.isnan(mtl5.sum_k(np.array([1.0, np.nan], dtype=np.float32), k))
+
+    @pytest.mark.parametrize("k", DOT_KS)
+    def test_an_overflowing_product_is_infinite_as_in_numpy(self, k):
+        assert mtl5.dot_k([1e200], [1e200], k) == np.dot([1e200], [1e200]) == np.inf
+
+    @pytest.mark.parametrize("k", DOT_KS)
+    def test_dot_with_an_infinity_or_a_nan(self, k):
+        assert mtl5.dot_k([np.inf, 1.0], [1.0, 1.0], k) == np.inf
+        assert math.isnan(mtl5.dot_k([np.nan, 1.0], [1.0, 1.0], k))
+
+    @pytest.mark.parametrize("k", SUM_KS)
+    def test_subnormals_add_exactly(self, k):
+        tiny = 5e-324  # the smallest float64 subnormal
+        assert mtl5.sum_k(np.array([tiny, tiny]), k) == 2 * tiny
+
+    @pytest.mark.parametrize("k", range(2, 11))
+    @pytest.mark.parametrize("dt", [np.float64, np.float32])
+    def test_a_subnormal_survives_cancellation(self, k, dt):
+        # 1 + tiny rounds to 1, so the plain sum loses tiny; the compensated
+        # sums keep it, in float32 as in float64.
+        tiny = np.finfo(dt).smallest_subnormal
+        p = np.array([tiny, 1.0, -1.0], dtype=dt)
+        assert mtl5.sum_k(p, k=1) == 0.0
+        assert mtl5.sum_k(p, k) == float(tiny)
+
+
+# ---------------------------------------------------------------------------
+# What the wrappers accept (#235)
+# ---------------------------------------------------------------------------
+class TestInputTypes:
+    """mtl5.sum_k / dot_k make the layout contiguous and widen integers, bools
+    and float16 (mtl5/__init__.py `_ieee`). Anything else that is not float32
+    or float64 is refused by the C++ overloads, never cast."""
+
+    @pytest.mark.parametrize(
+        "x",
+        [
+            np.ones(3, dtype=np.complex128),
+            np.ones(3, dtype=np.complex64),
+            np.ones((2, 2)),
+            np.ones(3, dtype=np.longdouble),
+            ["a", "b"],
+        ],
+        ids=["complex128", "complex64", "2-D", "longdouble", "strings"],
+    )
+    def test_refused(self, x):
+        if isinstance(x, np.ndarray) and x.dtype == np.longdouble:
+            if np.dtype(np.longdouble).itemsize == 8:
+                pytest.skip("longdouble is float64 on this platform")
+        with pytest.raises(TypeError):
+            mtl5.sum_k(x)
+        with pytest.raises(TypeError):
+            mtl5.dot_k(x, x)
+
+    @pytest.mark.parametrize("name", ["posit16", "fp16", "cfloat32", "takum32", "dd_cascade"])
+    def test_a_non_ieee_container_is_refused(self, name):
+        # The error-free transformations are defined for binary IEEE types
+        # only; cfloat32 emulates binary32 but is not the hardware type.
+        v = mtl5.convert(np.ones(3), name)
+        with pytest.raises(TypeError):
+            mtl5.sum_k(v)
+        with pytest.raises(TypeError):
+            mtl5.dot_k(v, v)
+
+    @pytest.mark.parametrize("dt", [np.int8, np.int64, np.complex128])
+    def test_a_native_non_float_container_is_refused(self, dt):
+        # Containers pass through unconverted, so an integer DenseVector is
+        # refused where an integer ndarray would be widened to float64.
+        v = mtl5.vector(np.ones(3, dtype=dt))
+        with pytest.raises(TypeError):
+            mtl5.sum_k(v)
+        with pytest.raises(TypeError):
+            mtl5.dot_k(v, v)
+        if dt is not np.complex128:
+            assert mtl5.sum_k(np.ones(3, dtype=dt)) == 3.0
+
+    def test_float16_is_summed_in_float32(self):
+        x = np.array([2048, 1, -2048, 0.5], dtype=np.float16)
+        assert mtl5.sum_k(x) == mtl5.sum_k(x.astype(np.float32)) == 1.5
+        assert mtl5.dot_k(x, x) == mtl5.dot_k(x.astype(np.float32), x.astype(np.float32))
+
+    def test_bool_is_float64(self):
+        b = np.array([True, False, True])
+        assert mtl5.sum_k(b) == 2.0
+        assert mtl5.dot_k(b, b) == 2.0
+
+    def test_a_read_only_array(self):
+        x = np.array([1e16, 1.0, -1e16])
+        x.flags.writeable = False
+        assert mtl5.sum_k(x) == 1.0
+        assert mtl5.dot_k(x, np.ones(3)) == 1.0
+        assert mtl5.dot_k(x, x) == 2e32 + 1.0
+
+    def test_a_zero_length_densevector(self):
+        v = mtl5.vector(np.array([]))
+        assert len(v) == 0
+        assert mtl5.sum_k(v, k=10) == 0.0
+        assert mtl5.dot_k(v, v, k=10) == 0.0
+
+    def test_a_scalar_is_a_vector_of_one(self):
+        """Accepted, as np.sum and np.dot accept one: np.ascontiguousarray
+        makes a 0-d input 1-d (#235 asked to accept or refuse it, and pin
+        which)."""
+        assert mtl5.sum_k(5.0) == np.sum(5.0) == 5.0
+        assert mtl5.sum_k(np.float32(2.5)) == 2.5
+        assert mtl5.sum_k(np.array(7.0)) == 7.0
+        assert mtl5.dot_k(2.0, 3.0) == np.dot(2.0, 3.0) == 6.0

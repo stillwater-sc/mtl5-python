@@ -40,6 +40,20 @@ EXTENDED = [
 ]
 EXTENDED_NAMES = [name for name, _ in EXTENDED]
 
+# A single conversion rounds once, so it is held to half an ulp, not to the
+# BLAS tolerances above: takum16's 1e-2 would pass a conversion that truncated,
+# or one that rounded to 8 bits instead of 11 (#235). takum16 keeps 9 fraction
+# bits at the smallest |x| of the round-trip grid (about 0.065) and 11 near 1;
+# takum32 keeps 25 and 27; the cascades carry float64 through exactly.
+ROUNDTRIP_RTOL = {
+    "cfloat32": 2.0**-24,
+    "takum16": 2.0**-10,
+    "takum32": 2.0**-26,
+    "dd_cascade": 0.0,
+    "td_cascade": 0.0,
+    "qd_cascade": 0.0,
+}
+
 
 @pytest.mark.parametrize("name, tol", EXTENDED)
 class TestExtendedTypeBasics:
@@ -63,13 +77,13 @@ class TestExtendedTypeBasics:
         M = factory(A)
         assert isinstance(M, mat_cls)
         assert M.shape == (3, 4)
-        npt.assert_allclose(M.to_numpy(), A, rtol=tol)
+        npt.assert_allclose(M.to_numpy(), A, rtol=ROUNDTRIP_RTOL[name], atol=0)
 
     def test_convert_roundtrip(self, name, tol):
         x = np.linspace(-2.0, 2.0, 32)
         v = mtl5.convert(x, name)
         assert v.dtype == name
-        npt.assert_allclose(v.to_numpy(), x, rtol=tol, atol=tol)
+        npt.assert_allclose(v.to_numpy(), x, rtol=ROUNDTRIP_RTOL[name], atol=0)
 
     def test_small_integers_are_exact(self, name, tol):
         # Every one of these formats has enough significand to hold small
@@ -201,6 +215,110 @@ class TestCfloat32IsEmulatedBinary32:
         x = np.array([1.0 + 2.0**-40])
         assert mtl5.convert(x, "cfloat32").to_numpy()[0] == 1.0
 
+    # The edges of binary32, compared bit for bit with np.float32 (#235).
+    F32_MAX = float(np.finfo(np.float32).max)  # 2^128 - 2^104
+    # Halfway from F32_MAX to 2^128, where binary32 overflows. F32_MAX's
+    # significand is odd, so the tie goes to infinity.
+    OVERFLOW_MIDPOINT = 2.0**128 - 2.0**103
+    TINY = 2.0**-149  # the smallest binary32 subnormal
+    EDGES = {
+        "max": F32_MAX,
+        "just under the overflow midpoint": float(np.nextafter(OVERFLOW_MIDPOINT, 0.0)),
+        "at the overflow midpoint, a tie to inf": OVERFLOW_MIDPOINT,
+        "just over the overflow midpoint": float(np.nextafter(OVERFLOW_MIDPOINT, np.inf)),
+        "between the midpoint and 2^128": F32_MAX * (1 + 2.0**-24),
+        "past 3.4e38": 3.5e38,
+        "far past": 1e39,
+        "far past, negative": -1e39,
+        "inf": np.inf,
+        "-inf": -np.inf,
+        "-0.0": -0.0,
+        "subnormal": 1e-40,
+        "smallest subnormal": TINY,
+        "half the smallest, a tie to 0": TINY / 2,
+        "just over half the smallest": TINY * 0.5000001,
+        "below half the smallest": TINY / 4,
+        "1.5 tiny, a tie up to even": TINY * 1.5,
+        "2.5 tiny, a tie down to even": TINY * 2.5,
+        "-2.5 tiny": -TINY * 2.5,
+        "1 + 2^-24, a tie to 1": 1.0 + 2.0**-24,
+        "1 + 3 * 2^-24, a tie up to even": 1.0 + 3 * 2.0**-24,
+        "1 + 2^-24 + 2^-50, past the tie": 1.0 + 2.0**-24 + 2.0**-50,
+    }
+
+    @pytest.mark.parametrize("label", list(EDGES))
+    def test_edges_match_numpy_float32_bit_for_bit(self, label):
+        x = np.array([self.EDGES[label]])
+        got = mtl5.convert(x, "cfloat32").to_numpy()
+        with np.errstate(over="ignore"):
+            want = x.astype(np.float32).astype(np.float64)
+        assert got.view(np.uint64)[0] == want.view(np.uint64)[0], (got[0], want[0])
+
+    def test_nan_stays_nan(self):
+        got = mtl5.convert(np.array([np.nan, 1.0]), "cfloat32").to_numpy()
+        assert np.isnan(got[0]) and got[1] == 1.0
+        m = mtl5.convert(np.array([[np.nan, -0.0]]), "cfloat32").to_numpy()
+        assert np.isnan(m[0, 0]) and np.signbit(m[0, 1])
+
+
+class TestTakumEdges:
+    """The linear takum at its edges (#235): round to nearest, ties to even;
+    saturation at maxpos and minpos, about 2^255 and 2^-255, never infinity or
+    zero; and NaR, its one non-real, for NaN and both infinities."""
+
+    # Fraction bits in [1, 2): n - 5 (sign, direction, 3 regime bits, and a
+    # characteristic of 0 that takes no bits).
+    FRACTION_BITS = {"takum16": 11, "takum32": 27}
+
+    @pytest.mark.parametrize("name", ["takum16", "takum32"])
+    def test_rounds_to_nearest_ties_to_even_on_the_grid(self, name):
+        p = self.FRACTION_BITS[name]
+        ulp = 2.0**-p
+        rng = np.random.default_rng(6)
+        j = rng.integers(0, 2**p - 1, size=200).astype(np.float64)
+        c = lambda x: mtl5.convert(np.asarray(x), name).to_numpy()  # noqa: E731
+        # Below and above the midpoint go to the nearer neighbour.
+        npt.assert_array_equal(c(1 + (j + 0.25) * ulp), 1 + j * ulp)
+        npt.assert_array_equal(c(1 + (j + 0.75) * ulp), 1 + (j + 1) * ulp)
+        # At it, to the even one: a truncating or ties-away conversion fails.
+        even = j + (j % 2)
+        npt.assert_array_equal(c(1 + (j + 0.5) * ulp), 1 + even * ulp)
+
+    @pytest.mark.parametrize("name", ["takum16", "takum32"])
+    def test_the_grid_is_exact(self, name):
+        # Every point of the grid is representable, and one bit finer is not.
+        p = self.FRACTION_BITS[name]
+        c = lambda x: mtl5.convert(np.asarray(x), name).to_numpy()  # noqa: E731
+        assert c([1 + 2.0**-p])[0] == 1 + 2.0**-p
+        assert c([1 + 2.0 ** -(p + 1)])[0] == 1.0  # a tie, to the even 1
+
+    @pytest.mark.parametrize("name", ["takum16", "takum32"])
+    def test_overflow_saturates_at_maxpos(self, name):
+        big = np.array([1e300, np.finfo(np.float64).max, 2.0**256, -1e300])
+        got = mtl5.convert(big, name).to_numpy()
+        maxpos = got[0]
+        assert np.isfinite(got).all()
+        assert 2.0**254 < maxpos <= 2.0**255
+        npt.assert_array_equal(got, [maxpos, maxpos, maxpos, -maxpos])
+        # maxpos is reached, not passed: the largest finite value converts to
+        # itself.
+        assert mtl5.convert(np.array([maxpos]), name).to_numpy()[0] == maxpos
+
+    @pytest.mark.parametrize("name", ["takum16", "takum32"])
+    def test_underflow_saturates_at_minpos_not_zero(self, name):
+        tiny = np.array([1e-300, 5e-324, -1e-300])
+        got = mtl5.convert(tiny, name).to_numpy()
+        minpos = got[0]
+        assert 2.0**-256 <= minpos < 2.0**-254
+        npt.assert_array_equal(got, [minpos, minpos, -minpos])
+        assert mtl5.convert(np.array([0.0]), name).to_numpy()[0] == 0.0
+
+    @pytest.mark.parametrize("name", ["takum16", "takum32"])
+    def test_nan_and_infinities_are_nar(self, name):
+        got = mtl5.convert(np.array([np.nan, np.inf, -np.inf, 1.0]), name).to_numpy()
+        assert np.isnan(got[:3]).all()
+        assert got[3] == 1.0
+
 
 class TestCascadesExceedFloat64Internally:
     """The cascades' reason for existing: intermediate accumulation that
@@ -239,6 +357,39 @@ class TestCascadesExceedFloat64Internally:
         # Guard the premise: if float64 also happened to be exact here, the
         # test would pass while demonstrating nothing about the cascade.
         assert err_naive > 0.0
+
+    @staticmethod
+    def _ill_conditioned(cond, m=3):
+        """m rows x_i and m columns y_i whose dots are ill-conditioned (GenDot),
+        with each dot's correctly rounded value."""
+        gs = [mtl5.generators.gen_dot(64, cond, seed=s) for s in range(m)]
+        X = np.vstack([np.asarray(g.x) for g in gs])
+        Y = np.column_stack([np.asarray(g.y) for g in gs])
+        return X, Y, np.array([g.dot for g in gs])
+
+    # At cond 1e20 a float64 dot has no correct digit. dd (106 bits) keeps
+    # about 1e20 * 2^-106 * n ~ 1e-10 of relative error; td and qd (159 and
+    # 212 bits) are correctly rounded. Measured: f64 4.7e4, dd 6e-12, td 0.
+    CASCADE_REL_ERR = {"dd_cascade": 1e-9, "td_cascade": 0.0, "qd_cascade": 0.0}
+
+    @pytest.mark.parametrize("name", ["dd_cascade", "td_cascade", "qd_cascade"])
+    def test_cascade_gemm_beats_float64_on_ill_conditioned_products(self, name):
+        X, Y, exact = self._ill_conditioned(1e20)
+        f64_err = np.abs(np.diag(X @ Y) - exact) / np.abs(exact)
+        assert f64_err.max() > 1.0  # the premise: float64 gets nothing right
+        C = mtl5.mixed.matmul(mtl5.convert(X, name), mtl5.convert(Y, name)).to_numpy()
+        err = np.abs(np.diag(C) - exact) / np.abs(exact)
+        assert err.max() <= self.CASCADE_REL_ERR[name]
+
+    @pytest.mark.parametrize("name", ["dd_cascade", "td_cascade", "qd_cascade"])
+    def test_cascade_gemv_beats_float64_on_an_ill_conditioned_product(self, name):
+        X, Y, exact = self._ill_conditioned(1e20, m=1)
+        A = np.vstack([X[0], 2 * X[0]])  # scaling by 2 is exact
+        y = Y[:, 0]
+        want = np.array([exact[0], 2 * exact[0]])
+        assert np.max(np.abs(A @ y - want) / np.abs(want)) > 1e-3
+        got = mtl5.mixed.matvec(mtl5.convert(A, name), mtl5.convert(y, name)).to_numpy()
+        assert np.max(np.abs(got - want) / np.abs(want)) <= self.CASCADE_REL_ERR[name]
 
     @pytest.mark.parametrize("name", ["dd_cascade", "td_cascade", "qd_cascade"])
     def test_cascade_roundtrip_is_float64_exact(self, name):

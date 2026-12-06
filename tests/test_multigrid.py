@@ -311,6 +311,50 @@ class TestMultigridConverges:
         assert residual(A, three.to_numpy(), b) < residual(A, one.to_numpy(), b)
 
 
+class TestSmootherReuse:
+    """#223 built each level's smoother once per cycle call instead of once
+    per sweep. Pinned here by counting constructions (mg._smoother_builds, a
+    test hook) rather than by timing: a rebuild per sweep costs only about
+    1.7x, which no order-of-magnitude timing band can tell from noise (#235).
+    The smoothers keep scratch between sweeps once they are reused, so the
+    second test checks that a cycle's result does not depend on the reuse."""
+
+    @pytest.mark.parametrize("kind", SMOOTHERS)
+    @pytest.mark.parametrize("method", ["vcycle", "wcycle"])
+    def test_one_build_per_level_per_call(self, kind, method):
+        n = 63
+        A = poisson1d(n)
+        b = mtl5.vector(np.ones(n))
+        x0 = mtl5.vector(np.zeros(n))
+        M = g.multigrid_1d(ms.from_scipy(A), n_levels=4, smoother=kind, nu_pre=3, nu_post=2)
+        for cycles in (1, 10):
+            before = g._smoother_builds()
+            getattr(M, method)(x0, b, cycles=cycles)
+            # The levels' smoothers and the coarse solve's: one per level.
+            assert g._smoother_builds() - before == M.n_levels
+
+    @pytest.mark.parametrize("kind", SMOOTHERS)
+    def test_smooth_builds_one_whatever_the_sweeps(self, kind):
+        n = 15
+        A = ms.from_scipy(poisson1d(n))
+        before = g._smoother_builds()
+        g.smooth(A, mtl5.vector(np.zeros(n)), mtl5.vector(np.ones(n)), kind=kind, sweeps=7)
+        assert g._smoother_builds() - before == 1
+
+    @pytest.mark.parametrize("kind", SMOOTHERS)
+    @pytest.mark.parametrize("method", ["vcycle", "wcycle"])
+    def test_k_cycles_are_k_single_cycles_exactly(self, kind, method):
+        n = 63
+        A = poisson1d(n)
+        b = mtl5.vector(np.ones(n))
+        M = g.multigrid_1d(ms.from_scipy(A), n_levels=4, smoother=kind)
+        step = mtl5.vector(np.zeros(n))
+        for _ in range(4):
+            step = getattr(M, method)(step, b, cycles=1)
+        at_once = getattr(M, method)(mtl5.vector(np.zeros(n)), b, cycles=4)
+        np.testing.assert_array_equal(at_once.to_numpy(), step.to_numpy())
+
+
 class TestUndampedJacobiIsAPoorSmoother:
     """Jacobi is excluded from the hierarchy test above, deliberately.
 
