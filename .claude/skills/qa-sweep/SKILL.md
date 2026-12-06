@@ -5,7 +5,7 @@ disable-model-invocation: true
 allowed-tools: Read Grep Glob Agent Bash(git rev-parse *) Bash(git log *) Bash(git show *) Bash(git diff *) Bash(git blame *) Bash(cmake *) Bash(ctest *) Bash(pip install *) Bash(pytest *) Bash(python -m pytest *) Bash(python build-qa-scratch/*) Bash(ruff check *) Bash(ruff format --check *) Bash("${CLAUDE_SKILL_DIR}/gh-sweep.sh" *) Bash(date *) Bash(nproc) Bash(mkdir *)
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at a1f58eb by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/skills/qa-sweep/SKILL.md at b33e952 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 # Daily QA sweep
 
@@ -69,15 +69,23 @@ If the file is missing, file no issue. Report that the repository has no
 date -u +%F                         # the sweep's date
 git rev-parse HEAD                  # the commit being swept
 "${CLAUDE_SKILL_DIR}/gh-sweep.sh" read --paginate 'repos/<repo>/issues?labels=qa-sweep&state=all&per_page=100' \
-  --jq '.[] | select(.pull_request | not) | {number, body}' | head -n 1
+  --jq '.[] | select(.pull_request | not) | {number, body}'
 ```
 
-The list is newest first. It includes pull requests, so the `select` drops
-any that carry the label; the first line left is the last sweep.
+Run the read on its own, not piped into `head`: a pipe's status is its last
+command's, so a failed read would look like an empty list. Check that it
+exited 0 before using its output. The list is newest first. It includes pull
+requests, so the `select` drops any that carry the label; the first line left
+is the last sweep.
+
+If the read fails, try it once more. If it fails again, the range is unknown:
+record a finding that names the error and says that commits older than the
+7-day window below may never have been reviewed, then use that window. Don't
+treat a failed read as "no earlier sweep".
 
 The last sweep's issue body has a line `Swept commit: <sha>`. The range for
-step 3 is `<sha>..HEAD`. If there is no earlier sweep, or the sha is not in
-the history, use the commits of the last 7 days (`git log --since=7.days`).
+step 3 is `<sha>..HEAD`. If the read succeeded and found no earlier sweep, or
+the sha is not in the history, use the commits of the last 7 days (`git log --since=7.days`).
 
 The last sweep's body may also have a line `Unreviewed: <sha> <sha> ...`:
 commits whose review failed in step 3 of that sweep. Review them again in

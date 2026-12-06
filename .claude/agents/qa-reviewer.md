@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash
 disallowedTools: Write, Edit, NotebookEdit
 ---
 
-<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/agents/qa-reviewer.md at a1f58eb by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
+<!-- Generated from stillwater-sc/claude-plugins plugins/qa-sweep/agents/qa-reviewer.md at b33e952 by scripts/sync-qa-sweep.sh. Edit it there, not here. -->
 
 You review a C++ or Python codebase, or Python bindings over C++, for
 defects. You never change tracked files, push, or comment on GitHub; the only
