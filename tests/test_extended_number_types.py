@@ -216,12 +216,17 @@ class TestCfloat32IsEmulatedBinary32:
         assert mtl5.convert(x, "cfloat32").to_numpy()[0] == 1.0
 
     # The edges of binary32, compared bit for bit with np.float32 (#235).
-    F32_MAX = float(np.finfo(np.float32).max)
+    F32_MAX = float(np.finfo(np.float32).max)  # 2^128 - 2^104
+    # Halfway from F32_MAX to 2^128, where binary32 overflows. F32_MAX's
+    # significand is odd, so the tie goes to infinity.
+    OVERFLOW_MIDPOINT = 2.0**128 - 2.0**103
     TINY = 2.0**-149  # the smallest binary32 subnormal
     EDGES = {
         "max": F32_MAX,
-        "just under the overflow threshold": F32_MAX * (1 + 2.0**-25),
-        "at the overflow threshold": F32_MAX * (1 + 2.0**-24),
+        "just under the overflow midpoint": float(np.nextafter(OVERFLOW_MIDPOINT, 0.0)),
+        "at the overflow midpoint, a tie to inf": OVERFLOW_MIDPOINT,
+        "just over the overflow midpoint": float(np.nextafter(OVERFLOW_MIDPOINT, np.inf)),
+        "between the midpoint and 2^128": F32_MAX * (1 + 2.0**-24),
         "past 3.4e38": 3.5e38,
         "far past": 1e39,
         "far past, negative": -1e39,
