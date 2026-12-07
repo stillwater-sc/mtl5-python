@@ -944,6 +944,27 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **Benchmark machines without an identity stay apart** (#242, #243). A run
+  whose sidecar names no hardware and no host has the empty identity's
+  fingerprint, which every such run shares. `bench.analyze.machines`,
+  `cross_machine` and `thread_scaling` keyed a machine by fingerprint, so
+  every such box was one machine: `threads="max"` took the most threads of
+  any box, one box's newer commit dropped another's runs, and
+  `thread_scaling` could pair a 1-thread run from one box with an 8-thread
+  run from another. They now key such runs by the directory holding their
+  sessions, as `vendor_gap` and `sweep_gap` did.
+  - **One name per machine:** `machines` and `cross_machine` give a label two
+    machines share the fingerprint or directory as a suffix, as `vendor_gap`
+    does. Two identified boxes sharing a label were merged into one median
+    in `plot.cross_machine` before this.
+  - **`thread_scaling`** reads every run's machine state in one query.
+- **`bench.trends`** (#242, #243): `noise` no longer differences successive
+  points across a series break (a key that recurs, A, B, A), and `summary`
+  of an empty frame returns an empty frame instead of raising `KeyError`.
+- **The pandas conformance suite runs on pandas 3.0.x** (#242, #243).
+  `test_contains` needs the `using_nan_is_na` fixture, which pandas 3.0
+  defines only in its top-level conftest. The test module now defines it
+  when pandas' extension conftest does not.
 - **`sparse.default_rtol` refuses every unsupported dtype the same way**
   (#235, #239). A name NumPy cannot parse raised NumPy's "data type not
   understood" instead of `default_rtol`'s own `TypeError`: `"fp16"`
