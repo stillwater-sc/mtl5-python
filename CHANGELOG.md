@@ -2379,6 +2379,35 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.7 (2026-12-07)
+
+### Bug Fixes
+
+- **properties**: Refuse non-finite input and x = 0; document defective eigenvalues
+  ([#249](https://github.com/stillwater-sc/mtl5-python/pull/249),
+  [`e31303a`](https://github.com/stillwater-sc/mtl5-python/commit/e31303acb67281dde7556bc46d1b68e7754be0b0))
+
+- **properties**: Refuse non-finite input and x = 0; document defective eigenvalues (#247)
+  ([#249](https://github.com/stillwater-sc/mtl5-python/pull/249),
+  [`e31303a`](https://github.com/stillwater-sc/mtl5-python/commit/e31303acb67281dde7556bc46d1b68e7754be0b0))
+
+### Chores
+
+- **qa**: Re-sync the qa-sweep skill from claude-plugins (0.4.2)
+  ([#246](https://github.com/stillwater-sc/mtl5-python/pull/246),
+  [`5fff04b`](https://github.com/stillwater-sc/mtl5-python/commit/5fff04b41667b488815c13f4aa6625cc6f2fc795))
+
+### Documentation
+
+- Session log and CHANGELOG for #243 (#242), the #238 triage
+  ([#244](https://github.com/stillwater-sc/mtl5-python/pull/244),
+  [`3b3fd15`](https://github.com/stillwater-sc/mtl5-python/commit/3b3fd1538f382e761910ee2fad7743f147587bd4))
+
+- **properties**: A defective eigenvalue's s depends on its Jordan block's size
+  ([#249](https://github.com/stillwater-sc/mtl5-python/pull/249),
+  [`e31303a`](https://github.com/stillwater-sc/mtl5-python/commit/e31303acb67281dde7556bc46d1b68e7754be0b0))
+
+
 ## v5.28.6 (2026-12-07)
 
 ### Bug Fixes
