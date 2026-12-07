@@ -253,6 +253,29 @@ def test_without_repeats_the_noise_comes_from_successive_points():
     assert 0.02 < nz["s"] < 0.1
 
 
+def test_successive_points_are_not_differenced_across_a_break():
+    # #242: series K1 runs at commit 0, K2 at 1-3, K1 again at 4-5, a level
+    # 2x higher. The step from 0 to 4 crosses the K2 stretch, so it is not a
+    # difference of successive points; K1 has one within-stretch difference.
+    def key(c):
+        return "K2" if c in (1, 2, 3) else "K1"
+
+    df = synth({4: 2.0}, reps=1, commits=6, noise=0.0, keys=key, build=key)
+    nz = trends.noise(df).set_index("series_key").loc["K1"]
+    assert (nz["source"], nz["dof"]) == ("none", 0)
+    # Two stretches of two points: two differences, one degree of freedom.
+    df = synth({3: 2.0}, reps=1, commits=5, noise=0.0, keys=lambda c: "K2" if c == 2 else "K1")
+    nz = trends.noise(df).set_index("series_key").loc["K1"]
+    assert (nz["source"], nz["dof"], nz["s"]) == ("differences", 1, 0.0)
+
+
+def test_the_summary_of_an_empty_frame_is_empty():
+    s = trends.summary(synth().iloc[0:0])
+    assert s.empty
+    assert list(s.columns) == ["entry_id", "commits", "runs", "series", "breaks", "noise_pct",
+                               "noise_source", "noise_dof"]  # fmt: skip
+
+
 def test_one_pair_of_repeats_gives_a_wide_interval():
     df = synth(reps=2, commits=1)
     nz = trends.noise(df).iloc[0]

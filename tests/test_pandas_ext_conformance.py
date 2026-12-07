@@ -29,6 +29,16 @@ Posit16Dtype = mtl5.Posit16Dtype
 # to pandas 2, 10 from pandas 3.
 _N = 10 if int(pd.__version__.split(".")[0]) >= 3 else 100
 
+# pandas 3.0's test_contains asks for this fixture, which 3.0 defines only in
+# pandas' top-level conftest; from 3.1 the extension conftest imported above
+# has it too. pandas' own definition, for 3.0.
+if "using_nan_is_na" not in globals():
+
+    @pytest.fixture(params=[True, False])
+    def using_nan_is_na(request):
+        with pd.option_context("future.distinguish_nan_and_na", not request.param):
+            yield request.param
+
 
 def _rounded(x: float) -> float:
     return float(mtl5.vector_posit16(np.array([x], dtype=np.float64)).to_numpy()[0])

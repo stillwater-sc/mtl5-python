@@ -664,6 +664,134 @@ class TestVendorGapUnidentifiedRuns:
         box = g[g["git_commit"] == "aaaaaaaaaaaa"]
         assert (box["sessions"] == 1).all()
 
+    def test_a_run_without_a_commit_is_not_compared_by_commit(self, tmp_path):
+        # An incomplete run with no commit is not a candidate for commit=:
+        # _named_code drops it before the prefix match.
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root, ignore=shutil.ignore_patterns(LATEST))
+        self._unidentified(root, "box-c", "")
+        con, _ = bench.ingest(root, time_from_git=False)
+        # Ingest records the empty commit as '' (incomplete tier).
+        blank = con.execute(
+            "SELECT count(*) FROM runs "
+            "WHERE machine_dir = 'box-c' AND coalesce(git_commit, '') = ''"
+        ).fetchone()[0]
+        assert blank == 3
+        g = analyze.vendor_gap(con, commit="b2d0227", tiers=BOTH)
+        assert set(g["git_commit"]) == {"b2d022726b3d"}
+
+
+class TestSessionsUnidentifiedRuns:
+    """#242: machines(), cross_machine() and thread_scaling keyed a machine by
+    its fingerprint alone, so every box whose sidecars name no hardware and no
+    host pooled into one, as vendor_gap did before #224's fix."""
+
+    IDENTITY = TestVendorGapUnidentifiedRuns.IDENTITY
+    NEW = "20261201T000000Z"
+
+    def _box(self, root, where, session, runs, commit, src=LATEST):
+        dest = root / where / "mtl5_bench" / session
+        blank = {k: "" for k in self.IDENTITY} | {"git_commit": commit}
+        for run in runs:
+            _copy_run(root, src, run, run, dest=dest, sidecar_edits=blank)
+
+    @pytest.fixture
+    def two_boxes(self, tmp_path):
+        # box-a: a newer commit at 1 and 8 threads. box-b: an older commit at
+        # 1 thread only. Both unidentified, so one fingerprint.
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root)
+        self._box(root, "box-a", self.NEW, ("native-t1", "native-t8"), "aaaaaaaaaaaa")
+        self._box(root, "box-b", SESSIONS[0], ("native-t1",), "bbbbbbbbbbbb", src=SESSIONS[0])
+        con, _ = bench.ingest(root, time_from_git=False)
+        return con
+
+    def test_machines_keeps_each_directory(self, two_boxes):
+        m = analyze.machines(two_boxes, tiers=BOTH)
+        by_dir = {d: set(g["threads"]) for d, g in m.groupby("machine_dir")}
+        assert by_dir.get("box-a") == {8}
+        # Its own most threads and its own latest commit, not box-a's.
+        assert by_dir.get("box-b") == {1}
+        assert set(m.loc[m["machine_dir"] == "box-b", "git_commit"]) == {"bbbbbbbbbbbb"}
+
+    def test_nested_directories_are_two_machines(self, tmp_path):
+        # machine_dir is the first path component, "rack" for both; the
+        # directory holding the sessions tells them apart.
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root)
+        self._box(root, "rack/box-a", self.NEW, ("native-t1", "native-t8"), "aaaaaaaaaaaa")
+        self._box(root, "rack/box-b", SESSIONS[0], ("native-t1",), "bbbbbbbbbbbb", src=SESSIONS[0])
+        con, _ = bench.ingest(root, time_from_git=False)
+        m = analyze.machines(con, tiers=BOTH)
+        rack = m[m["machine_dir"] == "rack"]
+        assert {(c, t) for c, t in zip(rack["git_commit"], rack["threads"])} == {
+            ("aaaaaaaaaaaa", 8),
+            ("bbbbbbbbbbbb", 1),
+        }
+
+    def test_a_directory_named_like_a_fingerprint_still_gets_its_own_name(self):
+        # Identified machine A (fingerprint F, label "box") and unidentified
+        # U (session directory "F", label "box [F]"): one round makes both
+        # "box [F]", and suffixing _where again never separated them.
+        import pandas as pd
+
+        runs = pd.DataFrame(
+            {
+                "machine": ["box", "box [F]", "box"],
+                "machine_fingerprint": ["F", "nobody", "G"],
+                "_origin": ["F", "unidentified:F", "G"],
+                "_where": ["F", "F", "G"],
+            }
+        )
+        out = analyze._distinct_names(runs)
+        assert out.groupby("machine")["_origin"].nunique().max() == 1
+        assert out["machine"].nunique() == 3
+        assert out.loc[2, "machine"] == "box [G]"
+
+    def test_unique_labels_are_kept(self):
+        import pandas as pd
+
+        runs = pd.DataFrame(
+            {
+                "machine": ["a", None, ""],
+                "machine_fingerprint": ["F", "G", "H"],
+                "_origin": ["F", "G", "H"],
+                "_where": ["F", "G", "H"],
+            }
+        )
+        assert list(analyze._distinct_names(runs)["machine"]) == ["a", "G", "H"]
+
+    def test_cross_machine_keeps_each_directory(self, two_boxes):
+        df = analyze.cross_machine(two_boxes, ["blas3/gemm"], tiers=BOTH)
+        assert {"box-a", "box-b"} <= set(df["machine_dir"])
+        # All three keep the label i7-12700k; plot.cross_machine groups by
+        # machine, so each needs its own name, or two boxes pool in one median.
+        names = df.groupby("machine_dir")["machine"].unique()
+        assert all(len(n) == 1 for n in names)
+        assert len({n[0] for n in names}) == len(names) == 3
+        assert all(n[0].startswith("i7-12700k [") for n in names)
+
+    def test_thread_scaling_pairs_only_within_a_directory(self, tmp_path):
+        # box-a has the latest 8-thread run and no 1-thread run; box-b has a
+        # 1-thread run of the same commit, build and state. They are two boxes.
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root)
+        self._box(root, "box-a", self.NEW, ("native-t8",), "cccccccccccc")
+        self._box(root, "box-b", self.NEW, ("native-t1",), "cccccccccccc")
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(LookupError, match="no 1-thread run comparable"):
+            analyze.thread_scaling(con, "i7-12700k", tiers=BOTH)
+
+    def test_thread_scaling_takes_its_own_directorys_run(self, tmp_path):
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root)
+        self._box(root, "box-a", self.NEW, ("native-t1", "native-t8"), "cccccccccccc")
+        self._box(root, "box-b", self.NEW, ("native-t1",), "cccccccccccc")
+        con, _ = bench.ingest(root, time_from_git=False)
+        df = analyze.thread_scaling(con, "i7-12700k", tiers=BOTH)
+        assert set(df["machine_dir"]) == {"box-a"}
+        assert set(df["threads"]) == {1, 8}
+
 
 class TestSweepGapSingleBackendOlderSweep:
     """The #222 sweep's gap: an older sweep that measured one backend."""
