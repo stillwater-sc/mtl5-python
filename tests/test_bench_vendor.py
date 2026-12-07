@@ -714,6 +714,21 @@ class TestSessionsUnidentifiedRuns:
         assert by_dir.get("box-b") == {1}
         assert set(m.loc[m["machine_dir"] == "box-b", "git_commit"]) == {"bbbbbbbbbbbb"}
 
+    def test_nested_directories_are_two_machines(self, tmp_path):
+        # machine_dir is the first path component, "rack" for both; the
+        # directory holding the sessions tells them apart.
+        root = tmp_path / "data"
+        shutil.copytree(SAMPLE, root)
+        self._box(root, "rack/box-a", self.NEW, ("native-t1", "native-t8"), "aaaaaaaaaaaa")
+        self._box(root, "rack/box-b", SESSIONS[0], ("native-t1",), "bbbbbbbbbbbb", src=SESSIONS[0])
+        con, _ = bench.ingest(root, time_from_git=False)
+        m = analyze.machines(con, tiers=BOTH)
+        rack = m[m["machine_dir"] == "rack"]
+        assert {(c, t) for c, t in zip(rack["git_commit"], rack["threads"])} == {
+            ("aaaaaaaaaaaa", 8),
+            ("bbbbbbbbbbbb", 1),
+        }
+
     def test_cross_machine_keeps_each_directory(self, two_boxes):
         df = analyze.cross_machine(two_boxes, ["blas3/gemm"], tiers=BOTH)
         assert {"box-a", "box-b"} <= set(df["machine_dir"])

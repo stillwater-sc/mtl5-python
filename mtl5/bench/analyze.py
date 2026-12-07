@@ -325,6 +325,22 @@ def _states_without_placement(con, run_ids) -> list[str]:
     return [state_class(dict(fields.get(r) or {}), placement=False) for r in run_ids]
 
 
+def _session_dirs(con, run_ids) -> list[str]:
+    """The directory holding each run's sessions (``<dir>/<session>/<run>``),
+    as :func:`_gap_runs` takes it: ``machine_dir`` is only the first path
+    component, which two nested machine directories share."""
+    import posixpath
+
+    run_ids = list(run_ids)
+    paths = dict(
+        con.execute(
+            "SELECT run_id, path FROM runs WHERE list_contains(?::VARCHAR[], run_id)",
+            [run_ids],
+        ).fetchall()
+    )
+    return [posixpath.dirname(posixpath.dirname(paths.get(r) or "")) for r in run_ids]
+
+
 def _origins(fingerprints, dirs) -> list[str]:
     """Each run's physical machine: its fingerprint, or, for a run whose
     sidecar names no hardware and no host, ``unidentified:<dir>``.
@@ -432,7 +448,7 @@ def thread_scaling(
         ).iloc[0]
         runs["_state"] = _states_without_placement(con, runs["run_id"])
         # One physical machine: two unidentified boxes share a fingerprint.
-        runs["_origin"] = _origins(runs["machine_fingerprint"], runs["machine_dir"])
+        runs["_origin"] = _origins(runs["machine_fingerprint"], _session_dirs(con, runs["run_id"]))
         # The backend too: the label is "blas" for every vendor, and only the
         # backend says which.
         key = [
@@ -1074,7 +1090,9 @@ def _sessions(
             )
         runs = runs[hit]
     # One physical machine: two unidentified boxes share a fingerprint.
-    runs = runs.assign(_origin=_origins(runs["machine_fingerprint"], runs["machine_dir"]))
+    runs = runs.assign(
+        _origin=_origins(runs["machine_fingerprint"], _session_dirs(con, runs["run_id"]))
+    )
     if threads == "max":
         most = runs.groupby("_origin")["threads"].transform("max")
         runs = runs[runs["threads"] == most]
