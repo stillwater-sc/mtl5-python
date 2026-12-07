@@ -732,6 +732,12 @@ class TestSessionsUnidentifiedRuns:
     def test_cross_machine_keeps_each_directory(self, two_boxes):
         df = analyze.cross_machine(two_boxes, ["blas3/gemm"], tiers=BOTH)
         assert {"box-a", "box-b"} <= set(df["machine_dir"])
+        # All three keep the label i7-12700k; plot.cross_machine groups by
+        # machine, so each needs its own name, or two boxes pool in one median.
+        names = df.groupby("machine_dir")["machine"].unique()
+        assert all(len(n) == 1 for n in names)
+        assert len({n[0] for n in names}) == len(names) == 3
+        assert all(n[0].startswith("i7-12700k [") for n in names)
 
     def test_thread_scaling_pairs_only_within_a_directory(self, tmp_path):
         # box-a has the latest 8-thread run and no 1-thread run; box-b has a
