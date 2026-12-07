@@ -146,7 +146,12 @@ def noise(df):
         if dof >= 2:
             rows.append((entry, key, math.sqrt(ss / dof), dof, "repeats"))
             continue
-        diffs = np.diff(within.mean().sort_index().to_numpy())
+        # Successive points within each unbroken stretch: a key that recurs
+        # after a break (A, B, A) must not difference across the B stretch.
+        means = g.groupby(["_segment", "_point"])["_log"].mean().sort_index()
+        diffs = np.concatenate(
+            [np.diff(m.to_numpy()) for _, m in means.groupby(level="_segment", sort=True)]
+        )
         if len(diffs) >= 2:
             # Median absolute difference: robust to the few steps a trend has.
             # A difference of two noisy means has sqrt(2) times their noise.
@@ -315,7 +320,11 @@ def summary(df):
     """One row per entry: its points, series, breaks and noise, for a report."""
     import pandas as pd
 
+    cols = ["entry_id", "commits", "runs", "series", "breaks", "noise_pct", "noise_source",
+            "noise_dof"]  # fmt: skip
     pts = points(df)
+    if pts.empty:
+        return pd.DataFrame(columns=cols)
     nz = noise(df)
     rows = []
     for entry, p in pts.groupby("entry_id", sort=True):
@@ -338,4 +347,4 @@ def summary(df):
                 "noise_dof": int(latest["dof"]),
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=cols)

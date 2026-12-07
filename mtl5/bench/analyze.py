@@ -311,11 +311,35 @@ def _named_code(runs):
     return runs[known & clean.astype(bool)]
 
 
-def _state_without_placement(con, run_id: str) -> str:
+def _states_without_placement(con, run_ids) -> list[str]:
+    """Each run's machine state less the CPUs it ran on, in one query."""
     from .sysinfo import state_class
 
-    fields = con.execute("SELECT sysinfo FROM runs WHERE run_id = ?", [run_id]).fetchone()[0]
-    return state_class(dict(fields or {}), placement=False)
+    run_ids = list(run_ids)
+    fields = dict(
+        con.execute(
+            "SELECT run_id, sysinfo FROM runs WHERE list_contains(?::VARCHAR[], run_id)",
+            [run_ids],
+        ).fetchall()
+    )
+    return [state_class(dict(fields.get(r) or {}), placement=False) for r in run_ids]
+
+
+def _origins(fingerprints, dirs) -> list[str]:
+    """Each run's physical machine: its fingerprint, or, for a run whose
+    sidecar names no hardware and no host, ``unidentified:<dir>``.
+
+    Every such run has the empty identity's fingerprint, so the fingerprint
+    alone would pool every unidentified box into one machine; the directory
+    holding its runs tells them apart.
+    """
+    from .sysinfo import machine_fingerprint
+
+    nobody = machine_fingerprint({})
+    return [
+        fp if fp != nobody else "unidentified:" + (d if isinstance(d, str) else "")
+        for fp, d in zip(fingerprints, dirs)
+    ]
 
 
 def _wanted_set(wanted: Sequence[str]) -> frozenset[str]:
@@ -406,11 +430,13 @@ def thread_scaling(
         ref = multi.sort_values(
             ["run_timestamp", "threads"], ascending=False, na_position="last", kind="stable"
         ).iloc[0]
-        runs["_state"] = [_state_without_placement(con, rid) for rid in runs["run_id"]]
+        runs["_state"] = _states_without_placement(con, runs["run_id"])
+        # One physical machine: two unidentified boxes share a fingerprint.
+        runs["_origin"] = _origins(runs["machine_fingerprint"], runs["machine_dir"])
         # The backend too: the label is "blas" for every vendor, and only the
         # backend says which.
         key = [
-            "machine_fingerprint",
+            "_origin",
             "label",
             "class",
             "backend",
@@ -424,7 +450,7 @@ def thread_scaling(
         # Latest first already, so the first row per thread count is its latest.
         chosen = (
             same.drop_duplicates("threads")
-            .drop(columns="_state")
+            .drop(columns=["_state", "_origin"])
             .sort_values("threads")
             .reset_index(drop=True)
         )
@@ -587,13 +613,11 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
     )
     if commit is not None:
         runs = runs[runs["git_commit"].map(lambda c: c.startswith(commit)).astype(bool)]
-    from .sysinfo import machine_fingerprint
-
-    nobody = machine_fingerprint({})
     parent = runs["path"].map(lambda p: posixpath.dirname(posixpath.dirname(p)))
-    unidentified = runs["machine_fingerprint"] == nobody
+    origin = _origins(runs["machine_fingerprint"], parent)
+    unidentified = pd.Series([o.startswith("unidentified:") for o in origin], index=runs.index)
     runs = runs.assign(
-        _origin=runs["machine_fingerprint"].where(~unidentified, "unidentified:" + parent),
+        _origin=origin,
         _where=runs["machine_fingerprint"].where(~unidentified, parent),
     )
     picked = []
@@ -927,13 +951,10 @@ def sweep_gap(
         # Where to pair: the machine, or, for a run whose sidecar names no
         # hardware and no host, its directory: every such run has the empty
         # identity's fingerprint. Any other fingerprint names a machine.
-        from .sysinfo import machine_fingerprint
-
-        nobody = machine_fingerprint({})
-        origins = [
-            fp if fp != nobody else "unidentified:" + posixpath.dirname(paths.get(run) or "")
-            for fp, run in zip(rates["machine_fingerprint"], rates["run_id"])
-        ]
+        origins = _origins(
+            rates["machine_fingerprint"],
+            [posixpath.dirname(paths.get(run) or "") for run in rates["run_id"]],
+        )
         names = [
             m if isinstance(m, str) and m else (cpus.get(fp) or fp)
             for m, fp in zip(rates["machine"], rates["machine_fingerprint"])
@@ -1052,8 +1073,10 @@ def _sessions(
                 f"machines: {', '.join(_machines(con, tiers)) or 'none'}"
             )
         runs = runs[hit]
+    # One physical machine: two unidentified boxes share a fingerprint.
+    runs = runs.assign(_origin=_origins(runs["machine_fingerprint"], runs["machine_dir"]))
     if threads == "max":
-        most = runs.groupby("machine_fingerprint")["threads"].transform("max")
+        most = runs.groupby("_origin")["threads"].transform("max")
         runs = runs[runs["threads"] == most]
     else:
         runs = runs[runs["threads"] == threads]
@@ -1075,12 +1098,12 @@ def _sessions(
     # As strings, so a missing value matches a missing value.
     key = runs[list(_SESSION_KEY)].astype(str)
     keep = []
-    for _, group in runs.groupby("machine_fingerprint", sort=True):
+    for _, group in runs.groupby("_origin", sort=True):
         ref = group.sort_values(
             ["run_timestamp", "run_id"], ascending=[False, True], na_position="last"
         ).index[0]
         keep.extend(group.index[(key.loc[group.index] == key.loc[ref]).all(axis=1)])
-    out = runs.loc[keep]
+    out = runs.loc[keep].drop(columns="_origin")
     return out.sort_values(["machine", "run_timestamp", "run_id"]).reset_index(drop=True)
 
 
