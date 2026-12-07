@@ -662,10 +662,12 @@ def eigenvalue_condition_numbers(A, tol: float = 1e-10) -> tuple[np.ndarray, np.
 
     A defective eigenvalue has s(λ) = ∞, but float64 cannot tell a defective
     matrix from the diagonalizable ones within rounding of it, so it shows as
-    a large finite s instead: about 1/√u (1e7 to 1e8) in general, and up to
-    1/u (4.5e15) for an exactly triangular Jordan block, whose eigenvalues
-    come out equal. Read an s near those as "defective or nearly so"; its
-    digits are not meaningful (#247).
+    a large finite s instead. Rounding splits a Jordan block of size k by
+    about u^(1/k), which gives s of about u^(−(k−1)/k): typically 1e7 to 1e8
+    for k = 2 and 1e10 for k = 3, and up to 1/u (4.5e15) when the
+    eigenvalues come out exactly equal, as for a triangular Jordan block.
+    These are orders of magnitude, not a test for defectiveness: read a
+    large s as "defective or nearly so", with no meaningful digits (#247).
     """
     A = _real_array(A, "A", ndim=2)
     w, V = mtl5.eig(mtl5.matrix(A), tol)

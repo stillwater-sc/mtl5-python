@@ -548,10 +548,10 @@ class TestSpectra:
 
     @pytest.mark.parametrize("seed", [None, 0, 1])
     def test_defective_eigenvalues_show_as_large(self, seed):
-        # #247: s = inf for a Jordan block, which float64 cannot resolve: the
-        # docstring promises at least about 1/√u. seed=None is the exactly
-        # triangular block (about 1/u); the others rotate it, with a third
-        # eigenvalue beside it, so the pair splits by about √u.
+        # #247: s = inf for a Jordan block, which float64 cannot resolve. For
+        # a size-2 block the docstring gives about 1/√u. seed=None is the
+        # exactly triangular block (about 1/u); the others rotate it, with a
+        # third eigenvalue beside it, so the pair splits by about √u.
         T = np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 5.0]])
         if seed is None:
             A = T
