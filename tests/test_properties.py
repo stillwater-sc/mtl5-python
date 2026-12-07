@@ -20,6 +20,13 @@ class TestRounding:
             ("f32", 2.0**-24),
             ("fp16", 2.0**-11),
             ("posit32", 2.0**-28),
+            # fixpnt<8,4> and fixpnt<16,8>: half the spacing 2**-4, 2**-8.
+            ("fixpnt8", 2.0**-5),
+            ("fixpnt16", 2.0**-9),
+            # lns<16,8>, lns<32,16>: half a step of 2**-8 (2**-16) in log2 is a
+            # relative 1.35e-3 (5.3e-6); the largest power of 2 below it.
+            ("lns16", 2.0**-10),
+            ("lns32", 2.0**-18),
             ("dd_cascade", 2.0**-106),
             ("qd_cascade", 2.0**-212),
         ],
@@ -37,6 +44,16 @@ class TestRounding:
         assert y.dtype == np.float64 and y.shape == x.shape
         assert y[0, 1] == 1.0  # 2**-30 is below f32's resolution at 1
         assert y[1, 0] == 3.0
+
+    @pytest.mark.parametrize("x", [np.array([]), np.zeros((0, 3)), np.array(1.1), 1.1])
+    def test_round_to_and_rounding_error_keep_empty_and_0d_shapes(self, x):
+        shape = np.shape(x)
+        y = P.round_to(x, "fp16")
+        err = P.rounding_error(x, "fp16")
+        assert y.shape == shape and err.shape == shape
+        if y.size:
+            assert float(y) == 1.099609375  # 1.1 to fp16's 10 fraction bits
+            assert 0 < float(err) <= 2.0**-11
 
     def test_rounding_error(self):
         # fp16: exact at 1, overflows at 1e5, rounds 1e-9 to zero.
@@ -69,6 +86,15 @@ class TestRounding:
         a = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
         b = P.precision_profile("posit16", np.logspace(-5, 5, 11), seed=3)
         assert np.array_equal(a, b)
+
+    @pytest.mark.parametrize("samples", [0, -1])
+    def test_precision_profile_needs_a_sample(self, samples):
+        # 0 raised NumPy's "zero-size array to reduction operation" (#247).
+        with pytest.raises(ValueError, match="samples must be >= 1"):
+            P.precision_profile("fp16", [1.0], samples=samples)
+
+    def test_precision_profile_with_one_sample(self):
+        assert P.precision_profile("fp16", [1.0], samples=1).shape == (1,)
 
     @pytest.mark.parametrize("bad", [0.0, -1.0, np.nan, np.inf])
     def test_precision_profile_rejects_bad_magnitudes(self, bad):
@@ -247,6 +273,44 @@ class TestSolutionErrors:
         assert P.backward_error(A, x, b) == P.backward_error(A.to_numpy(), x.to_numpy(), np.ones(6))
 
 
+class TestNonFiniteInputs:
+    """#247: a NaN solution read as a backward error of 0 (NaN/NaN went to
+    _ratio's 0/0 branch), and an inf one as NaN. Every error measure refuses
+    a NaN or inf in A, x or b instead."""
+
+    MEASURES = [
+        P.residual,
+        P.backward_error,
+        P.componentwise_backward_error,
+        P.solution_error,
+        P.forward_error,
+    ]
+
+    @pytest.mark.parametrize("measure", MEASURES, ids=lambda f: f.__name__)
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    @pytest.mark.parametrize("where", ["A", "x", "b"])
+    def test_error_measures_refuse_non_finite_input(self, measure, bad, where):
+        args = {"A": np.eye(3), "x": np.ones(3), "b": np.ones(3)}
+        args[where] = args[where].copy()
+        args[where].flat[0] = bad
+        with pytest.raises(ValueError, match=f"{where} must be finite"):
+            measure(args["A"], args["x"], args["b"])
+
+    def test_backward_error_of_a_nan_solution_is_not_zero(self):
+        # The sweep's repro: this returned 0.0.
+        with pytest.raises(ValueError, match="x must be finite"):
+            P.backward_error(np.eye(3), np.array([np.nan, 1.0, 1.0]), np.ones(3))
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    @pytest.mark.parametrize("where", ["A", "x", "b"])
+    def test_componentwise_cond_refuses_non_finite_input(self, bad, where):
+        args = {"A": np.eye(3), "x": np.ones(3), "b": np.ones(3)}
+        args[where] = args[where].copy()
+        args[where].flat[0] = bad
+        with pytest.raises(ValueError, match=f"{where} must be finite"):
+            P.componentwise_cond(args["A"], args["x"], args["b"])
+
+
 class TestConditioning:
     def test_diagonal_matrix_has_componentwise_cond_one(self):
         A = np.diag([1e-8, 1.0, 5.0])
@@ -290,6 +354,18 @@ class TestConditioning:
     def test_b_needs_x(self):
         with pytest.raises(ValueError, match="b needs x"):
             P.componentwise_cond(np.eye(2), b=np.ones(2))
+
+    @pytest.mark.parametrize("with_b", [False, True])
+    def test_cond_x_is_undefined_at_zero(self, with_b):
+        # It divides by ‖x‖∞: x = 0 gave NaN and a RuntimeWarning (#247).
+        b = np.ones(3) if with_b else None
+        with pytest.raises(ValueError, match="x must be nonzero"):
+            P.componentwise_cond(np.eye(3), np.zeros(3), b)
+
+    def test_cond_of_a_singular_matrix_is_a_linalg_error(self):
+        # The documented contract: NumPy's inverse refuses it.
+        with pytest.raises(np.linalg.LinAlgError):
+            P.componentwise_cond(np.zeros((3, 3)), np.ones(3))
 
 
 class TestGrowthFactor:
@@ -409,6 +485,10 @@ class TestSpectra:
         A = g.randsym(12, [-4.0, -2.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0], seed=2)
         assert P.inertia(A) == (7, 4, 1)
 
+    def test_inertia_of_an_empty_matrix(self):
+        assert P.inertia(np.zeros((0, 0))) == (0, 0, 0)
+        assert P.ldlt_inertia(np.zeros((0, 0))) == (0, 0)
+
     def test_inertia_rejects_negative_tol(self):
         with pytest.raises(ValueError, match="tol"):
             P.inertia(np.array([[0.0]]), tol=-1)
@@ -424,6 +504,15 @@ class TestSpectra:
         # An exactly zero first pivot stops the unpivoted factorization.
         assert P.ldlt_inertia(np.array([[0.0, 1.0], [1.0, 0.0]])) is None
 
+    @pytest.mark.parametrize("dtype", ["f32", "posit16", "fp16"])
+    def test_ldlt_inertia_in_a_format_agrees_with_inertia(self, dtype):
+        # Well conditioned with no tiny pivots, so rounding to a 16-bit format
+        # keeps every pivot's sign: the counts are the exact inertia.
+        A = g.randsym(8, [-4.0, -3.0, -2.0, 1.0, 2.0, 3.0, 4.0, 5.0], seed=5)
+        pos, neg, zero = P.inertia(A)
+        assert zero == 0
+        assert P.ldlt_inertia(A, dtype) == (pos, neg)
+
     def test_pseudospectrum_of_normal_matrix_is_distance_to_spectrum(self):
         re, im = np.array([-1.0, 1.0, 3.0]), np.array([0.0, 2.0])
         smin = P.pseudospectrum(np.diag([0.0, 2.0]), re, im)
@@ -438,6 +527,13 @@ class TestSpectra:
         assert fv.real.max() == pytest.approx(3.0)
         assert np.abs(fv.imag).max() < 1e-12
 
+    def test_field_of_values_of_a_nonnormal_matrix_is_an_ellipse(self):
+        # W([[a, c], [0, b]]) is the ellipse with foci a and b and minor axis
+        # |c|: every boundary point has |z − a| + |z − b| = √(|a − b|² + |c|²).
+        fv = P.field_of_values(np.array([[1.0, 2.0], [0.0, 3.0]]), m=48)
+        assert np.allclose(np.abs(fv - 1.0) + np.abs(fv - 3.0), np.sqrt(8.0), rtol=1e-12)
+        assert fv.imag.max() == pytest.approx(1.0) and fv.imag.min() == pytest.approx(-1.0)
+
     def test_field_of_values_of_jordan_block_is_a_disc(self):
         # W([[0, 1], [0, 0]]) is the disc of radius 1/2.
         fv = P.field_of_values(np.array([[0.0, 1.0], [0.0, 0.0]]), m=32)
@@ -449,6 +545,25 @@ class TestSpectra:
         assert np.allclose(s, np.sqrt(10.0), rtol=1e-12)
         _, s = P.eigenvalue_condition_numbers(np.diag([1.0, 2.0, 3.0]))
         assert np.allclose(s, 1.0)
+
+    @pytest.mark.parametrize("seed", [None, 0, 1])
+    def test_defective_eigenvalues_show_as_large(self, seed):
+        # #247: s = inf for a Jordan block, which float64 cannot resolve: the
+        # docstring promises at least about 1/√u. seed=None is the exactly
+        # triangular block (about 1/u); the others rotate it, with a third
+        # eigenvalue beside it, so the pair splits by about √u.
+        T = np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 5.0]])
+        if seed is None:
+            A = T
+        else:
+            Q, _ = np.linalg.qr(np.random.default_rng(seed).standard_normal((3, 3)))
+            A = Q @ T @ Q.T
+        w, s = P.eigenvalue_condition_numbers(A)
+        pair = np.abs(w - 1.0) < 1e-6
+        assert pair.sum() == 2
+        assert np.all(s[pair] > 1e6)
+        assert np.all(np.isfinite(s))
+        assert s[~pair] == pytest.approx(1.0, rel=1e-6)
 
     def test_henrici_departure_needs_a_square_matrix(self):
         with pytest.raises(ValueError, match="square"):

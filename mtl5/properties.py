@@ -34,6 +34,7 @@ A e = b − Ax̂ with the residual and the solve both in quad-double.
 from __future__ import annotations
 
 import functools
+import operator
 
 import numpy as np
 
@@ -126,7 +127,16 @@ def _system(A, x, b):
     b = _real_array(b, "b", ndim=1)
     if not (len(x) == len(b) == A.shape[0]):
         raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}, b {b.shape}")
+    _check_finite(A=A, x=x, b=b)
     return A, x, b
+
+
+def _check_finite(**arrays) -> None:
+    # A NaN or inf has no error to measure: NaN/NaN would otherwise read as a
+    # backward error of 0 (#247).
+    for name, a in arrays.items():
+        if a is not None and not np.isfinite(a).all():
+            raise ValueError(f"{name} must be finite")
 
 
 def _is_symmetric(A: np.ndarray) -> bool:
@@ -294,6 +304,9 @@ def precision_profile(dtype: str, magnitudes, samples: int = 64, seed: int = 0) 
     value to float64 is exact.
     """
     _check_dtype(dtype)
+    if operator.index(samples) < 1:
+        # 0 left NumPy's "zero-size array to reduction" to say so (#247).
+        raise ValueError(f"samples must be >= 1, got {samples}")
     mags = _real_array(magnitudes, "magnitudes", ndim=1)
     if not np.all(np.isfinite(mags) & (mags > 0)):
         raise ValueError("magnitudes must be finite and positive")
@@ -320,6 +333,8 @@ def residual(A, x, b) -> np.ndarray:
 
     The exact accumulator of :func:`mtl5.mixed.dot`. A residual evaluated in
     float64 can round to zero below the backward errors of a float64 solve.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
     one = np.array([1.0])
@@ -341,6 +356,8 @@ def backward_error(A, x, b) -> float:
     It is 0 when the residual is exactly 0, including x = 0 with b = 0. The
     data are scaled by powers of 2 first, so tiny or huge data neither
     underflow nor overflow it.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
     if not np.any(x):
@@ -369,6 +386,8 @@ def componentwise_backward_error(A, x, b) -> float:
     solves (A + ΔA)x = b + Δb with ``|ΔA| ≤ ε|A|`` and ``|Δb| ≤ ε|b|``. A row whose
     denominator is 0 counts only if its residual is not. Each row is scaled by
     a power of 2 first, so huge or tiny data neither overflow nor underflow.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
     # omega is unchanged by scaling the rows of [A | b], or x against A's
@@ -391,6 +410,8 @@ def solution_error(A, x, b) -> np.ndarray:
     solution rounded to float64 instead would add up to u of rounding to the
     error, and rounding the residual to float64 first could perturb e by up to
     κ(A)·u of itself.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
     e, _, t = _scaled_error(A, x, b)
@@ -408,6 +429,8 @@ def forward_error(A, x, b, norm="2") -> float:
     Every norm gives the same answer when x* = 0: 0 if x = 0 as well, and
     ``inf`` otherwise. So does a zero component of x* in the componentwise
     norm.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
     if norm not in ("2", "inf", "componentwise"):
@@ -460,8 +483,12 @@ def componentwise_cond(A, x=None, b=None) -> float:
     A⁻¹ is computed in float64, so the result is accurate only while κ(A)·u is
     well below 1. A, x and b are scaled by powers of 2 first, so their size
     alone neither overflows nor underflows it.
+
+    Raises ``ValueError`` if A, x or b has a NaN or an inf, and for x = 0,
+    where cond(A, x) is undefined. A singular A raises NumPy's ``LinAlgError``.
     """
     A = _square(A)
+    _check_finite(A=A)
     # cond is unchanged by A -> 2**-s A, x -> 2**-t x and b -> 2**-(s+t) b
     # (A⁻¹ scales by 2**s), so scale to entries near 1 first: |A||x| and A⁻¹
     # then neither overflow nor underflow.
@@ -476,10 +503,15 @@ def componentwise_cond(A, x=None, b=None) -> float:
     x = _real_array(x, "x", ndim=1)
     if len(x) != A.shape[0]:
         raise ValueError(f"shapes do not match: A {A.shape}, x {x.shape}")
+    _check_finite(x=x)
+    if not np.any(x):
+        # cond(A, x) divides by ‖x‖∞, so it is undefined at x = 0 (#247).
+        raise ValueError("x must be nonzero")
     if b is not None:
         b = _real_array(b, "b", ndim=1)
         if len(b) != A.shape[0]:
             raise ValueError(f"shapes do not match: A {A.shape}, b {b.shape}")
+        _check_finite(b=b)
         b = np.ldexp(b, -s)
     t = max(_max_exponent(x), _max_exponent(b) if b is not None else -(2**30))
     x = np.ldexp(x, -t)
@@ -627,6 +659,13 @@ def eigenvalue_condition_numbers(A, tol: float = 1e-10) -> tuple[np.ndarray, np.
     eigenvector.
     It is 1 for every eigenvalue of a normal matrix. A perturbation of size ε
     moves λᵢ by about s(λᵢ)·ε. ``tol`` is :func:`mtl5.eig`'s tolerance.
+
+    A defective eigenvalue has s(λ) = ∞, but float64 cannot tell a defective
+    matrix from the diagonalizable ones within rounding of it, so it shows as
+    a large finite s instead: about 1/√u (1e7 to 1e8) in general, and up to
+    1/u (4.5e15) for an exactly triangular Jordan block, whose eigenvalues
+    come out equal. Read an s near those as "defective or nearly so"; its
+    digits are not meaningful (#247).
     """
     A = _real_array(A, "A", ndim=2)
     w, V = mtl5.eig(mtl5.matrix(A), tol)
