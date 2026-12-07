@@ -944,6 +944,24 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **The error measures in `mtl5.properties` refuse a NaN or inf** (#247,
+  #249). A NaN solution gave `backward_error` 0.0, because NaN/NaN fell into
+  the 0/0 = 0 branch of the shared ratio, and an inf one gave `nan`.
+  `residual`, `backward_error`, `componentwise_backward_error`,
+  `solution_error`, `forward_error` and `componentwise_cond` now raise
+  `ValueError` for a NaN or inf in A, x or b.
+  - **`componentwise_cond(A, x)` at x = 0** raises `ValueError`: it divides
+    by ‖x‖∞, and returned `nan` with a RuntimeWarning. A singular A still
+    raises NumPy's `LinAlgError`, now documented.
+  - **`precision_profile(samples=0)`** raises its own `ValueError` instead of
+    NumPy's zero-size reduction error.
+  - **`eigenvalue_condition_numbers` on a defective matrix is documented,
+    not changed.** float64 cannot tell a defective matrix from the
+    diagonalizable ones within rounding of it: a rotated size-2 Jordan block
+    gives s ≈ 1e7, as a genuine eigenvalue pair 1e-12 apart (true s = 1e12)
+    does. So neither `inf` nor an error can be detected reliably. The
+    docstring gives the size a defective eigenvalue shows as, about
+    u^(−(k−1)/k) for a size-k block.
 - **Benchmark machines without an identity stay apart** (#242, #243). A run
   whose sidecar names no hardware and no host has the empty identity's
   fingerprint, which every such run shares. `bench.analyze.machines`,
