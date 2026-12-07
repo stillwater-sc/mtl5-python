@@ -2358,6 +2358,41 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.6 (2026-12-07)
+
+### Bug Fixes
+
+- **bench**: Key unidentified machines by directory in machines, cross_machine and thread_scaling
+  ([#243](https://github.com/stillwater-sc/mtl5-python/pull/243),
+  [`481b88c`](https://github.com/stillwater-sc/mtl5-python/commit/481b88ce1df1ec42443a5d58d73deab94536fc66))
+
+- **bench**: Machine-name suffixes always separate two machines
+  ([#243](https://github.com/stillwater-sc/mtl5-python/pull/243),
+  [`481b88c`](https://github.com/stillwater-sc/mtl5-python/commit/481b88ce1df1ec42443a5d58d73deab94536fc66))
+
+- **bench**: One name per machine in machines and cross_machine
+  ([#243](https://github.com/stillwater-sc/mtl5-python/pull/243),
+  [`481b88c`](https://github.com/stillwater-sc/mtl5-python/commit/481b88ce1df1ec42443a5d58d73deab94536fc66))
+
+- **bench**: Take an unidentified run's machine from its session directory
+  ([#243](https://github.com/stillwater-sc/mtl5-python/pull/243),
+  [`481b88c`](https://github.com/stillwater-sc/mtl5-python/commit/481b88ce1df1ec42443a5d58d73deab94536fc66))
+
+- **bench**: Unidentified machines keyed by directory; trends noise across breaks; pandas 3.0
+  fixture (#242) ([#243](https://github.com/stillwater-sc/mtl5-python/pull/243),
+  [`481b88c`](https://github.com/stillwater-sc/mtl5-python/commit/481b88ce1df1ec42443a5d58d73deab94536fc66))
+
+### Documentation
+
+- Correct the signed-zero note in the 2026-12-06 session log
+  ([#241](https://github.com/stillwater-sc/mtl5-python/pull/241),
+  [`3728bb5`](https://github.com/stillwater-sc/mtl5-python/commit/3728bb5179a100b4d052eaf9bf62a8dfcaff6191))
+
+- Session log and CHANGELOG for #239 (#235)
+  ([#240](https://github.com/stillwater-sc/mtl5-python/pull/240),
+  [`25bda12`](https://github.com/stillwater-sc/mtl5-python/commit/25bda12a6b3f9fc501d9d3da0dc525648aed3581))
+
+
 ## v5.28.5 (2026-12-06)
 
 ### Bug Fixes
