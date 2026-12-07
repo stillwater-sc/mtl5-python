@@ -347,18 +347,26 @@ def _distinct_names(runs):
     A run's ``machine`` is its label, or else its fingerprint. A label two
     machines (``_origin``) share gets ``_where`` appended: the fingerprint,
     or an unidentified run's directory. Unique labels are kept.
+
+    A label can itself read like a renamed one (``"box [fp]"``), and a
+    directory can be named like a fingerprint, so one round of suffixes may
+    collide again. Later rounds append the origin, which differs between
+    any two machines, so every round separates the names it changes.
     """
     runs = runs.copy()
     named = runs["machine"].notna() & (runs["machine"] != "")
     runs["machine"] = runs["machine"].where(named, runs["machine_fingerprint"])
-    # Until every name is one machine's: a label can itself read like a
-    # renamed one ("box [fp]"), so one round of suffixes may collide again.
-    for _ in range(len(runs)):
+    for round_ in range(len(runs) + 1):
         shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
         if not shared.any():
-            break
-        runs.loc[shared, "machine"] = (
-            runs.loc[shared, "machine"] + " [" + runs.loc[shared, "_where"] + "]"
+            return runs
+        suffix = runs.loc[shared, "_where" if round_ == 0 else "_origin"]
+        runs.loc[shared, "machine"] = runs.loc[shared, "machine"] + " [" + suffix + "]"
+    shared = runs.groupby("machine")["_origin"].transform("nunique") > 1
+    if shared.any():
+        raise ValueError(
+            "machine names still shared by two machines: "
+            + ", ".join(sorted(set(runs.loc[shared, "machine"])))
         )
     return runs
 

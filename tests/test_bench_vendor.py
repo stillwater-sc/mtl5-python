@@ -729,6 +729,38 @@ class TestSessionsUnidentifiedRuns:
             ("bbbbbbbbbbbb", 1),
         }
 
+    def test_a_directory_named_like_a_fingerprint_still_gets_its_own_name(self):
+        # Identified machine A (fingerprint F, label "box") and unidentified
+        # U (session directory "F", label "box [F]"): one round makes both
+        # "box [F]", and suffixing _where again never separated them.
+        import pandas as pd
+
+        runs = pd.DataFrame(
+            {
+                "machine": ["box", "box [F]", "box"],
+                "machine_fingerprint": ["F", "nobody", "G"],
+                "_origin": ["F", "unidentified:F", "G"],
+                "_where": ["F", "F", "G"],
+            }
+        )
+        out = analyze._distinct_names(runs)
+        assert out.groupby("machine")["_origin"].nunique().max() == 1
+        assert out["machine"].nunique() == 3
+        assert out.loc[2, "machine"] == "box [G]"
+
+    def test_unique_labels_are_kept(self):
+        import pandas as pd
+
+        runs = pd.DataFrame(
+            {
+                "machine": ["a", None, ""],
+                "machine_fingerprint": ["F", "G", "H"],
+                "_origin": ["F", "G", "H"],
+                "_where": ["F", "G", "H"],
+            }
+        )
+        assert list(analyze._distinct_names(runs)["machine"]) == ["a", "G", "H"]
+
     def test_cross_machine_keeps_each_directory(self, two_boxes):
         df = analyze.cross_machine(two_boxes, ["blas3/gemm"], tiers=BOTH)
         assert {"box-a", "box-b"} <= set(df["machine_dir"])
