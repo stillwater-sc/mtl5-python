@@ -26,7 +26,12 @@
 #   gh-sweep.sh close <owner/repo> <number>
 #       Closes the issue as completed, only if it is an open issue (not a
 #       pull request, which the issues endpoint also returns), carries the
-#       qa-sweep label, and its body starts with "Swept commit:".
+#       qa-sweep label, its body starts with "Swept commit:", and the account
+#       running the sweep wrote it (`gh api user`). A token that cannot read
+#       its own login closes nothing.
+#
+#   <owner/repo> is two names, neither of them "." or "..": a dot segment
+#   could walk out of repos/<owner>/<repo> where the server normalises it.
 
 set -euo pipefail
 
@@ -36,7 +41,11 @@ die() {
 }
 
 repo_arg() {
-  [[ $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "not an owner/repo: $1"
+  [[ $1 =~ ^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || die "not an owner/repo: $1"
+  local seg
+  for seg in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; do
+    [[ $seg != . && $seg != .. ]] || die "not an owner/repo (a dot segment): $1"
+  done
 }
 
 [ $# -ge 1 ] || die "usage: gh-sweep.sh read|create-label|file|close ..."
@@ -88,11 +97,21 @@ case $cmd in
     [ $# -eq 2 ] || die "usage: gh-sweep.sh close <owner/repo> <number>"
     repo_arg "$1"
     [[ $2 =~ ^[0-9]+$ ]] || die "not an issue number: $2"
+    # Only the sweep's own issue: anyone can write "Swept commit:" in a body.
+    me=$(gh api --method GET user --jq .login) ||
+      die "close: cannot read the caller's login; issue $2 not closed"
+    # A login is letters, digits and hyphens, with an underscore for an
+    # Enterprise Managed User (mona-cat_octo); an app's ends in [bot]. It is
+    # spliced into the jq program below, so nothing else may pass.
+    [[ $me =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]] ||
+      die "close: unexpected login '$me'; issue $2 not closed"
     ok=$(gh api --method GET "repos/$1/issues/$2" --jq \
       '.state == "open" and ([.labels[].name] | index("qa-sweep") != null)
        and ((.body // "") | startswith("Swept commit:"))
-       and .pull_request == null')
-    [ "$ok" = "true" ] || die "issue $2 is not an open qa-sweep issue; not closed"
+       and .pull_request == null and .user.login == "'"$me"'"') ||
+      die "close: cannot read issue $2 of $1; not closed"
+    [ "$ok" = "true" ] ||
+      die "issue $2 is not an open qa-sweep issue written by $me; not closed"
     exec gh api --method PATCH "repos/$1/issues/$2" -f state=closed \
       -f state_reason=completed --jq '.state'
     ;;
