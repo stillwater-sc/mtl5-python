@@ -23,8 +23,14 @@
 #include <mtl/io/matrix_market.hpp>
 #include <mtl/io/spy.hpp>
 
+#include <cerrno>
 #include <cstddef>
+#include <cstdio>
 #include <filesystem>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <stdexcept>
 #include <string>
 
@@ -32,24 +38,96 @@ using namespace nb::literals;
 
 namespace {
 
-/// MTL5 throws std::runtime_error for a missing/malformed file; nanobind maps
-/// that to RuntimeError. Reading a path that does not exist is an OSError in
-/// Python terms, so check first and raise the type a caller would except on.
-void require_readable(const std::string& path) {
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec))
-        throw nb::value_error(("no such file: " + path).c_str());
-    if (std::filesystem::is_directory(path, ec))
-        throw nb::value_error((path + " is a directory").c_str());
+/// The OSError subclass Python's own open() raises for errno `err`
+/// (FileNotFoundError, IsADirectoryError, PermissionError, ...), with errno,
+/// strerror and filename set. Needs the GIL.
+[[noreturn]] void raise_os_error(int err, const std::string& path) {
+    errno = err;
+    PyErr_SetFromErrnoWithFilename(PyExc_OSError, path.c_str());
+    throw nb::python_error();
 }
 
+/// MTL5 throws std::runtime_error for a file it cannot open, which nanobind
+/// maps to RuntimeError. A path that cannot be read is an OSError in Python
+/// terms, so check first and raise what open() would: FileNotFoundError,
+/// IsADirectoryError or PermissionError (#248; it was ValueError before).
+/// The errno for a path that status() reports as not found: ENOTDIR when a
+/// component of it is a file (f/child.mtx), as open() reports, else ENOENT.
+int not_found_errno(const std::error_code& ec) {
+    return ec == std::errc::not_a_directory ? ENOTDIR : ENOENT;
+}
+
+/// status() could not tell what the path is (file_type::none), for example
+/// when a directory on it denies search permission: raise its error, as
+/// open() would, rather than hand the path to MTL5's RuntimeError.
+void raise_status_error(const std::error_code& ec, const std::string& path) {
+    const auto cond = ec.default_error_condition();
+    raise_os_error(cond.category() == std::generic_category() ? cond.value() : EACCES, path);
+}
+
+void require_readable(const std::string& path) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto st = fs::status(path, ec);
+    if (st.type() == fs::file_type::not_found) raise_os_error(not_found_errno(ec), path);
+    if (st.type() == fs::file_type::directory) raise_os_error(EISDIR, path);
+    if (st.type() == fs::file_type::none && ec) raise_status_error(ec, path);
+    // Only a regular file is opened to check it. Opening a named pipe waits for
+    // a writer, and a second open would consume the one MTL5's read needs; a
+    // pipe or device goes straight to MTL5, as before. The open runs without
+    // the GIL all the same, so a slow filesystem stalls no other thread.
+    if (st.type() != fs::file_type::regular) {
+#ifndef _WIN32
+        // Not opened (see above), but an unreadable pipe or device is still
+        // PermissionError rather than MTL5's RuntimeError: access() asks
+        // without opening it.
+        if (::access(path.c_str(), R_OK) != 0) raise_os_error(errno, path);
+#endif
+        return;
+    }
+    int err = 0;
+    {
+        nogil guard;
+        errno = 0;
+        if (std::FILE* f = std::fopen(path.c_str(), "rb"))
+            std::fclose(f);
+        else
+            err = errno != 0 ? errno : EACCES;
+    }
+    if (err != 0) raise_os_error(err, path);
+}
+
+/// A missing output directory is FileNotFoundError and a parent that is a
+/// file NotADirectoryError, as open(path, "w") gives (#248).
 void require_writable_parent(const std::string& path) {
-    const auto parent = std::filesystem::path(path).parent_path();
+    namespace fs = std::filesystem;
+    const auto parent = fs::path(path).parent_path();
     if (parent.empty()) return;
     std::error_code ec;
-    if (!std::filesystem::exists(parent, ec))
-        throw nb::value_error(
-            ("no such directory: " + parent.string()).c_str());
+    const auto st = fs::status(parent, ec);
+    if (st.type() == fs::file_type::not_found)
+        raise_os_error(not_found_errno(ec), parent.string());
+    if (st.type() == fs::file_type::none && ec) raise_status_error(ec, parent.string());
+    if (st.type() != fs::file_type::directory && fs::exists(st))
+        raise_os_error(ENOTDIR, parent.string());
+}
+
+/// MTL5 writes the comment after a single "% ", so a line break in it began a
+/// line without the "%" that marks a comment, and mm_read then took that line
+/// for the size line (#248). Each line of the comment gets its own "% ".
+std::string comment_lines(const std::string& comment) {
+    std::string out;
+    out.reserve(comment.size());
+    for (std::size_t i = 0; i < comment.size(); ++i) {
+        const char c = comment[i];
+        if (c == '\r' || c == '\n') {
+            if (c == '\r' && i + 1 < comment.size() && comment[i + 1] == '\n') ++i;
+            out += "\n% ";
+        } else {
+            out += c;
+        }
+    }
+    return out;
 }
 
 template <typename T>
@@ -60,16 +138,18 @@ void register_io_for(nb::module_& io) {
     io.def("mm_write", [](const std::string& path, const MV& A,
                           const std::string& comment) {
         require_writable_parent(path);
+        const std::string c = comment_lines(comment);
         nogil guard;
-        mtl::io::mm_write(path, A.mat, comment);
+        mtl::io::mm_write(path, A.mat, c);
     }, "path"_a, "A"_a, "comment"_a = "",
        "Write a dense matrix in Matrix Market `array` format");
 
     io.def("mm_write_sparse", [](const std::string& path, const SMat& A,
                                  const std::string& comment) {
         require_writable_parent(path);
+        const std::string c = comment_lines(comment);
         nogil guard;
-        mtl::io::mm_write_sparse(path, A, comment);
+        mtl::io::mm_write_sparse(path, A, c);
     }, "path"_a, "A"_a, "comment"_a = "",
        "Write a sparse matrix in Matrix Market `coordinate` format");
 

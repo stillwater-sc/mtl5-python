@@ -398,6 +398,18 @@ class TestDefaultRtolFollowsTheDtype:
         with pytest.raises(TypeError, match="float32 or float64"):
             ms.default_rtol(dtype)
 
+    @pytest.mark.parametrize(
+        "dtype",
+        [[1], {"a": 1}, [("x", "f8"), ("x", "f8")], {"a": ("f8", 2**70)}],
+        ids=["list", "dict", "duplicate-field", "huge-shape"],
+    )
+    def test_an_unhashable_dtype_gets_the_same_message(self, dtype):
+        # The duplicate field is NumPy's ValueError and the huge shape its
+        # OverflowError, not TypeError (CodeRabbit).
+        # #248: the name lookup raised Python's own "unhashable type" first.
+        with pytest.raises(TypeError, match="no default rtol for"):
+            ms.default_rtol(dtype)
+
     @pytest.mark.parametrize("solver", ALL_SOLVERS)
     def test_every_solver_converges_in_float32(self, solver):
         n = 50

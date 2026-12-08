@@ -449,13 +449,18 @@ def default_rtol(dtype):
     `dtype` is a NumPy dtype or type, or MTL5's "f64" / "f32".
     """
     msg = f"no default rtol for {dtype!r}: the solvers take float32 or float64"
-    key = {"f64": np.float64, "f32": np.float32}.get(dtype, None)
+    # Strings only: an unhashable dtype (a list) raised Python's own
+    # "unhashable type" from the dict lookup instead of this message (#248).
+    key = {"f64": np.float64, "f32": np.float32}.get(dtype) if isinstance(dtype, str) else None
     if key is None:
         try:
             key = np.dtype(dtype).type
-        except TypeError:
+        except Exception:
             # A name NumPy does not know on this platform, such as "f16"
-            # (float128) on macOS: the same answer as for a known one.
+            # (float128) on macOS: the same answer as for a known one. A
+            # malformed spec can raise ValueError (a duplicate structured
+            # field) or OverflowError (a huge subarray shape) instead of
+            # TypeError; every dtype NumPy cannot read gets this message.
             raise TypeError(msg) from None
     if key not in _DEFAULT_RTOL:
         raise TypeError(msg)

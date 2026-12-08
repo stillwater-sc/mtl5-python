@@ -15,6 +15,27 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5.io` raises `OSError` for a path it cannot open** (#248, #251).
+  `mm_read` and `mm_read_dense` raise what `open()` would, with `errno` and
+  `filename` set: `FileNotFoundError` for a missing file, `IsADirectoryError`
+  for a directory, `NotADirectoryError` when a file sits inside the path, and
+  `PermissionError` for an unreadable file. A missing file or directory was
+  `ValueError`, and an unreadable file `RuntimeError`. `mm_write`,
+  `mm_write_sparse` and the `spy` functions raise `FileNotFoundError` for a
+  missing output directory (was `ValueError`) and `NotADirectoryError` for a
+  parent that is a file. **Migration:** catch `OSError`, or the subclass, in
+  place of `ValueError`. A file that opens but does not parse still raises
+  `RuntimeError`.
+  - **Why:** the code's own comment said a missing path "is an OSError in
+    Python terms", and `except OSError` is what a caller writes around file
+    access. No caller in this repository caught the `ValueError`.
+- **Tensor indexing follows NumPy** (#248, #251). A rank-1 tensor takes a
+  bare integer (`v[0]`), and a negative index counts from the end. An index
+  out of range, or of the wrong count, raises `IndexError`; a non-integer
+  one, Python's or NumPy's `bool` included, raises `TypeError`. Each of these
+  was nanobind's "incompatible function arguments" `TypeError`.
+  `SymmetricTensor` indexing does the same.
+
 - **Refinement reports `converged` by default** (#223, #226).
   `mixed.lu_iterative_refine` and every `mixed.iterative_refine` default to
   `rel_tol=None`. MTL5 reads the old default, 0, as "no test", so every solve
@@ -944,6 +965,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **Binding follow-ups from the QA sweep in #245** (#248, #251).
+  - **`mm_write` with a multi-line comment** gives each line its own `% `.
+    MTL5 writes one `% ` before the whole comment, so the file's second
+    comment line had no `%` and `mm_read` took it for the size line.
+  - **`generators.ones(m, 0)`** raises `ValueError` instead of returning
+    m x m: `n` is `None` when omitted, not 0.
+  - **`generators.randsvd`** checks `kappa` (finite, >= 1) and `mode` (1-5)
+    itself, as `randspd` does. MTL5 refused both already.
+  - **`tensor.is_symmetric` / `is_antisymmetric`** refuse a NaN or negative
+    `tol`, which made every tensor fail.
+  - **`sparse.default_rtol`** gives its own `TypeError` for an unhashable or
+    malformed dtype.
 - **The error measures in `mtl5.properties` refuse a NaN or inf** (#247,
   #249). A NaN solution gave `backward_error` 0.0, because NaN/NaN fell into
   the 0/0 = 0 branch of the shared ratio, and an inf one gave `nan`.

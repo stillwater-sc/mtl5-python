@@ -26,7 +26,6 @@
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/array.h>
-#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -64,13 +63,76 @@ std::size_t flat(const std::array<std::size_t, R>& idx) {
     return f;
 }
 
-template <typename T, std::size_t R, std::size_t D>
-void check_index(const std::array<std::size_t, R>& idx) {
-    for (std::size_t i = 0; i < R; ++i)
-        if (idx[i] >= D)
-            throw nb::index_error(
-                ("index " + std::to_string(idx[i]) + " out of range for dimension " +
-                 std::to_string(D)).c_str());
+/// One index into an axis of D components. A negative index counts from the
+/// end, as in NumPy (-1 is the last). Taken as a Python object, not size_t, so a
+/// negative or out-of-range one is an IndexError rather than nanobind's
+/// "incompatible function arguments" TypeError (#248).
+std::size_t axis_index(nb::handle h, std::size_t D) {
+    // NumPy's bool scalar has __index__ (with a DeprecationWarning), so it is
+    // refused by type as Python's bool is: t[np.bool_(True)] would write
+    // component 1. Its type is numpy.bool since NumPy 2, numpy.bool_ before.
+    if (PyBool_Check(h.ptr()))
+        throw nb::type_error("tensor indices must be integers, not bool");
+    {
+        nb::handle tp = h.type();
+        const std::string name = nb::type_name(tp).c_str();
+        // Qualified or not, whichever form this nanobind's type_name() gives.
+        const bool boolish = name == "bool" || name == "bool_" || name == "numpy.bool" ||
+                             name == "numpy.bool_";
+        // The accessor is made an object first: MSVC finds no conversion from
+        // it to nb::str directly.
+        if (boolish && nb::hasattr(tp, "__module__") &&
+            std::string(nb::str(nb::object(tp.attr("__module__"))).c_str()) == "numpy")
+            throw nb::type_error("tensor indices must be integers, not numpy.bool");
+    }
+    nb::object i = nb::steal(PyNumber_Index(h.ptr()));
+    if (!i.is_valid()) {
+        PyErr_Clear();
+        throw nb::type_error(("tensor indices must be integers, not " +
+                              std::string(nb::type_name(h.type()).c_str())).c_str());
+    }
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(i.ptr(), &overflow);
+    const auto d = static_cast<long long>(D);
+    // An index beyond long long is named without its value: str() of a huge
+    // int raises ValueError past 4300 digits, which would replace the
+    // IndexError.
+    if (overflow != 0)
+        throw nb::index_error(("index out of range for dimension " + std::to_string(D)).c_str());
+    if (v < -d || v >= d)
+        throw nb::index_error(("index " + std::to_string(v) + " out of range for dimension " +
+                               std::to_string(D)).c_str());
+    return static_cast<std::size_t>(v < 0 ? v + d : v);
+}
+
+/// A multi-index: a tuple of R integers, or for rank 1 a bare integer too.
+template <std::size_t R, std::size_t D>
+std::array<std::size_t, R> parse_index(nb::handle key) {
+    std::array<std::size_t, R> idx{};
+    if (!PyTuple_Check(key.ptr())) {
+        if constexpr (R == 1) {
+            idx[0] = axis_index(key, D);
+            return idx;
+        } else {
+            throw nb::type_error(("a rank-" + std::to_string(R) +
+                                  " tensor is indexed by a tuple of " + std::to_string(R) +
+                                  " integers").c_str());
+        }
+    }
+    nb::tuple t = nb::borrow<nb::tuple>(key);
+    if (t.size() != R)
+        throw nb::index_error(("a rank-" + std::to_string(R) + " tensor takes " +
+                               std::to_string(R) + " indices, got " +
+                               std::to_string(t.size())).c_str());
+    for (std::size_t i = 0; i < R; ++i) idx[i] = axis_index(t[i], D);
+    return idx;
+}
+
+/// is_symmetric's tol: a NaN or negative one made every tensor fail (#248).
+void check_tol(double tol) {
+    if (!(tol >= 0))
+        throw nb::value_error(
+            ("tol must be >= 0, got " + std::string(nb::str(nb::float_(tol)).c_str())).c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -89,13 +151,11 @@ void register_tensor(nb::module_& m) {
         })
         .def_prop_ro("dtype", [](const Ten&) { return type_suffix<T>(); })
         .def_prop_ro("size", [](const Ten&) { return Ten::num_components; })
-        .def("__getitem__", [](const Ten& t, std::array<std::size_t, R> idx) -> T {
-            check_index<T, R, D>(idx);
-            return t[idx];
+        .def("__getitem__", [](const Ten& t, nb::handle key) -> T {
+            return t[parse_index<R, D>(key)];
         })
-        .def("__setitem__", [](Ten& t, std::array<std::size_t, R> idx, T v) {
-            check_index<T, R, D>(idx);
-            t[idx] = v;
+        .def("__setitem__", [](Ten& t, nb::handle key, T v) {
+            t[parse_index<R, D>(key)] = v;
         })
         .def("to_numpy", [](const Ten& t) {
             // A fresh buffer: the tensor's storage is on the stack inside the
@@ -256,9 +316,11 @@ void register_algebra(nb::module_& m) {
     }, "t"_a, "g_inv"_a);
 
     m.def("is_symmetric", [](const T2& t, double tol) {
+        check_tol(tol);
         return mt::is_symmetric(t, static_cast<T>(tol));
     }, "t"_a, "tol"_a = 0.0, "True if t(i, j) == t(j, i) within tol");
     m.def("is_antisymmetric", [](const T2& t, double tol) {
+        check_tol(tol);
         return mt::is_antisymmetric(t, static_cast<T>(tol));
     }, "t"_a, "tol"_a = 0.0,
        "True if t(i, j) == -t(j, i) within tol, which also requires a vanishing "
@@ -274,13 +336,13 @@ void register_algebra(nb::module_& m) {
         .def_prop_ro("dtype", [](const Sym&) { return type_suffix<T>(); })
         .def_prop_ro("num_stored", [](const Sym&) { return Sym::num_stored; },
                      "Components actually held: D(D+1)/2, against D^2 logical")
-        .def("__getitem__", [](const Sym& s, std::pair<std::size_t, std::size_t> ij) -> T {
-            if (ij.first >= D || ij.second >= D) throw nb::index_error();
-            return s(ij.first, ij.second);
+        .def("__getitem__", [](const Sym& s, nb::handle key) -> T {
+            const auto ij = parse_index<2, D>(key);
+            return s(ij[0], ij[1]);
         })
-        .def("__setitem__", [](Sym& s, std::pair<std::size_t, std::size_t> ij, T v) {
-            if (ij.first >= D || ij.second >= D) throw nb::index_error();
-            s(ij.first, ij.second) = v;
+        .def("__setitem__", [](Sym& s, nb::handle key, T v) {
+            const auto ij = parse_index<2, D>(key);
+            s(ij[0], ij[1]) = v;
         })
         .def("to_dense", [](const Sym& s) {
             T2 out;

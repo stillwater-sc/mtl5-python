@@ -48,13 +48,89 @@ class TestContainer:
         with pytest.raises(IndexError):
             t[3, 0]
 
+    def test_rank1_takes_a_bare_integer(self):
+        # #248: the index was std::array<size_t, 1>, so t[0] did not convert.
+        t = mtt.asarray(X)
+        assert t[0] == 1.0 and t[(1,)] == 2.0 and t[np.int64(2)] == 3.0
+        t[1] = 7.0
+        assert t.to_numpy()[1] == 7.0
+
+    @pytest.mark.parametrize("rank", [1, 2, 4])
+    def test_a_negative_index_counts_from_the_end(self, rank):
+        # #248: it was nanobind's TypeError; now as in NumPy.
+        a = np.arange(float(3**rank)).reshape((3,) * rank)
+        t = mtt.asarray(a)
+        assert t[(-1,) * rank] == a[(-1,) * rank]
+        assert t[(-3,) + (0,) * (rank - 1)] == a[(0,) * rank]
+        t[(-1,) * rank] = -5.0
+        assert t.to_numpy()[(2,) * rank] == -5.0
+
+    @pytest.mark.parametrize("key", [3, -4, (3,), (-4,)], ids=str)
+    def test_rank1_out_of_range_is_an_index_error(self, key):
+        with pytest.raises(IndexError, match="out of range for dimension 3"):
+            mtt.asarray(X)[key]
+
+    def test_the_index_count_must_match_the_rank(self):
+        t = mtt.asarray(A)
+        with pytest.raises(IndexError, match="takes 2 indices, got 3"):
+            t[0, 1, 2]
+        with pytest.raises(IndexError, match="takes 2 indices, got 1"):
+            t[(0,)]
+        with pytest.raises(TypeError, match="tuple of 2 integers"):
+            t[0]
+
+    @pytest.mark.parametrize("key", [1.0, True, "0", np.bool_(True), np.bool_(False)], ids=repr)
+    def test_an_index_must_be_an_integer(self, key):
+        # NumPy's bool has __index__, so t[np.bool_(True)] read component 1
+        # (CodeRabbit).
+        t = mtt.asarray(X)
+        with pytest.raises(TypeError, match="tensor indices must be integers"):
+            t[key]
+        with pytest.raises(TypeError, match="tensor indices must be integers"):
+            t[key] = 0.0
+        np.testing.assert_array_equal(t.to_numpy(), X)
+
+    @pytest.mark.parametrize(
+        "key", [10**5000, -(10**30), (0, 10**5000)], ids=["huge", "-huge", "pair"]
+    )
+    def test_an_index_beyond_long_long_is_an_index_error(self, key):
+        # str() of a 5000-digit int raises ValueError, which replaced the
+        # IndexError while the message was being built (CodeRabbit).
+        t = mtt.asarray(X if isinstance(key, int) else A)
+        with pytest.raises(IndexError, match="out of range for dimension 3"):
+            t[key]
+
     def test_float32(self):
         assert mtt.asarray(A.astype(np.float32)).dtype == "f32"
+
+    def test_rank_4_round_trip_and_access(self):
+        a = np.arange(16.0).reshape(2, 2, 2, 2)
+        t = mtt.asarray(a)
+        assert t.shape == [2, 2, 2, 2]
+        np.testing.assert_array_equal(t.to_numpy(), a)
+        assert t[1, 0, 1, 1] == a[1, 0, 1, 1] == t[-1, 0, -1, -1]
 
     def test_zeros(self):
         z = mtt.zeros(2, 4)
         assert z.shape == [4, 4]
         np.testing.assert_allclose(z.to_numpy(), np.zeros((4, 4)))
+
+    @pytest.mark.parametrize("rank", [1, 2, 4])
+    def test_zeros_f32(self, rank):
+        z = mtt.zeros(rank, 2, "f32")
+        assert z.dtype == "f32" and z.shape == [2] * rank
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [
+            ((3, 3), "rank must be 1, 2 or 4"),
+            ((2, 5), "dim must be 2, 3 or 4"),
+            ((2, 3, "f16"), "dtype must be 'f32' or 'f64'"),
+        ],
+    )
+    def test_zeros_rejects(self, args, message):
+        with pytest.raises(ValueError, match=message):
+            mtt.zeros(*args)
 
     def test_rank_4_exists_only_as_an_outer_product(self):
         """Nothing takes a rank-4 tensor as input, so it need only be
@@ -166,10 +242,61 @@ class TestOuter:
         assert not np.allclose(mtt.outer(x, y).to_numpy(), mtt.outer(y, x).to_numpy())
 
 
+class TestFloat32:
+    """Every operation is bound for f32 as for f64, and keeps f32."""
+
+    A32 = A.astype(np.float32)
+    X32 = X.astype(np.float32)
+
+    def test_contract(self):
+        got = mtt.contract(mtt.asarray(self.A32), "ij", mtt.asarray(self.A32), "jk")
+        assert got.dtype == "f32"
+        np.testing.assert_allclose(got.to_numpy(), self.A32 @ self.A32)
+        got = mtt.contract(mtt.asarray(self.A32), "ji", mtt.asarray(self.X32), "j")
+        np.testing.assert_allclose(got.to_numpy(), self.A32.T @ self.X32)
+
+    def test_contract_does_not_mix_precisions(self):
+        with pytest.raises(TypeError):
+            mtt.contract(mtt.asarray(self.A32), "ij", mtt.asarray(X), "j")
+
+    def test_outer(self):
+        got = mtt.outer(mtt.asarray(self.X32), mtt.asarray(self.X32))
+        assert got.dtype == "f32"
+        np.testing.assert_allclose(got.to_numpy(), np.outer(self.X32, self.X32))
+        assert mtt.outer(mtt.asarray(self.A32), mtt.asarray(self.A32)).dtype == "f32"
+
+    def test_metric_operations(self):
+        g = mtt.euclidean_metric(3, "f32")
+        assert g.dtype == "f32"
+        np.testing.assert_array_equal(g.to_numpy(), np.eye(3, dtype=np.float32))
+        x, t = mtt.asarray(self.X32), mtt.asarray(self.A32)
+        for got in (mtt.lower_index(x, g), mtt.raise_index(x, g)):
+            assert got.dtype == "f32"
+            np.testing.assert_array_equal(got.to_numpy(), self.X32)
+        for fn in (mtt.lower_first, mtt.lower_second, mtt.raise_first, mtt.raise_second):
+            got = fn(t, g)
+            assert got.dtype == "f32"
+            np.testing.assert_array_equal(got.to_numpy(), self.A32)
+
+    def test_symmetric_storage(self):
+        S = mtl5._core.tensor.SymmetricTensor_d3_f32()
+        S[0, -1] = 2.5
+        assert S.dtype == "f32" and S[2, 0] == 2.5
+        assert S.to_dense().dtype == "f32"
+
+
 class TestMetric:
     @pytest.mark.parametrize("dim", [2, 3, 4])
     def test_euclidean_is_the_identity(self, dim):
         np.testing.assert_allclose(mtt.euclidean_metric(dim).to_numpy(), np.eye(dim))
+
+    @pytest.mark.parametrize(
+        ("args", "message"),
+        [((5,), "dim must be 2, 3 or 4"), ((3, "c64"), "dtype must be 'f32' or 'f64'")],
+    )
+    def test_euclidean_metric_rejects(self, args, message):
+        with pytest.raises(ValueError, match=message):
+            mtt.euclidean_metric(*args)
 
     def test_minkowski_signature(self):
         """Signature (-, +, +, +): the time component flips sign."""
@@ -224,6 +351,19 @@ class TestProperties:
         assert not mtt.is_symmetric(mtt.asarray(almost))
         assert mtt.is_symmetric(mtt.asarray(almost), tol=1e-6)
 
+    @pytest.mark.parametrize("fn", [mtt.is_symmetric, mtt.is_antisymmetric])
+    @pytest.mark.parametrize("tol", [-1.0, np.nan])
+    def test_a_negative_or_nan_tol_is_refused(self, fn, tol):
+        # #248: either one made every tensor fail the test.
+        with pytest.raises(ValueError, match="tol must be >= 0"):
+            fn(mtt.asarray(np.zeros((3, 3))), tol)
+
+    def test_a_nan_component_fails_at_any_tol(self):
+        n = np.zeros((3, 3))
+        n[0, 1] = np.nan
+        assert not mtt.is_symmetric(mtt.asarray(n), tol=1e300)
+        assert not mtt.is_antisymmetric(mtt.asarray(n), tol=1e300)
+
 
 class TestSymmetricStorage:
     def test_packed_size(self):
@@ -251,6 +391,13 @@ class TestSymmetricStorage:
         S = mtl5._core.tensor.SymmetricTensor_d3_f64()
         with pytest.raises(IndexError):
             S[3, 0]
+        with pytest.raises(IndexError):
+            S[0, -4]
+
+    def test_a_negative_index_counts_from_the_end(self):
+        S = mtl5._core.tensor.SymmetricTensor_d3_f64()
+        S[-1, 0] = 4.0
+        assert S[0, 2] == 4.0
 
 
 class TestTheDocstringExamplesRun:
