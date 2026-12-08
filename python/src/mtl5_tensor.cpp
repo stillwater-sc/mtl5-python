@@ -76,7 +76,10 @@ std::size_t axis_index(nb::handle h, std::size_t D) {
     {
         nb::handle tp = h.type();
         const std::string name = nb::type_name(tp).c_str();
-        if ((name == "bool" || name == "bool_") && nb::hasattr(tp, "__module__") &&
+        // Qualified or not, whichever form this nanobind's type_name() gives.
+        const bool boolish = name == "bool" || name == "bool_" || name == "numpy.bool" ||
+                             name == "numpy.bool_";
+        if (boolish && nb::hasattr(tp, "__module__") &&
             std::string(nb::str(tp.attr("__module__")).c_str()) == "numpy")
             throw nb::type_error("tensor indices must be integers, not numpy.bool");
     }

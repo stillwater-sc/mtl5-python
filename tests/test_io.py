@@ -234,6 +234,18 @@ class TestErrors:
         finally:
             locked.chmod(0o700)
 
+    @pytest.mark.skipif(
+        not hasattr(os, "mkfifo") or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="needs named pipes, and chmod 0 does not stop root",
+    )
+    def test_an_unreadable_named_pipe(self, tmp_path):
+        # A pipe is not opened to check it, so it reached MTL5's RuntimeError
+        # (CodeRabbit); access() asks without opening, so this cannot block.
+        fifo = tmp_path / "p.mtx"
+        os.mkfifo(fifo, 0o000)
+        with pytest.raises(PermissionError):
+            mtl5.io.mm_read(fifo)
+
     @pytest.mark.parametrize("writer", ["mm_write", "spy"])
     def test_missing_output_directory(self, tmp_path, writer):
         target = tmp_path / "nope" / "x.out"

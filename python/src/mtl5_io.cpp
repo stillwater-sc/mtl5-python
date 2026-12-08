@@ -27,6 +27,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <stdexcept>
 #include <string>
 
@@ -72,7 +76,15 @@ void require_readable(const std::string& path) {
     // a writer, and a second open would consume the one MTL5's read needs; a
     // pipe or device goes straight to MTL5, as before. The open runs without
     // the GIL all the same, so a slow filesystem stalls no other thread.
-    if (st.type() != fs::file_type::regular) return;
+    if (st.type() != fs::file_type::regular) {
+#ifndef _WIN32
+        // Not opened (see above), but an unreadable pipe or device is still
+        // PermissionError rather than MTL5's RuntimeError: access() asks
+        // without opening it.
+        if (::access(path.c_str(), R_OK) != 0) raise_os_error(errno, path);
+#endif
+        return;
+    }
     int err = 0;
     {
         nogil guard;
