@@ -79,8 +79,10 @@ std::size_t axis_index(nb::handle h, std::size_t D) {
         // Qualified or not, whichever form this nanobind's type_name() gives.
         const bool boolish = name == "bool" || name == "bool_" || name == "numpy.bool" ||
                              name == "numpy.bool_";
+        // The accessor is made an object first: MSVC finds no conversion from
+        // it to nb::str directly.
         if (boolish && nb::hasattr(tp, "__module__") &&
-            std::string(nb::str(tp.attr("__module__")).c_str()) == "numpy")
+            std::string(nb::str(nb::object(tp.attr("__module__"))).c_str()) == "numpy")
             throw nb::type_error("tensor indices must be integers, not numpy.bool");
     }
     nb::object i = nb::steal(PyNumber_Index(h.ptr()));

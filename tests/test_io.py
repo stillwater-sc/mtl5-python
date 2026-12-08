@@ -289,7 +289,13 @@ class TestErrors:
             "print(mtl5.io.mm_read_dense(sys.argv[1]).to_numpy()[0, 0])\n"
         )
         out = subprocess.run(
-            [sys.executable, "-c", script, str(fifo)], capture_output=True, text=True, timeout=30
+            [sys.executable, "-c", script, str(fifo)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            # Not the repository root, whose source mtl5/ would shadow the
+            # installed package (zlib-test CI).
+            cwd=tmp_path,
         )
         assert out.returncode == 0, out.stderr
         assert out.stdout.strip() == "7.0"
