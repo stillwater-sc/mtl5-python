@@ -47,18 +47,33 @@ namespace {
 /// maps to RuntimeError. A path that cannot be read is an OSError in Python
 /// terms, so check first and raise what open() would: FileNotFoundError,
 /// IsADirectoryError or PermissionError (#248; it was ValueError before).
+/// The errno for a path that status() reports as not found: ENOTDIR when a
+/// component of it is a file (f/child.mtx), as open() reports, else ENOENT.
+int not_found_errno(const std::error_code& ec) {
+    return ec == std::errc::not_a_directory ? ENOTDIR : ENOENT;
+}
+
 void require_readable(const std::string& path) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const auto st = fs::status(path, ec);
-    if (st.type() == fs::file_type::not_found) raise_os_error(ENOENT, path);
+    if (st.type() == fs::file_type::not_found) raise_os_error(not_found_errno(ec), path);
     if (st.type() == fs::file_type::directory) raise_os_error(EISDIR, path);
-    errno = 0;
-    if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
-        std::fclose(f);
-        return;
+    // Only a regular file is opened to check it. Opening a named pipe waits for
+    // a writer, and a second open would consume the one MTL5's read needs; a
+    // pipe or device goes straight to MTL5, as before. The open runs without
+    // the GIL all the same, so a slow filesystem stalls no other thread.
+    if (st.type() != fs::file_type::regular) return;
+    int err = 0;
+    {
+        nogil guard;
+        errno = 0;
+        if (std::FILE* f = std::fopen(path.c_str(), "rb"))
+            std::fclose(f);
+        else
+            err = errno != 0 ? errno : EACCES;
     }
-    raise_os_error(errno != 0 ? errno : EACCES, path);
+    if (err != 0) raise_os_error(err, path);
 }
 
 /// A missing output directory is FileNotFoundError and a parent that is a
@@ -69,7 +84,8 @@ void require_writable_parent(const std::string& path) {
     if (parent.empty()) return;
     std::error_code ec;
     const auto st = fs::status(parent, ec);
-    if (st.type() == fs::file_type::not_found) raise_os_error(ENOENT, parent.string());
+    if (st.type() == fs::file_type::not_found)
+        raise_os_error(not_found_errno(ec), parent.string());
     if (st.type() != fs::file_type::directory && fs::exists(st))
         raise_os_error(ENOTDIR, parent.string());
 }

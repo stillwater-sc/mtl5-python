@@ -11,6 +11,7 @@ import gzip
 import os
 import shutil
 import struct
+import subprocess
 import sys
 
 import numpy as np
@@ -228,6 +229,38 @@ class TestErrors:
         (tmp_path / "f").write_text("")
         with pytest.raises(NotADirectoryError):
             mtl5.io.mm_write(tmp_path / "f" / "x.mtx", np.eye(2))
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows reports a missing path")
+    def test_a_file_inside_the_path_is_not_a_directory(self, tmp_path):
+        # status() says not_found with ENOTDIR for f/child: it was mapped to
+        # FileNotFoundError, where open() gives NotADirectoryError (CodeRabbit).
+        (tmp_path / "f").write_text("")
+        with pytest.raises(NotADirectoryError):
+            mtl5.io.mm_read(tmp_path / "f" / "child.mtx")
+        with pytest.raises(NotADirectoryError):
+            mtl5.io.mm_write(tmp_path / "f" / "sub" / "child.mtx", np.eye(2))
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+    def test_a_named_pipe_with_an_in_process_writer(self, tmp_path):
+        # Opening a pipe for reading waits for a writer. The check opened it
+        # with the GIL held, so a writer thread in the same process could never
+        # run: a deadlock (CodeRabbit). Run in a child, so a hang is a timeout.
+        fifo = tmp_path / "p.mtx"
+        os.mkfifo(fifo)
+        script = (
+            "import sys, threading, time, mtl5\n"
+            "def w():\n"
+            "    time.sleep(0.5)  # so the reader is waiting in open() first\n"
+            "    with open(sys.argv[1], 'w') as f:\n"
+            "        f.write('%%MatrixMarket matrix array real general\\n1 1\\n7\\n')\n"
+            "threading.Thread(target=w).start()\n"
+            "print(mtl5.io.mm_read_dense(sys.argv[1]).to_numpy()[0, 0])\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", script, str(fifo)], capture_output=True, text=True, timeout=30
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "7.0"
 
     # Files that open but do not parse are RuntimeError, naming the problem.
     MALFORMED = {

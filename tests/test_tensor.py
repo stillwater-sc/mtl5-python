@@ -79,10 +79,26 @@ class TestContainer:
         with pytest.raises(TypeError, match="tuple of 2 integers"):
             t[0]
 
-    @pytest.mark.parametrize("key", [1.0, True, "0"], ids=repr)
+    @pytest.mark.parametrize("key", [1.0, True, "0", np.bool_(True), np.bool_(False)], ids=repr)
     def test_an_index_must_be_an_integer(self, key):
+        # NumPy's bool has __index__, so t[np.bool_(True)] read component 1
+        # (CodeRabbit).
+        t = mtt.asarray(X)
         with pytest.raises(TypeError, match="tensor indices must be integers"):
-            mtt.asarray(X)[key]
+            t[key]
+        with pytest.raises(TypeError, match="tensor indices must be integers"):
+            t[key] = 0.0
+        np.testing.assert_array_equal(t.to_numpy(), X)
+
+    @pytest.mark.parametrize(
+        "key", [10**5000, -(10**30), (0, 10**5000)], ids=["huge", "-huge", "pair"]
+    )
+    def test_an_index_beyond_long_long_is_an_index_error(self, key):
+        # str() of a 5000-digit int raises ValueError, which replaced the
+        # IndexError while the message was being built (CodeRabbit).
+        t = mtt.asarray(X if isinstance(key, int) else A)
+        with pytest.raises(IndexError, match="out of range for dimension 3"):
+            t[key]
 
     def test_float32(self):
         assert mtt.asarray(A.astype(np.float32)).dtype == "f32"

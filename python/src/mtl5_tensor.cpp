@@ -68,8 +68,18 @@ std::size_t flat(const std::array<std::size_t, R>& idx) {
 /// negative or out-of-range one is an IndexError rather than nanobind's
 /// "incompatible function arguments" TypeError (#248).
 std::size_t axis_index(nb::handle h, std::size_t D) {
+    // NumPy's bool scalar has __index__ (with a DeprecationWarning), so it is
+    // refused by type as Python's bool is: t[np.bool_(True)] would write
+    // component 1. Its type is numpy.bool since NumPy 2, numpy.bool_ before.
     if (PyBool_Check(h.ptr()))
         throw nb::type_error("tensor indices must be integers, not bool");
+    {
+        nb::handle tp = h.type();
+        const std::string name = nb::type_name(tp).c_str();
+        if ((name == "bool" || name == "bool_") && nb::hasattr(tp, "__module__") &&
+            std::string(nb::str(tp.attr("__module__")).c_str()) == "numpy")
+            throw nb::type_error("tensor indices must be integers, not numpy.bool");
+    }
     nb::object i = nb::steal(PyNumber_Index(h.ptr()));
     if (!i.is_valid()) {
         PyErr_Clear();
@@ -79,9 +89,14 @@ std::size_t axis_index(nb::handle h, std::size_t D) {
     int overflow = 0;
     const long long v = PyLong_AsLongLongAndOverflow(i.ptr(), &overflow);
     const auto d = static_cast<long long>(D);
-    if (overflow != 0 || v < -d || v >= d)
-        throw nb::index_error(("index " + std::string(nb::str(i).c_str()) +
-                               " out of range for dimension " + std::to_string(D)).c_str());
+    // An index beyond long long is named without its value: str() of a huge
+    // int raises ValueError past 4300 digits, which would replace the
+    // IndexError.
+    if (overflow != 0)
+        throw nb::index_error(("index out of range for dimension " + std::to_string(D)).c_str());
+    if (v < -d || v >= d)
+        throw nb::index_error(("index " + std::to_string(v) + " out of range for dimension " +
+                               std::to_string(D)).c_str());
     return static_cast<std::size_t>(v < 0 ? v + d : v);
 }
 

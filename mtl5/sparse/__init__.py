@@ -455,9 +455,11 @@ def default_rtol(dtype):
     if key is None:
         try:
             key = np.dtype(dtype).type
-        except TypeError:
+        except (TypeError, ValueError):
             # A name NumPy does not know on this platform, such as "f16"
-            # (float128) on macOS: the same answer as for a known one.
+            # (float128) on macOS: the same answer as for a known one. NumPy
+            # raises ValueError for some malformed specs (a structured dtype
+            # with a duplicate field).
             raise TypeError(msg) from None
     if key not in _DEFAULT_RTOL:
         raise TypeError(msg)
