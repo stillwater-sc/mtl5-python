@@ -48,11 +48,21 @@ def run(script: str, *args: str, cwd: Path, expect: int = 0) -> str:
     return proc.stdout
 
 
-def table_row(out: str, name: str) -> list[float]:
-    """The numbers on the first line that starts with `name`."""
+_FLOAT = re.compile(r"[-+]?(?:\d+\.\d+(?:e[-+]?\d+)?|nan|inf)", re.IGNORECASE)
+
+
+def table_row(out: str, name: str, count: int) -> list[float]:
+    """The `count` decimal numbers on the first line that starts with `name`.
+
+    nan and inf are parsed, not skipped: a row of nan would otherwise yield
+    no numbers, and a check that they are all finite would pass vacuously.
+    Integer fields (a bit width) are not matched.
+    """
     m = re.search(rf"^\s*{re.escape(name)}\s+(.*)$", out, re.MULTILINE)
     assert m, f"no row for {name!r} in:\n{out}"
-    return [float(v) for v in re.findall(r"[-+]?\d+\.\d+(?:e[-+]?\d+)?", m.group(1))]
+    values = [float(v) for v in _FLOAT.findall(m.group(1))]
+    assert len(values) == count, f"row {name!r}: expected {count} numbers, got {m.group(0)!r}"
+    return values
 
 
 def section(out: str, title: str) -> str:
@@ -61,22 +71,42 @@ def section(out: str, title: str) -> str:
     return out[start:] if end < 0 else out[start:end]
 
 
+class TestTableRow:
+    def test_a_nonfinite_row_is_parsed_not_dropped(self):
+        # CodeRabbit on #261: the number pattern skipped nan, so a row of nan
+        # parsed as [] and all(math.isfinite(v) for v in []) passed.
+        out = "  f32             32             nan             inf        1.00x\n"
+        values = table_row(out, "f32", 3)
+        assert math.isnan(values[0]) and math.isinf(values[1])
+        with pytest.raises(AssertionError, match="expected 4 numbers"):
+            table_row(out, "f32", 4)
+
+
 class TestPrecisionShowcase:
     def test_the_harmonic_sums_are_compared_in_the_same_order(self, tmp_path):
         # #259: f32 was summed pairwise (np.sum) and the posits sequentially,
         # so posit32 (2.5e-08) looked worse than float32 (5.4e-09). Summed
         # sequentially like the posits, float32's error is 5.8e-05.
         out = section(run("precision_showcase.py", cwd=tmp_path), "Harmonic Series")
-        f32_fwd, f32_bwd = table_row(out, "f32")
-        p32_fwd, _ = table_row(out, "posit32")
+        f32_fwd, f32_bwd = table_row(out, "f32", 2)
+        p32_fwd, _ = table_row(out, "posit32", 2)
         assert p32_fwd < f32_fwd / 100
         # Backward summation is the more accurate order for float32.
         assert f32_bwd < f32_fwd
 
+    def test_the_observations_follow_the_run(self, tmp_path):
+        # CodeRabbit on #261: with --harmonic-terms 2 every format sums 1 + 0.5
+        # exactly, yet the closing remarks said posit32 was far more accurate.
+        short = run("precision_showcase.py", "--harmonic-terms", "2", cwd=tmp_path)
+        assert "more\n  accurate than float32's here" not in short
+        assert "no more accurate" in short
+        full = run("precision_showcase.py", cwd=tmp_path)
+        assert re.search(r"forward harmonic sum is \d+x more", full)
+
     def test_posit64_beats_f64_on_the_hilbert_solve(self, tmp_path):
         out = section(run("precision_showcase.py", cwd=tmp_path), "Hilbert Matrix")
-        f64_rel, _ = table_row(out, "f64")
-        p64_rel, _ = table_row(out, "posit64")
+        f64_rel, _ = table_row(out, "f64", 2)
+        p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < f64_rel
 
     def test_the_hilbert_reference_is_the_rounded_system(self, tmp_path):
@@ -85,7 +115,7 @@ class TestPrecisionShowcase:
         # Against the rounded system's exact solution it is about 7.4e-10.
         pytest.importorskip("mpmath")
         out = section(run("precision_showcase.py", cwd=tmp_path), "Hilbert Matrix")
-        p64_rel, _ = table_row(out, "posit64")
+        p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < 1e-8
 
 
@@ -128,9 +158,9 @@ class TestQuantizedInference:
         # #259: lns16 and lns32 were listed as available but never evaluated.
         out = section(run("quantized_inference.py", cwd=tmp_path), "Inference Accuracy")
         for name in ("f32", "f64", "posit32", "posit16", "posit8", "fixpnt16", "fixpnt8"):
-            assert all(math.isfinite(v) for v in table_row(out, name)), name
+            assert all(math.isfinite(v) for v in table_row(out, name, 3)), name
         for name in ("lns32", "lns16"):
-            rmse = table_row(out, name)[0]
+            rmse = table_row(out, name, 3)[0]
             assert math.isfinite(rmse) and rmse < 0.1, (name, rmse)
 
 

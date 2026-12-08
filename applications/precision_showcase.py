@@ -97,7 +97,7 @@ def hilbert_solve_test(n: int) -> None:
         print(f"  {name:<10s}  {rel_err:16.6e}  {max_err:16.6e}")
 
 
-def harmonic_series_test(n_terms: int) -> None:
+def harmonic_series_test(n_terms: int) -> dict[str, tuple[float, float]]:
     """Compute the harmonic series at multiple precisions, comparing
     forward (1 + 1/2 + 1/3 + ...) vs backward (1/N + 1/(N-1) + ...) summation.
     Backward summation is the textbook trick for accurate small-value sums:
@@ -136,10 +136,13 @@ def harmonic_series_test(n_terms: int) -> None:
     ]
 
     backward = np.ascontiguousarray(terms_f64[::-1])
+    errors = {}
     for name, sum_fn in methods:
         fwd = abs(sum_fn(terms_f64) - H_ref) / H_ref
         bwd = abs(sum_fn(backward) - H_ref) / H_ref
+        errors[name] = (fwd, bwd)
         print(f"  {name:<10s}  {fwd:16.4e}  {bwd:16.4e}")
+    return errors
 
 
 def main():
@@ -158,7 +161,7 @@ def main():
     print(f"  Active:   {mtl5.get_backend()}")
 
     hilbert_solve_test(args.n)
-    harmonic_series_test(args.harmonic_terms)
+    harmonic = harmonic_series_test(args.harmonic_terms)
 
     print()
     print("Observations")
@@ -166,10 +169,20 @@ def main():
     print("- The Hilbert matrix is ill-conditioned: even small n loses many")
     print("  digits in any precision. Compare relative errors across types.")
     print("- Posits use tapered precision: more bits near 1, fewer at extremes.")
-    print("  posit32 has about 27 fraction bits near the harmonic sum (~12)")
-    print("  against float32's 23, so its forward sum is far more accurate.")
-    print("- Summing backward adds the small terms first, while the running sum")
-    print("  is small, which helps most where precision is scarcest (float32).")
+    # The harmonic remarks are drawn from this run's numbers: a short series
+    # (--harmonic-terms 2 sums 1 + 0.5 exactly) shows no difference at all.
+    (f32_fwd, f32_bwd), (p32_fwd, _) = harmonic["f32"], harmonic["posit32"]
+    if p32_fwd < f32_fwd:
+        print(f"- posit32's forward harmonic sum is {f32_fwd / max(p32_fwd, 1e-300):.0f}x more")
+        print("  accurate than float32's here: near the sum, posit32 has more")
+        print("  fraction bits (about 27 near 12, against float32's 23).")
+    else:
+        print("- In this run posit32's forward harmonic sum is no more accurate")
+        print("  than float32's: the series is too short for rounding to differ.")
+    if f32_bwd < f32_fwd:
+        print("- Summing backward adds the small terms first, while the running")
+        print("  sum is small; for float32 it cut the error here by")
+        print(f"  {f32_fwd / max(f32_bwd, 1e-300):.0f}x.")
     print("- Both effects matter on KPU hardware where posit arithmetic is")
     print("  native and can replace IEEE operations at lower energy cost.")
 
