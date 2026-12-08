@@ -20,6 +20,11 @@ essentially `width * height * channels`. Measured, at the default
 
 Run the output through any PNG optimizer if the size matters.
 
+A path that cannot be read raises what `open()` would: `FileNotFoundError`,
+`IsADirectoryError` or `PermissionError`, all `OSError`. A write into a missing
+directory raises `FileNotFoundError`. A file that opens but does not parse
+raises `RuntimeError`.
+
 `.gz` inputs are read transparently only when MTL5 was built with zlib; check
 `mtl5.build_info()["zlib"]`. Without it, a `.gz` path raises rather than
 silently mis-parsing.
@@ -67,12 +72,18 @@ def _coerce(A):
 
 
 def mm_write(path, A, comment: str = ""):
-    """Write a dense matrix in Matrix Market `array` format."""
+    """Write a dense matrix in Matrix Market `array` format.
+
+    `comment` may span lines: each line is written as its own `%` comment.
+    """
     return _io.mm_write(str(path), _coerce(A), comment)
 
 
 def mm_write_sparse(path, A, comment: str = ""):
-    """Write a sparse matrix in Matrix Market `coordinate` format."""
+    """Write a sparse matrix in Matrix Market `coordinate` format.
+
+    `comment` may span lines: each line is written as its own `%` comment.
+    """
     return _io.mm_write_sparse(str(path), A, comment)
 
 

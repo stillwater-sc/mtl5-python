@@ -80,6 +80,13 @@ class TestConditioning:
     def test_ones(self):
         np.testing.assert_allclose(g.ones(3).to_numpy(), np.ones((3, 3)))
         np.testing.assert_allclose(g.ones(2, 5).to_numpy(), np.ones((2, 5)))
+        np.testing.assert_allclose(g.ones(2, None).to_numpy(), np.ones((2, 2)))
+
+    @pytest.mark.parametrize("args", [(3, 0), (0,), (0, 3)])
+    def test_ones_rejects_a_zero_extent(self, args):
+        # #248: n = 0 was the "not given" sentinel, so ones(3, 0) gave 3x3.
+        with pytest.raises(ValueError, match="n must be >= 1"):
+            g.ones(*args)
 
 
 class TestPrescribedStructure:
@@ -114,9 +121,16 @@ class TestPrescribedStructure:
             A = g.randsvd(20, 20, kappa).to_numpy()
             assert np.linalg.cond(A) == pytest.approx(kappa, rel=1e-6)
 
-    def test_randsvd_rejects_kappa_below_one(self):
-        with pytest.raises(ValueError, match="kappa must be >= 1"):
-            g.randsvd(4, 4, 0.5)
+    @pytest.mark.parametrize("kappa", [0.5, np.inf, np.nan])
+    def test_randsvd_rejects_kappa_below_one_or_not_finite(self, kappa):
+        # #248: the binding let kappa = inf through to MTL5's make_sigma.
+        with pytest.raises(ValueError, match="randsvd: kappa must be finite and >= 1"):
+            g.randsvd(4, 4, kappa)
+
+    @pytest.mark.parametrize("mode", [0, 6, -1])
+    def test_randsvd_rejects_mode_out_of_range(self, mode):
+        with pytest.raises(ValueError, match="randsvd: mode must be 1-5"):
+            g.randsvd(4, 4, 10.0, mode)
 
     def test_randorth_is_orthogonal(self):
         Q = g.randorth(10).to_numpy()
@@ -213,6 +227,26 @@ class TestRanges:
         with pytest.raises(ValueError, match="must be nonzero"):
             mtl5.geomspace(0.0, 10.0, 4)
 
+    def test_geomspace_needs_endpoints_of_one_sign(self):
+        # NumPy gives [-1, nan, 1] here.
+        with pytest.raises(ValueError, match="same sign"):
+            mtl5.geomspace(-1.0, 1.0, 3)
+        np.testing.assert_allclose(mtl5.geomspace(-1.0, -8.0, 4).to_numpy(), [-1, -2, -4, -8])
+
+    @pytest.mark.parametrize("steps", [0, 1])
+    @pytest.mark.parametrize("endpoint", [True, False])
+    def test_linspace_with_zero_or_one_step(self, steps, endpoint):
+        np.testing.assert_array_equal(
+            mtl5.linspace(2.0, 3.0, steps, endpoint=endpoint).to_numpy(),
+            np.linspace(2.0, 3.0, steps, endpoint=endpoint),
+        )
+
+    @pytest.mark.parametrize(
+        "args", [(5, 0, -2), (-3, 4, 3), (5, 0, 1), (0, 0, 1), (0, 5, -1)], ids=str
+    )
+    def test_arange_negative_steps_and_empty_ranges(self, args):
+        np.testing.assert_array_equal(mtl5.arange(*args).to_numpy(), np.arange(*args, dtype=float))
+
 
 class TestDtype:
     @pytest.mark.parametrize("dt", ["f32", "posit16", "posit32", "fp16"])
@@ -232,6 +266,13 @@ class TestDtype:
         v = mtl5.linspace(0.0, 1.0, 5, dtype="posit16")
         assert v.dtype == "posit16"
         np.testing.assert_allclose(v.to_numpy(), [0, 0.25, 0.5, 0.75, 1.0])
+
+    @pytest.mark.parametrize("dt", ["i32", "c128", "bogus"])
+    def test_dtype_outside_the_convert_set_is_refused(self, dt):
+        # dtype= rounds through mtl5.convert, which has no integer or complex
+        # types: converting reals to them is not a rounding.
+        with pytest.raises(ValueError, match=f"unknown dtype '{dt}'"):
+            g.hilbert(3, dtype=dt)
 
     def test_narrow_dtype_actually_loses_precision(self):
         """Otherwise dtype= is not doing anything."""

@@ -449,7 +449,9 @@ def default_rtol(dtype):
     `dtype` is a NumPy dtype or type, or MTL5's "f64" / "f32".
     """
     msg = f"no default rtol for {dtype!r}: the solvers take float32 or float64"
-    key = {"f64": np.float64, "f32": np.float32}.get(dtype, None)
+    # Strings only: an unhashable dtype (a list) raised Python's own
+    # "unhashable type" from the dict lookup instead of this message (#248).
+    key = {"f64": np.float64, "f32": np.float32}.get(dtype) if isinstance(dtype, str) else None
     if key is None:
         try:
             key = np.dtype(dtype).type

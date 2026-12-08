@@ -8,8 +8,10 @@ back bit-identical. Anything less means the writer is losing precision.
 from __future__ import annotations
 
 import gzip
+import os
 import shutil
 import struct
+import sys
 
 import numpy as np
 import pytest
@@ -64,6 +66,72 @@ class TestMatrixMarketRoundTrip:
         mtl5.io.mm_write(path, np.eye(2), "hello from the test")
         assert "hello from the test" in path.read_text()
 
+    @pytest.mark.parametrize("writer", ["dense", "sparse"])
+    def test_a_multi_line_comment_reads_back(self, tmp_path, writer):
+        # #248: MTL5 put one "% " before the whole comment, so its second line
+        # had no "%" and mm_read took it for the size line.
+        path = tmp_path / "c.mtx"
+        comment = "line1\nline2\r\nline3\rline4\n"
+        if writer == "dense":
+            mtl5.io.mm_write(path, np.eye(2), comment)
+        else:
+            mtl5.io.mm_write_sparse(path, mtl5.generators.laplacian_1d(2), comment)
+        lines = path.read_bytes().decode().split("\n")
+        assert lines[1:6] == ["% line1", "% line2", "% line3", "% line4", "% "]
+        assert mtl5.io.mm_read_dense(path).to_numpy().shape == (2, 2)
+
+    def test_float32_sparse_round_trip(self, tmp_path):
+        # Written at float32's 9 digits, which read back to the same float32.
+        sp = pytest.importorskip("scipy.sparse")
+        import mtl5.sparse as ms
+
+        S = sp.random(6, 5, density=0.5, random_state=1, format="csr", dtype=np.float32)
+        path = tmp_path / "s32.mtx"
+        mtl5.io.mm_write_sparse(path, ms.from_scipy(S), "")
+        back = ms.to_scipy(mtl5.io.mm_read(path)).toarray()
+        np.testing.assert_array_equal(back.astype(np.float32), S.toarray())
+
+
+class TestInputLayouts:
+    """mm_write and spy only read A: any layout NumPy hands them is written as
+    the matrix it represents, and the caller's array is left as it was."""
+
+    A = np.arange(1.0, 13.0).reshape(3, 4)
+
+    @staticmethod
+    def layout(name):
+        a = TestInputLayouts.A
+        if name == "read-only":
+            a = a.copy()
+            a.flags.writeable = False
+        elif name == "fortran":
+            a = np.asfortranarray(a)
+        else:  # every other column of a 3x8 buffer
+            buf = np.zeros((3, 8))
+            buf[:, ::2] = a
+            a = buf[:, ::2]
+        return a
+
+    @pytest.mark.parametrize("name", ["read-only", "fortran", "non-contiguous"])
+    def test_mm_write_and_spy_take_any_layout(self, tmp_path, name):
+        a = self.layout(name)
+        before, flags = a.copy(), (a.flags.writeable, a.flags.f_contiguous, a.flags.c_contiguous)
+        mtl5.io.mm_write(tmp_path / "a.mtx", a)
+        mtl5.io.spy(a, tmp_path / "a.png")
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(tmp_path / "a.mtx").to_numpy(), self.A)
+        assert png_header(tmp_path / "a.png")[:2] == (4, 3)
+        np.testing.assert_array_equal(a, before)
+        assert (a.flags.writeable, a.flags.f_contiguous, a.flags.c_contiguous) == flags
+
+    @pytest.mark.parametrize("shape", [(0, 3), (0, 0)])
+    def test_an_empty_matrix_is_written_but_not_drawn(self, tmp_path, shape):
+        a = np.zeros(shape)
+        mtl5.io.mm_write(tmp_path / "e.mtx", a)
+        assert (tmp_path / "e.mtx").read_text().splitlines()[1] == f"{shape[0]} {shape[1]}"
+        assert mtl5.io.mm_read_dense(tmp_path / "e.mtx").to_numpy().size == 0
+        with pytest.raises(RuntimeError, match="zero dimension"):
+            mtl5.io.spy(a, tmp_path / "e.png")
+
 
 class TestContainerNotFormat:
     """Unlike scipy.io.mmread, the *function* picks the container. Both readers
@@ -112,17 +180,85 @@ class TestNumpyCoercion:
 
 
 class TestErrors:
-    def test_missing_file(self, tmp_path):
-        with pytest.raises(ValueError, match="no such file"):
-            mtl5.io.mm_read(tmp_path / "absent.mtx")
+    """A path that cannot be opened raises what open() would, an OSError with
+    errno and filename set. It was ValueError before #248."""
+
+    @pytest.mark.parametrize("reader", ["mm_read", "mm_read_dense"])
+    def test_missing_file(self, tmp_path, reader):
+        path = tmp_path / "absent.mtx"
+        with pytest.raises(FileNotFoundError) as err:
+            getattr(mtl5.io, reader)(path)
+        assert err.value.filename == str(path)
+        assert not isinstance(err.value, ValueError)
 
     def test_directory_instead_of_file(self, tmp_path):
-        with pytest.raises(ValueError, match="is a directory"):
+        # Checked before opening, so the same on Windows, whose open() would
+        # say PermissionError.
+        with pytest.raises(IsADirectoryError):
             mtl5.io.mm_read_dense(tmp_path)
 
-    def test_missing_output_directory(self, tmp_path):
-        with pytest.raises(ValueError, match="no such directory"):
-            mtl5.io.mm_write(tmp_path / "nope" / "x.mtx", np.eye(2))
+    @pytest.mark.skipif(
+        sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="chmod 0 does not stop root, nor reading on Windows",
+    )
+    def test_unreadable_file(self, tmp_path):
+        # It fell through to MTL5's RuntimeError before #248.
+        path = tmp_path / "u.mtx"
+        mtl5.io.mm_write(path, np.eye(2))
+        path.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                mtl5.io.mm_read(path)
+        finally:
+            path.chmod(0o600)
+
+    @pytest.mark.parametrize("writer", ["mm_write", "spy"])
+    def test_missing_output_directory(self, tmp_path, writer):
+        target = tmp_path / "nope" / "x.out"
+        with pytest.raises(FileNotFoundError) as err:
+            if writer == "mm_write":
+                mtl5.io.mm_write(target, np.eye(2))
+            else:
+                mtl5.io.spy(np.eye(2), target)
+        assert err.value.filename == str(tmp_path / "nope")
+
+    def test_output_directory_is_a_file(self, tmp_path):
+        (tmp_path / "f").write_text("")
+        with pytest.raises(NotADirectoryError):
+            mtl5.io.mm_write(tmp_path / "f" / "x.mtx", np.eye(2))
+
+    # Files that open but do not parse are RuntimeError, naming the problem.
+    MALFORMED = {
+        "empty": ("", "empty file"),
+        "truncated": ("2 2 3\n1 1 1.0\n2 2 2.0\n", "unexpected EOF"),
+        "zero index": ("2 2 1\n0 1 1.0\n", "index out of range"),
+        "index past the end": ("2 2 1\n3 1 1.0\n", "index out of range"),
+        "bad size line": ("2 x 1\n1 1 1.0\n", "malformed dimension line"),
+        "non-numeric value": ("2 2 1\n1 1 abc\n", "malformed coordinate entry"),
+        "extra entries": ("2 2 1\n1 1 1.0\n1 2 3.0\n", "more data"),
+    }
+
+    @pytest.mark.parametrize("name", sorted(MALFORMED))
+    @pytest.mark.parametrize("reader", ["mm_read", "mm_read_dense"])
+    def test_malformed_file(self, tmp_path, name, reader):
+        body, message = self.MALFORMED[name]
+        if name != "empty":
+            body = "%%MatrixMarket matrix coordinate real general\n" + body
+        path = tmp_path / "m.mtx"
+        path.write_text(body)
+        with pytest.raises(RuntimeError, match=message):
+            getattr(mtl5.io, reader)(path)
+
+    def test_pattern_and_real_hermitian_files_are_refused(self, tmp_path):
+        # MTL5 reads no `pattern` field (SciPy does), and `hermitian` needs
+        # the complex field by the Matrix Market spec. Refused, not mis-read.
+        path = tmp_path / "p.mtx"
+        path.write_text("%%MatrixMarket matrix coordinate pattern general\n2 2 1\n1 1\n")
+        with pytest.raises(RuntimeError, match="pattern"):
+            mtl5.io.mm_read(path)
+        path.write_text("%%MatrixMarket matrix coordinate real hermitian\n2 2 1\n1 1 1.0\n")
+        with pytest.raises(RuntimeError, match="hermitian"):
+            mtl5.io.mm_read(path)
 
     def test_malformed_banner(self, tmp_path):
         path = tmp_path / "bad.mtx"
@@ -144,7 +280,53 @@ class TestErrors:
             mtl5.io.spy(np.eye(4), tmp_path / "z.png", max_pixels=0)
 
 
+class TestSymmetryAndFields:
+    """Files with a symmetry or a non-real field, each against SciPy's reading
+    of the same bytes."""
+
+    CASES = {
+        "integer": (
+            "%%MatrixMarket matrix coordinate integer general\n2 2 2\n1 1 3\n2 1 -4\n",
+            [[3.0, 0.0], [-4.0, 0.0]],
+        ),
+        "skew-symmetric": (
+            "%%MatrixMarket matrix coordinate real skew-symmetric\n3 3 2\n2 1 5.0\n3 2 -1.5\n",
+            [[0.0, -5.0, 0.0], [5.0, 0.0, 1.5], [0.0, -1.5, 0.0]],
+        ),
+        "array symmetric": (
+            "%%MatrixMarket matrix array real symmetric\n3 3\n1\n2\n3\n4\n5\n6\n",
+            [[1.0, 2.0, 3.0], [2.0, 4.0, 5.0], [3.0, 5.0, 6.0]],
+        ),
+        "array skew-symmetric": (
+            "%%MatrixMarket matrix array real skew-symmetric\n3 3\n1\n2\n3\n",
+            [[0.0, -1.0, -2.0], [1.0, 0.0, -3.0], [2.0, 3.0, 0.0]],
+        ),
+    }
+
+    @pytest.mark.parametrize("name", sorted(CASES))
+    def test_both_readers_agree_with_scipy(self, tmp_path, name):
+        pytest.importorskip("scipy.sparse")
+        import scipy.io
+        import scipy.sparse
+
+        import mtl5.sparse as ms
+
+        body, expected = self.CASES[name]
+        path = tmp_path / "f.mtx"
+        path.write_text(body)
+        ref = scipy.io.mmread(path)
+        ref = ref.toarray() if scipy.sparse.issparse(ref) else np.asarray(ref)
+        np.testing.assert_array_equal(ref, expected)
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(path).to_numpy(), expected)
+        np.testing.assert_array_equal(ms.to_scipy(mtl5.io.mm_read(path)).toarray(), expected)
+
+
 class TestSpy:
+    def test_dense_density_is_rgb(self, tmp_path):
+        path = tmp_path / "d.png"
+        mtl5.io.spy_density(np.eye(5), path)
+        assert png_header(path) == (5, 5, 3)
+
     def test_writes_a_valid_grayscale_png(self, tmp_path):
         path = tmp_path / "p.png"
         mtl5.io.spy(mtl5.generators.laplacian_2d(8, 8), path)

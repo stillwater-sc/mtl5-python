@@ -161,10 +161,13 @@ void register_generators(nb::module_& m) {
         return materialize(gen::minij<double>(n));
     }, "n"_a, "A(i,j) = min(i,j)+1, symmetric positive definite");
 
-    g.def("ones", [](std::size_t rows, std::size_t cols) {
+    // n is None when omitted, not 0: an explicit ones(m, 0) was read as "not
+    // given" and returned m x m (#248).
+    g.def("ones", [](std::size_t rows, std::optional<std::size_t> cols) {
         require_positive(rows, "ones");
-        return materialize(gen::ones<double>(rows, cols ? cols : rows));
-    }, "m"_a, "n"_a = 0, "All-ones matrix; n defaults to m");
+        if (cols) require_positive(*cols, "ones");
+        return materialize(gen::ones<double>(rows, cols.value_or(rows)));
+    }, "m"_a, "n"_a = nb::none(), "All-ones matrix; n defaults to m");
 
     // ----- parameterized -----------------------------------------------------
     g.def("forsythe", [](std::size_t n, double alpha) {
@@ -298,8 +301,12 @@ void register_generators(nb::module_& m) {
                         std::optional<std::uint64_t> seed) {
         require_positive(rows, "randsvd");
         require_positive(cols, "randsvd");
-        if (!(kappa >= 1.0))
-            throw std::invalid_argument("randsvd: kappa must be >= 1");
+        // Checked here, as randspd does, rather than left to MTL5's make_sigma
+        // (#248): the binding's own check let kappa = inf through.
+        if (!(kappa >= 1.0) || !std::isfinite(kappa))
+            throw std::invalid_argument("randsvd: kappa must be finite and >= 1");
+        if (mode < 1 || mode > 5)
+            throw std::invalid_argument("randsvd: mode must be 1-5, got " + std::to_string(mode));
         nogil guard;
         // The rectangular form, also for m == n: randsvd(n, n, kappa, mode, seed)
         // is MTL5's square seeded matrix too.
