@@ -53,12 +53,21 @@ int not_found_errno(const std::error_code& ec) {
     return ec == std::errc::not_a_directory ? ENOTDIR : ENOENT;
 }
 
+/// status() could not tell what the path is (file_type::none), for example
+/// when a directory on it denies search permission: raise its error, as
+/// open() would, rather than hand the path to MTL5's RuntimeError.
+void raise_status_error(const std::error_code& ec, const std::string& path) {
+    const auto cond = ec.default_error_condition();
+    raise_os_error(cond.category() == std::generic_category() ? cond.value() : EACCES, path);
+}
+
 void require_readable(const std::string& path) {
     namespace fs = std::filesystem;
     std::error_code ec;
     const auto st = fs::status(path, ec);
     if (st.type() == fs::file_type::not_found) raise_os_error(not_found_errno(ec), path);
     if (st.type() == fs::file_type::directory) raise_os_error(EISDIR, path);
+    if (st.type() == fs::file_type::none && ec) raise_status_error(ec, path);
     // Only a regular file is opened to check it. Opening a named pipe waits for
     // a writer, and a second open would consume the one MTL5's read needs; a
     // pipe or device goes straight to MTL5, as before. The open runs without
@@ -86,6 +95,7 @@ void require_writable_parent(const std::string& path) {
     const auto st = fs::status(parent, ec);
     if (st.type() == fs::file_type::not_found)
         raise_os_error(not_found_errno(ec), parent.string());
+    if (st.type() == fs::file_type::none && ec) raise_status_error(ec, parent.string());
     if (st.type() != fs::file_type::directory && fs::exists(st))
         raise_os_error(ENOTDIR, parent.string());
 }

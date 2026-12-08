@@ -215,6 +215,25 @@ class TestErrors:
         finally:
             path.chmod(0o600)
 
+    @pytest.mark.skipif(
+        sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+        reason="chmod 0 does not stop root, nor reading on Windows",
+    )
+    def test_a_directory_on_the_path_that_denies_search(self, tmp_path):
+        # status() fails with EACCES and reports file_type::none; that went to
+        # MTL5's RuntimeError instead of PermissionError (CodeRabbit).
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        mtl5.io.mm_write(locked / "a.mtx", np.eye(2))
+        locked.chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                mtl5.io.mm_read(locked / "a.mtx")
+            with pytest.raises(PermissionError):
+                mtl5.io.mm_write(locked / "sub" / "b.mtx", np.eye(2))
+        finally:
+            locked.chmod(0o700)
+
     @pytest.mark.parametrize("writer", ["mm_write", "spy"])
     def test_missing_output_directory(self, tmp_path, writer):
         target = tmp_path / "nope" / "x.out"
