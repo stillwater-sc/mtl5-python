@@ -2436,6 +2436,21 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.9 (2026-12-08)
+
+### Bug Fixes
+
+- **tensor**: Clamp an out-of-range float32 tol; type-check bool indices by pointer
+  ([#255](https://github.com/stillwater-sc/mtl5-python/pull/255),
+  [`cfe7aa1`](https://github.com/stillwater-sc/mtl5-python/commit/cfe7aa19fb88e1ea809eeb1d1eeda55a8aa67bb9))
+
+### Documentation
+
+- Session log for #255 (#254), the #253 triage, #245 closed
+  ([#256](https://github.com/stillwater-sc/mtl5-python/pull/256),
+  [`f37489b`](https://github.com/stillwater-sc/mtl5-python/commit/f37489b4a94db647dccae77fd93a00630047a3f9))
+
+
 ## v5.28.8 (2026-12-08)
 
 ### Bug Fixes
