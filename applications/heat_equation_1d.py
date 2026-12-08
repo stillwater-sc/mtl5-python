@@ -8,8 +8,11 @@ Solves the transient heat equation:
 on a 1D rod of length L with boundary conditions T(0,t) = T(L,t) = 0
 and an initial Gaussian hot spot at the center.
 
-Each timestep solves a tridiagonal system Ax = b via mtl5.solve(),
-demonstrating zero-copy NumPy ↔ MTL5 interop for a real PDE solver.
+The matrix A is the same at every timestep, so it is factored once with
+mtl5.lu() and each step costs only the O(n^2) triangular solves; calling
+mtl5.solve(A, b) per step would re-run the O(n^3) factorization every time.
+mtl5.matrix() wraps the NumPy array without copying it; the factorization
+keeps its own copy of the factors, as any LU does.
 
 Usage:
     python heat_equation_1d.py [--nx 50] [--nt 200] [--plot]
@@ -70,6 +73,9 @@ def solve_heat_equation(
     print(f"System matrix: {A_mtl5}")
     print(f"  dtype={A_mtl5.dtype}, device={A_mtl5.device}, is_view={A_mtl5.is_view}")
 
+    # Factor once: A does not change between timesteps.
+    lu = mtl5.lu(A_mtl5)
+
     # Store snapshots for visualization
     snapshot_interval = max(1, nt // 10)
     snapshots = [T.copy()]
@@ -80,8 +86,8 @@ def solve_heat_equation(
         # RHS is the interior temperatures from previous timestep
         b = T[1:-1].copy()  # copy needed — solve may read while we write
 
-        # Solve the tridiagonal system using MTL5
-        T_interior = mtl5.solve(A, b)
+        # Solve with the factors computed once above
+        T_interior = np.asarray(lu.solve(b))
 
         # Update interior nodes
         T[1:-1] = T_interior

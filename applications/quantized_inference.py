@@ -8,10 +8,14 @@ precisions, comparing inference accuracy on a synthetic regression problem.
 The reference network is trained in float64 (using a closed-form solution
 since the problem is linear). Inference is then performed at:
 
-    float32  — IEEE single precision baseline
+    float32/64 — IEEE baselines
+    posit32  — 32-bit posit
     posit16  — 16-bit posit, very competitive on inference
     posit8   — 8-bit posit, aggressive quantization
-    fixpnt8  — 8-bit fixed point with saturation
+    fixpnt16 — 16-bit fixed point (8 fraction bits) with saturation
+    fixpnt8  — 8-bit fixed point (4 fraction bits) with saturation
+    lns32    — 32-bit logarithmic number system
+    lns16    — 16-bit logarithmic number system
 
 For each precision we report the inference RMSE on a held-out test set.
 This is the kind of analysis that drives quantization decisions for
@@ -89,7 +93,7 @@ def main():
     args = parser.parse_args()
 
     print(f"MTL5 v{mtl5.__version__} — Quantized Inference Showcase")
-    print("  Available types: f32, f64, posit8/16/32, fixpnt8/16, lns16/32")
+    print("  Evaluated types: f32, f64, posit8/16/32, fixpnt8/16, lns16/32")
     print()
 
     rng = np.random.default_rng(args.seed)
@@ -186,6 +190,20 @@ def main():
         lambda: predict_universal(X_test, w, mtl5.vector_fixpnt8, mtl5.matrix_fixpnt8),
     )
     results.append(("fixpnt8", 8, rmse, mxe))
+
+    # lns32 and lns16: multiplication is exact (an addition of logarithms);
+    # it is the additions in the accumulation that round.
+    for name, bits, vec, mat in (
+        ("lns32", 32, mtl5.vector_lns32, mtl5.matrix_lns32),
+        ("lns16", 16, mtl5.vector_lns16, mtl5.matrix_lns16),
+    ):
+        rmse, mxe = evaluate_precision(
+            name,
+            X_test,
+            y_test,
+            lambda vec=vec, mat=mat: predict_universal(X_test, w, vec, mat),
+        )
+        results.append((name, bits, rmse, mxe))
 
     for name, bits, rmse, mxe in results:
         rel = rmse / max(rmse_f64, 1e-30)

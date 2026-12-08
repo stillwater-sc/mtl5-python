@@ -13,7 +13,8 @@ sensors reporting hourly readings. We compare:
   - Storage footprint: posit16 vs float64
   - Round-trip fidelity for typical sensor values
   - groupby + aggregation behavior on posit16 columns
-  - Mixing posit16 and float64 columns in the same DataFrame
+  - Mixing posit16 measurement columns with integer key columns in the
+    same DataFrame
 
 Requires pandas. Run with:
 
@@ -126,21 +127,20 @@ def per_sensor_summary(df: pd.DataFrame, label: str) -> None:
     print(f"\nPer-Sensor Summary ({label})")
     print("=" * 60)
 
-    # NB: pandas converts ExtensionArray to NumPy for numeric aggregations
-    # via to_numpy(). For the demo we explicitly convert columns to float64
-    # before grouping, then report.
-    df_num = df.copy()
-    if hasattr(df["temperature_c"].array, "to_numpy"):
-        df_num["temperature_c"] = df["temperature_c"].array.to_numpy()
-        df_num["humidity_pct"] = df["humidity_pct"].array.to_numpy()
-
-    summary = df_num.groupby("sensor_id").agg(
+    # mean, min and max group the posit16 columns directly, and their
+    # results stay posit16. pandas has no grouped std for this dtype
+    # (NotImplementedError), so that one column is converted to float64.
+    grouped = df.groupby("sensor_id")
+    summary = grouped.agg(
         temp_mean=("temperature_c", "mean"),
-        temp_std=("temperature_c", "std"),
         temp_min=("temperature_c", "min"),
         temp_max=("temperature_c", "max"),
         hum_mean=("humidity_pct", "mean"),
     )
+    print(f"  aggregate dtypes: {sorted({str(t) for t in summary.dtypes})}")
+    temp_f64 = df["temperature_c"].astype("float64")
+    summary.insert(1, "temp_std", temp_f64.groupby(df["sensor_id"]).std())
+    summary = summary.astype("float64")  # for float_format below
 
     print(summary.to_string(float_format=lambda x: f"{x:8.3f}"))
 
@@ -205,8 +205,8 @@ def main():
     print("- posit16 stores sensor measurements at 2 bytes vs 8 bytes for f64.")
     print("- For values in the typical sensor range (10-100), the relative")
     print("  error is well within sensor noise floors.")
-    print("- pandas groupby and aggregation work transparently on the")
-    print("  ExtensionDtype because the array implements to_numpy().")
+    print("- pandas groupby mean/min/max/sum work directly on the posit16")
+    print("  ExtensionDtype and return posit16; a grouped std needs float64.")
     print("- Real workloads can mix posit16 (measurements) and int (timestamps,")
     print("  IDs) columns in the same DataFrame.")
 

@@ -7,12 +7,21 @@ classical numerical analysis stress tests:
   1. Hilbert matrix solve — H_ij = 1/(i+j-1), a notoriously ill-conditioned
      SPD matrix. Even small dimensions lose digits rapidly under any solver.
 
-  2. Harmonic series — sum 1/k for k=1..N. The values get small enough that
-     IEEE float32 and posit32 reveal different rounding behavior.
+  2. Harmonic series — sum 1/k for k=1..N, forward and backward. The
+     running sum grows past 10 while the terms shrink to 1e-5, so each
+     addition rounds away low bits of the term, and how many depends on
+     the format's precision near the sum's magnitude.
 
 Both tests run at f32, f64, posit32, and posit64 and report the relative
-error against an arbitrary-precision (mpmath) reference, falling back to
-f64 numpy if mpmath is not installed.
+error against an arbitrary-precision (mpmath) reference. Without mpmath the
+references fall back to x = ones and a long-double sum, which are less
+exact: the Hilbert errors then include the rounding of H and b to double.
+
+Every sum is sequential, one term at a time, in every format: `np.cumsum`
+accumulates in the array's dtype, and `mtl5.dot` against a ones vector
+accumulates the posit terms in order. (`np.sum` would be pairwise, which is
+far more accurate than a sequential sum and so not a like-for-like
+comparison.)
 
 Usage:
     python precision_showcase.py [--n 8] [--harmonic-terms 100000]
@@ -32,24 +41,18 @@ def hilbert_matrix(n: int) -> np.ndarray:
     return 1.0 / (i + j - 1.0)
 
 
-def reference_solution(n: int) -> np.ndarray:
-    """Compute a reference solution to H @ x = b where b = H @ ones,
-    so the exact solution is x = ones(n). Use mpmath if available."""
+def reference_solution(H: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The exact solution of the system every method is given: H and b as
+    rounded to double. That is not ones(n): with κ(H) ≈ 1.5e10 at n = 8, the
+    rounding of H and b moves the solution by about 7e-8, which would swamp
+    the posit64 error (about 7e-10) if it were measured against ones."""
     try:
         import mpmath
-
-        mpmath.mp.dps = 100  # 100 decimal digits
-        H = mpmath.matrix(n, n)
-        for i in range(n):
-            for j in range(n):
-                H[i, j] = mpmath.mpf(1) / (i + j + 1)
-        b = mpmath.matrix(n, 1)
-        for i in range(n):
-            b[i, 0] = sum(H[i, j] for j in range(n))
-        x = mpmath.lu_solve(H, b)
-        return np.array([float(x[i, 0]) for i in range(n)])
     except ImportError:
-        return np.ones(n)  # exact when constructed from H @ ones
+        return np.ones(H.shape[0])  # includes the rounding of H and b
+    mpmath.mp.dps = 100  # 100 decimal digits; every double is exact
+    x = mpmath.lu_solve(mpmath.matrix(H.tolist()), mpmath.matrix(b.tolist()))
+    return np.array([float(x[i]) for i in range(H.shape[0])])
 
 
 def hilbert_solve_test(n: int) -> None:
@@ -63,7 +66,7 @@ def hilbert_solve_test(n: int) -> None:
 
     # Construct b such that the exact solution is x = ones(n)
     b_f64 = H_f64 @ np.ones(n)
-    x_exact = reference_solution(n)
+    x_exact = reference_solution(H_f64, b_f64)
 
     methods = [
         ("f32", lambda H, b: mtl5.solve(H.astype(np.float32), b.astype(np.float32))),
@@ -84,21 +87,21 @@ def hilbert_solve_test(n: int) -> None:
 
     print(f"\n  {'precision':<10s}  {'relative error':>16s}  {'max abs error':>16s}")
     print(f"  {'---------':<10s}  {'--------------':>16s}  {'-------------':>16s}")
+    # No try/except: a method that fails (a renamed binding, an overload that
+    # no longer accepts these types) must fail the script, which is how CI's
+    # application lane notices.
     for name, solver in methods:
-        try:
-            x = solver(H_f64, b_f64)
-            x = np.asarray(x, dtype=np.float64)
-            rel_err = np.linalg.norm(x - x_exact) / max(np.linalg.norm(x_exact), 1e-30)
-            max_err = np.max(np.abs(x - x_exact))
-            print(f"  {name:<10s}  {rel_err:16.6e}  {max_err:16.6e}")
-        except Exception as e:
-            print(f"  {name:<10s}  FAILED: {e}")
+        x = np.asarray(solver(H_f64, b_f64), dtype=np.float64)
+        rel_err = np.linalg.norm(x - x_exact) / max(np.linalg.norm(x_exact), 1e-30)
+        max_err = np.max(np.abs(x - x_exact))
+        print(f"  {name:<10s}  {rel_err:16.6e}  {max_err:16.6e}")
 
 
 def harmonic_series_test(n_terms: int) -> None:
     """Compute the harmonic series at multiple precisions, comparing
     forward (1 + 1/2 + 1/3 + ...) vs backward (1/N + 1/(N-1) + ...) summation.
-    Backward summation is the textbook trick for accurate small-value sums."""
+    Backward summation is the textbook trick for accurate small-value sums:
+    the small terms are added while the running sum is still small."""
     print(f"\nHarmonic Series Sum (N={n_terms})")
     print("=" * 60)
 
@@ -118,39 +121,25 @@ def harmonic_series_test(n_terms: int) -> None:
     H_ref = reference_sum()
     print(f"  Reference H_{n_terms} ≈ {H_ref:.15f}")
 
-    print(f"\n  {'precision':<10s}  {'forward sum':>20s}  {'rel err':>14s}")
-    print(f"  {'---------':<10s}  {'-----------':>20s}  {'-------':>14s}")
+    print(f"\n  {'precision':<10s}  {'forward rel err':>16s}  {'backward rel err':>16s}")
+    print(f"  {'---------':<10s}  {'---------------':>16s}  {'----------------':>16s}")
+
+    def posit_sum(make):
+        # dot against ones accumulates the terms in order, one at a time.
+        return lambda terms: float(mtl5.dot(make(terms), make(np.ones_like(terms))))
 
     methods = [
-        ("f32", lambda terms: float(np.sum(terms.astype(np.float32)))),
-        ("f64", lambda terms: float(np.sum(terms))),
-        (
-            "posit32",
-            lambda terms: float(
-                mtl5.dot(
-                    mtl5.vector_posit32(terms),
-                    mtl5.vector_posit32(np.ones_like(terms)),
-                )
-            ),
-        ),
-        (
-            "posit64",
-            lambda terms: float(
-                mtl5.dot(
-                    mtl5.vector_posit64(terms),
-                    mtl5.vector_posit64(np.ones_like(terms)),
-                )
-            ),
-        ),
+        ("f32", lambda terms: float(np.cumsum(terms.astype(np.float32))[-1])),
+        ("f64", lambda terms: float(np.cumsum(terms)[-1])),
+        ("posit32", posit_sum(mtl5.vector_posit32)),
+        ("posit64", posit_sum(mtl5.vector_posit64)),
     ]
 
+    backward = np.ascontiguousarray(terms_f64[::-1])
     for name, sum_fn in methods:
-        try:
-            s = sum_fn(terms_f64)
-            rel_err = abs(s - H_ref) / H_ref
-            print(f"  {name:<10s}  {s:20.10f}  {rel_err:14.4e}")
-        except Exception as e:
-            print(f"  {name:<10s}  FAILED: {e}")
+        fwd = abs(sum_fn(terms_f64) - H_ref) / H_ref
+        bwd = abs(sum_fn(backward) - H_ref) / H_ref
+        print(f"  {name:<10s}  {fwd:16.4e}  {bwd:16.4e}")
 
 
 def main():
@@ -177,7 +166,10 @@ def main():
     print("- The Hilbert matrix is ill-conditioned: even small n loses many")
     print("  digits in any precision. Compare relative errors across types.")
     print("- Posits use tapered precision: more bits near 1, fewer at extremes.")
-    print("  This often gives better accuracy than IEEE for values in [-2, 2].")
+    print("  posit32 has about 27 fraction bits near the harmonic sum (~12)")
+    print("  against float32's 23, so its forward sum is far more accurate.")
+    print("- Summing backward adds the small terms first, while the running sum")
+    print("  is small, which helps most where precision is scarcest (float32).")
     print("- Both effects matter on KPU hardware where posit arithmetic is")
     print("  native and can replace IEEE operations at lower energy cost.")
 

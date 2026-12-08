@@ -148,21 +148,15 @@ jobs:
           # torch and jax are large; install CPU-only variants
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install "jax[cpu]"
+      # This includes tests/test_applications.py, which runs every script under
+      # applications/ and checks the lines that carry its result (#259). This
+      # is the lane with every optional dependency they need (pandas,
+      # scikit-learn), so here none of those tests skips. It replaces a step
+      # that ran the scripts and checked only their exit status, which let
+      # them print wrong conclusions with status 0. pandas_sensor_analysis.py
+      # broke silently on pandas 3 until #17, before either existed.
       - name: Run all tests
         run: pytest -v
-      # The Python applications are user-facing examples that no test imports,
-      # so without this they break silently -- pandas_sensor_analysis.py did,
-      # on pandas 3, until #17. This is the lane that has every optional
-      # dependency they need. From a neutral directory, for the reason given in
-      # zlib-test below.
-      - name: Run the Python applications
-        working-directory: ${{ runner.temp }}
-        run: |
-          for app in "$GITHUB_WORKSPACE"/applications/*.py; do
-            echo "::group::$(basename "$app")"
-            python "$app"
-            echo "::endgroup::"
-          done
 
   # The .gz Matrix Market path is compiled in only with MTL5_WITH_ZLIB, which is
   # off by default for portability. Without this lane that code would ship with

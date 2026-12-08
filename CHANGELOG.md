@@ -965,6 +965,35 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **The application scripts print what is true** (#259, from the QA sweep
+  in #257).
+  - **`precision_showcase.py`:**
+    - **Harmonic sums:** float32 and float64 were summed pairwise (`np.sum`)
+      and the posits sequentially, so posit32 (2.5e-08) looked worse than
+      float32 (5.4e-09). Every format now sums sequentially, forward and
+      backward. float32's forward error is 5.8e-05, so posit32 is about
+      2300x better.
+    - **Hilbert reference:** the solve is now measured against the exact
+      solution of the system as rounded to double, not x = ones. The rounding
+      alone moved the solution by 7e-08, which hid posit64's error of 7e-10.
+    - **Failures:** a failing method now fails the script, instead of
+      printing `FAILED` and exiting 0.
+  - **`iterative_refinement.py`:**
+    - It reports convergence that happens on the last allowed step; it
+      printed "Did not converge ... = 0.00e+00".
+    - It exits with status 1 when refinement does not converge.
+    - It factors the fp16 matrix once with `mtl5.lu`.
+  - **`heat_equation_1d.py`** factors its constant matrix once, instead of
+    calling `mtl5.solve` at every timestep.
+  - **`truss_analysis_2d.py`** labels zero-force members `Zero`, not
+    `Compress.`.
+  - **`quantized_inference.py`** evaluates lns16 and lns32, which it listed
+    but never ran.
+  - **`pandas_sensor_analysis.py`** groups the posit16 columns directly
+    (mean, min and max stay posit16). Only a grouped `std` needs float64.
+  - **Tests:** `tests/test_applications.py` runs every script on every CI
+    platform and checks the lines that carry its result. CI's
+    exit-status-only application step is removed.
 - **`tensor.is_symmetric` / `is_antisymmetric` with a `tol` beyond float32's
   range** on a float32 tensor (#254, from the QA sweep in #253). The `tol` was
   cast straight to `float`, which is undefined behaviour for 1e300; such a
