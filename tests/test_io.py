@@ -77,9 +77,10 @@ class TestMatrixMarketRoundTrip:
             mtl5.io.mm_write(path, np.eye(2), comment)
         else:
             mtl5.io.mm_write_sparse(path, mtl5.generators.laplacian_1d(2), comment)
-        # Universal newlines: MTL5 writes in text mode, so Windows ends every
-        # line, the banner too, with \r\n.
-        lines = path.read_text().splitlines()
+        # MTL5 writes in text mode, so Windows ends every line, the banner too,
+        # with \r\n. Only those pairs are folded: a lone \r between comments
+        # would be a defect, and splitlines() would hide it.
+        lines = path.read_bytes().replace(b"\r\n", b"\n").decode().split("\n")
         assert lines[1:6] == ["% line1", "% line2", "% line3", "% line4", "% "]
         assert mtl5.io.mm_read_dense(path).to_numpy().shape == (2, 2)
 
