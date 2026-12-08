@@ -400,11 +400,12 @@ class TestDefaultRtolFollowsTheDtype:
 
     @pytest.mark.parametrize(
         "dtype",
-        [[1], {"a": 1}, [("x", "f8"), ("x", "f8")]],
-        ids=["list", "dict", "duplicate-field"],
+        [[1], {"a": 1}, [("x", "f8"), ("x", "f8")], {"a": ("f8", 2**70)}],
+        ids=["list", "dict", "duplicate-field", "huge-shape"],
     )
     def test_an_unhashable_dtype_gets_the_same_message(self, dtype):
-        # The duplicate field is NumPy's ValueError, not TypeError (CodeRabbit).
+        # The duplicate field is NumPy's ValueError and the huge shape its
+        # OverflowError, not TypeError (CodeRabbit).
         # #248: the name lookup raised Python's own "unhashable type" first.
         with pytest.raises(TypeError, match="no default rtol for"):
             ms.default_rtol(dtype)
