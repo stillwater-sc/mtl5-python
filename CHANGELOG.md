@@ -2430,6 +2430,58 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.8 (2026-12-08)
+
+### Bug Fixes
+
+- **bindings**: Address CodeRabbit's review of #251
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **bindings**: OSError for unreadable paths, ones(m, 0), tensor indexing, multi-line comments
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **bindings**: OSError for unreadable paths, ones(m, 0), tensor indexing, multi-line comments
+  (#248) ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **io**: A path status() cannot read raises its OSError
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **io**: An unreadable named pipe is PermissionError; tensor bool check by either name
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **sparse**: Default_rtol turns any dtype NumPy cannot read into its TypeError
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **tensor): build on MSVC; test(io**: Run the pipe child outside the repository root
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+### Documentation
+
+- Session log and CHANGELOG for #249 (#247), the #245 triage
+  ([#250](https://github.com/stillwater-sc/mtl5-python/pull/250),
+  [`06ed4ae`](https://github.com/stillwater-sc/mtl5-python/commit/06ed4aec135de1904ca2c84a9d5db189913a8b21))
+
+- Session log for #251 (#248) ([#252](https://github.com/stillwater-sc/mtl5-python/pull/252),
+  [`f652470`](https://github.com/stillwater-sc/mtl5-python/commit/f6524703c5bbdf7702b93a6eeaa6e8be0be78f9d))
+
+### Testing
+
+- **io**: Fold only CRLF pairs when reading the comment lines back
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+- **io**: Read the multi-line comment back with universal newlines
+  ([#251](https://github.com/stillwater-sc/mtl5-python/pull/251),
+  [`a663c86`](https://github.com/stillwater-sc/mtl5-python/commit/a663c8610c9daf8c6b9b9c804eb07180485c19c5))
+
+
 ## v5.28.7 (2026-12-07)
 
 ### Bug Fixes
