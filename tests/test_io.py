@@ -76,7 +76,9 @@ class TestMatrixMarketRoundTrip:
             mtl5.io.mm_write(path, np.eye(2), comment)
         else:
             mtl5.io.mm_write_sparse(path, mtl5.generators.laplacian_1d(2), comment)
-        lines = path.read_bytes().decode().split("\n")
+        # Universal newlines: MTL5 writes in text mode, so Windows ends every
+        # line, the banner too, with \r\n.
+        lines = path.read_text().splitlines()
         assert lines[1:6] == ["% line1", "% line2", "% line3", "% line4", "% "]
         assert mtl5.io.mm_read_dense(path).to_numpy().shape == (2, 2)
 
