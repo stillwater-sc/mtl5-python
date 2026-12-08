@@ -37,6 +37,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -67,25 +68,41 @@ std::size_t flat(const std::array<std::size_t, R>& idx) {
 /// end, as in NumPy (-1 is the last). Taken as a Python object, not size_t, so a
 /// negative or out-of-range one is an IndexError rather than nanobind's
 /// "incompatible function arguments" TypeError (#248).
+/// NumPy's bool scalar type, or null while NumPy is not imported (then no
+/// NumPy bool can exist). Looked up in sys.modules, so indexing never imports
+/// NumPy, and kept once found: numpy.bool_ cannot be subclassed, so a pointer
+/// comparison identifies it. That replaces a type-name string comparison on
+/// every axis of every t[i, j] (#254).
+PyObject* numpy_bool_type() {
+    static PyObject* cached = nullptr;
+    if (cached) return cached;
+    PyObject* np = PyDict_GetItemString(PyImport_GetModuleDict(), "numpy");  // borrowed
+    if (!np) return nullptr;
+    PyObject* tp = PyObject_GetAttrString(np, "bool_");  // new reference, kept
+    if (!tp) {
+        PyErr_Clear();
+        return nullptr;
+    }
+    cached = tp;
+    return cached;
+}
+
 std::size_t axis_index(nb::handle h, std::size_t D) {
     // NumPy's bool scalar has __index__ (with a DeprecationWarning), so it is
     // refused by type as Python's bool is: t[np.bool_(True)] would write
-    // component 1. Its type is numpy.bool since NumPy 2, numpy.bool_ before.
-    if (PyBool_Check(h.ptr()))
-        throw nb::type_error("tensor indices must be integers, not bool");
-    {
-        nb::handle tp = h.type();
-        const std::string name = nb::type_name(tp).c_str();
-        // Qualified or not, whichever form this nanobind's type_name() gives.
-        const bool boolish = name == "bool" || name == "bool_" || name == "numpy.bool" ||
-                             name == "numpy.bool_";
-        // The accessor is made an object first: MSVC finds no conversion from
-        // it to nb::str directly.
-        if (boolish && nb::hasattr(tp, "__module__") &&
-            std::string(nb::str(nb::object(tp.attr("__module__"))).c_str()) == "numpy")
+    // component 1. Its type is numpy.bool since NumPy 2, numpy.bool_ before,
+    // and both names refer to the one type.
+    nb::object i;
+    if (PyLong_CheckExact(h.ptr())) {
+        i = nb::borrow(h);  // the common case: a plain int needs no checks
+    } else {
+        if (PyBool_Check(h.ptr()))
+            throw nb::type_error("tensor indices must be integers, not bool");
+        PyObject* np_bool = numpy_bool_type();
+        if (np_bool && reinterpret_cast<PyObject*>(Py_TYPE(h.ptr())) == np_bool)
             throw nb::type_error("tensor indices must be integers, not numpy.bool");
+        i = nb::steal(PyNumber_Index(h.ptr()));
     }
-    nb::object i = nb::steal(PyNumber_Index(h.ptr()));
     if (!i.is_valid()) {
         PyErr_Clear();
         throw nb::type_error(("tensor indices must be integers, not " +
@@ -128,11 +145,17 @@ std::array<std::size_t, R> parse_index(nb::handle key) {
     return idx;
 }
 
-/// is_symmetric's tol: a NaN or negative one made every tensor fail (#248).
-void check_tol(double tol) {
+/// is_symmetric's tol, in the tensor's element type. A NaN or negative one made
+/// every tensor fail (#248). One beyond T's range becomes infinity: converting
+/// it directly, as 1e300 to float, is undefined behaviour (#254).
+template <typename T>
+T tol_as(double tol) {
     if (!(tol >= 0))
         throw nb::value_error(
             ("tol must be >= 0, got " + std::string(nb::str(nb::float_(tol)).c_str())).c_str());
+    if (tol > static_cast<double>(std::numeric_limits<T>::max()))
+        return std::numeric_limits<T>::infinity();
+    return static_cast<T>(tol);
 }
 
 // ---------------------------------------------------------------------------
@@ -316,12 +339,10 @@ void register_algebra(nb::module_& m) {
     }, "t"_a, "g_inv"_a);
 
     m.def("is_symmetric", [](const T2& t, double tol) {
-        check_tol(tol);
-        return mt::is_symmetric(t, static_cast<T>(tol));
+        return mt::is_symmetric(t, tol_as<T>(tol));
     }, "t"_a, "tol"_a = 0.0, "True if t(i, j) == t(j, i) within tol");
     m.def("is_antisymmetric", [](const T2& t, double tol) {
-        check_tol(tol);
-        return mt::is_antisymmetric(t, static_cast<T>(tol));
+        return mt::is_antisymmetric(t, tol_as<T>(tol));
     }, "t"_a, "tol"_a = 0.0,
        "True if t(i, j) == -t(j, i) within tol, which also requires a vanishing "
        "diagonal");

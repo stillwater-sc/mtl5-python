@@ -11,11 +11,20 @@ against an explicit NumPy reference that distinguishes it from the other three.
 
 from __future__ import annotations
 
+import enum
+
 import numpy as np
 import pytest
 
 import mtl5
 import mtl5.tensor as mtt
+
+
+class _Axis(enum.IntEnum):
+    ZERO = 0
+    ONE = 1
+    TWO = 2
+
 
 # Deliberately non-symmetric, so transposing either operand changes the answer
 # and a mis-dispatch cannot hide.
@@ -78,6 +87,19 @@ class TestContainer:
             t[(0,)]
         with pytest.raises(TypeError, match="tuple of 2 integers"):
             t[0]
+
+    @pytest.mark.parametrize(
+        "make",
+        [np.int8, np.int32, np.uint8, np.intp, lambda v: _Axis(v)],
+        ids=["int8", "int32", "uint8", "intp", "IntEnum"],
+    )
+    def test_an_integer_that_is_not_a_plain_int_still_indexes(self, make):
+        # #254: a plain int skips the bool checks; every other integer type
+        # still takes the __index__ path.
+        t = mtt.asarray(A)
+        assert t[make(1), make(2)] == A[1, 2]
+        t[make(2), make(0)] = -9.0
+        assert t.to_numpy()[2, 0] == -9.0
 
     @pytest.mark.parametrize("key", [1.0, True, "0", np.bool_(True), np.bool_(False)], ids=repr)
     def test_an_index_must_be_an_integer(self, key):
@@ -357,6 +379,27 @@ class TestProperties:
         # #248: either one made every tensor fail the test.
         with pytest.raises(ValueError, match="tol must be >= 0"):
             fn(mtt.asarray(np.zeros((3, 3))), tol)
+
+    @pytest.mark.parametrize("fn", [mtt.is_symmetric, mtt.is_antisymmetric])
+    @pytest.mark.parametrize("tol", [1e300, float(np.finfo(np.float32).max) * 2.0, np.inf])
+    def test_a_tol_beyond_float32_range_on_a_float32_tensor(self, fn, tol):
+        # #254: static_cast<float>(1e300) was undefined behaviour; a tol beyond
+        # float's range now becomes infinity, so every finite tensor passes. A
+        # pin: in practice the cast gave infinity too, so the result was the
+        # same (UBSan's float-cast-overflow is what flags the old code).
+        a = np.array([[0.0, 1.0, -2.0], [3.0, 0.0, 4.0], [5.0, -6.0, 0.0]], dtype=np.float32)
+        t = mtt.asarray(a)
+        assert type(t).__name__.endswith("_f32")
+        assert fn(t, tol)
+        n = a.copy()
+        n[0, 1] = np.nan
+        assert not fn(mtt.asarray(n), tol)
+
+    def test_a_tol_within_float32_range_is_not_widened(self):
+        # The clamp applies only beyond float's range.
+        a = np.array([[0.0, 1.0], [1.5, 0.0]], dtype=np.float32)
+        assert not mtt.is_symmetric(mtt.asarray(a), 0.25)
+        assert mtt.is_symmetric(mtt.asarray(a), 0.5)
 
     def test_a_nan_component_fails_at_any_tol(self):
         n = np.zeros((3, 3))

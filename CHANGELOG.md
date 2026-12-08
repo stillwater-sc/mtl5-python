@@ -965,6 +965,12 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`tensor.is_symmetric` / `is_antisymmetric` with a `tol` beyond float32's
+  range** on a float32 tensor (#254, from the QA sweep in #253). The `tol` was
+  cast straight to `float`, which is undefined behaviour for 1e300; such a
+  `tol` now becomes infinity. Tensor indexing also takes a plain `int` without
+  the bool checks, and identifies NumPy's bool by its type object instead of
+  comparing type names on every axis.
 - **Binding follow-ups from the QA sweep in #245** (#248, #251).
   - **`mm_write` with a multi-line comment** gives each line its own `% `.
     MTL5 writes one `% ` before the whole comment, so the file's second
