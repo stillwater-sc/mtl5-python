@@ -2495,6 +2495,46 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.11 (2026-12-09)
+
+### Bug Fixes
+
+- **notebooks**: Draw one BLIS run; .pivots and .perm are index arrays
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+- **notebooks**: GMRES claim, vendor sample path; stricter index and link checks
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+- **notebooks**: Looser growth bound; a clear error with no BLIS sweep
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+- **notebooks**: Run with MTL5_BENCH_DATA; current API prose; checked figures
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+### Documentation
+
+- Session log for #264 (#258) ([#265](https://github.com/stillwater-sc/mtl5-python/pull/265),
+  [`ce03c33`](https://github.com/stillwater-sc/mtl5-python/commit/ce03c3300a9c01e6555d2ca8d305d72bdba052c3))
+
+### Testing
+
+- **index**: Find example rows outside the table by position
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+- **index**: Map only the files the docs build copies
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+- **index**: Resolve links into the site's notebook copy to the source
+  ([#264](https://github.com/stillwater-sc/mtl5-python/pull/264),
+  [`55bb4a0`](https://github.com/stillwater-sc/mtl5-python/commit/55bb4a0d99d8e3a67d50d929e4f40f7d1a9baec4))
+
+
 ## v5.28.10 (2026-12-09)
 
 ### Bug Fixes
