@@ -227,12 +227,24 @@ def markdown_of(path: Path) -> str:
     return "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "markdown")
 
 
+def copied_to_the_site(relative: Path) -> bool:
+    """Whether docs/conf.py's _copy_notebooks copies notebooks/<relative>: the
+    top-level notebooks, the example notebooks and data/, nothing else."""
+    parts = relative.parts
+    if parts and parts[0] == "data":
+        return True
+    notebook = relative.suffix == ".ipynb"
+    return notebook and (len(parts) == 1 or (len(parts) == 2 and parts[0] == "examples"))
+
+
 def link_source(page: Path, target: str) -> Path:
     """The committed file a relative link reaches: a link into the site's copy of
-    the notebooks reaches the notebook it was copied from."""
+    the notebooks reaches the file it was copied from, if the build copies it."""
     resolved = Path(os.path.normpath(page.parent / target))
     if resolved.is_relative_to(SITE_NOTEBOOKS):
-        return NOTEBOOK_DIR / resolved.relative_to(SITE_NOTEBOOKS)
+        relative = resolved.relative_to(SITE_NOTEBOOKS)
+        if copied_to_the_site(relative):
+            return NOTEBOOK_DIR / relative
     return resolved
 
 
@@ -240,6 +252,17 @@ def test_a_link_into_the_site_copy_reaches_the_committed_notebook():
     reached = link_source(INDEX, "../notebooks/examples/basics.ipynb")
     assert reached == NOTEBOOK_DIR / "examples" / "basics.ipynb"
     assert link_source(INDEX, "../guide/index.md") == REPO / "docs" / "guide" / "index.md"
+    data = link_source(INDEX, "../notebooks/data/README.md")
+    assert data == NOTEBOOK_DIR / "data" / "README.md"
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["../notebooks/README.md", "../notebooks/examples/README.md", "../notebooks/a/b/c.ipynb"],
+)
+def test_a_link_to_a_file_the_build_does_not_copy_stays_broken(target: str):
+    # notebooks/README.md exists, but the site has no copy of it.
+    assert not link_source(INDEX, target).exists()
 
 
 @pytest.mark.parametrize(
