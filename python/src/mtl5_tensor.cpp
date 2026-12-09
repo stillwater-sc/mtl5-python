@@ -64,29 +64,38 @@ std::size_t flat(const std::array<std::size_t, R>& idx) {
     return f;
 }
 
-/// One index into an axis of D components. A negative index counts from the
-/// end, as in NumPy (-1 is the last). Taken as a Python object, not size_t, so a
-/// negative or out-of-range one is an IndexError rather than nanobind's
-/// "incompatible function arguments" TypeError (#248).
 /// NumPy's bool scalar type, or null while NumPy is not imported (then no
 /// NumPy bool can exist). Looked up in sys.modules, so indexing never imports
 /// NumPy, and kept once found: numpy.bool_ cannot be subclassed, so a pointer
 /// comparison identifies it. That replaces a type-name string comparison on
-/// every axis of every t[i, j] (#254).
+/// every axis of every t[i, j] (#254). Only a type is kept: a stub or a mock in
+/// sys.modules['numpy'] whose bool_ is anything else is not cached, so it
+/// cannot stand in for the real numpy.bool_ once NumPy is imported (#260).
 PyObject* numpy_bool_type() {
     static PyObject* cached = nullptr;
     if (cached) return cached;
-    PyObject* np = PyDict_GetItemString(PyImport_GetModuleDict(), "numpy");  // borrowed
-    if (!np) return nullptr;
-    PyObject* tp = PyObject_GetAttrString(np, "bool_");  // new reference, kept
+    // A strong reference: the attribute lookup can run Python code (a module
+    // __getattr__) that drops numpy from sys.modules, and with it the module.
+    PyObject* found = PyDict_GetItemString(PyImport_GetModuleDict(), "numpy");  // borrowed
+    if (!found) return nullptr;
+    nb::object np = nb::borrow(found);
+    PyObject* tp = PyObject_GetAttrString(np.ptr(), "bool_");  // new reference
     if (!tp) {
         PyErr_Clear();
         return nullptr;
     }
-    cached = tp;
+    if (!PyType_Check(tp)) {
+        Py_DECREF(tp);
+        return nullptr;
+    }
+    cached = tp;  // kept for the life of the process
     return cached;
 }
 
+/// One index into an axis of D components. A negative index counts from the
+/// end, as in NumPy (-1 is the last). Taken as a Python object, not size_t, so a
+/// negative or out-of-range one is an IndexError rather than nanobind's
+/// "incompatible function arguments" TypeError (#248).
 std::size_t axis_index(nb::handle h, std::size_t D) {
     // NumPy's bool scalar has __index__ (with a DeprecationWarning), so it is
     // refused by type as Python's bool is: t[np.bool_(True)] would write
@@ -146,8 +155,12 @@ std::array<std::size_t, R> parse_index(nb::handle key) {
 }
 
 /// is_symmetric's tol, in the tensor's element type. A NaN or negative one made
-/// every tensor fail (#248). One beyond T's range becomes infinity: converting
-/// it directly, as 1e300 to float, is undefined behaviour (#254).
+/// every tensor fail (#248). One above T's largest finite value becomes
+/// infinity (#254). That is hardening, not a fix for a sanitizer report: under
+/// IEC 559 a cast of 1e300 to float gives infinity anyway, and neither GCC's
+/// nor Clang's -fsanitize=float-cast-overflow flags it (#260). The clamp makes
+/// the result independent of the implementation. T's largest finite value
+/// itself stays finite.
 template <typename T>
 T tol_as(double tol) {
     if (!(tol >= 0))

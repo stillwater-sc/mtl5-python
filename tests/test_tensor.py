@@ -12,6 +12,9 @@ against an explicit NumPy reference that distinguishes it from the other three.
 from __future__ import annotations
 
 import enum
+import subprocess
+import sys
+import textwrap
 
 import numpy as np
 import pytest
@@ -106,11 +109,69 @@ class TestContainer:
         # NumPy's bool has __index__, so t[np.bool_(True)] read component 1
         # (CodeRabbit).
         t = mtt.asarray(X)
-        with pytest.raises(TypeError, match="tensor indices must be integers"):
+        # A NumPy bool must be refused by the type check, not by a later
+        # NumPy whose bool __index__ raises: match its own message (#260).
+        msg = "not numpy.bool" if isinstance(key, np.bool_) else "tensor indices must be integers"
+        with pytest.raises(TypeError, match=msg):
             t[key]
-        with pytest.raises(TypeError, match="tensor indices must be integers"):
+        with pytest.raises(TypeError, match=msg):
             t[key] = 0.0
         np.testing.assert_array_equal(t.to_numpy(), X)
+
+    @pytest.mark.parametrize(
+        "stand_in",
+        ["None", "_stub_with(bool_=1)", "_stub_with()"],
+        ids=["numpy-blocked", "stub-bool_-not-a-type", "stub-without-bool_"],
+    )
+    def test_numpy_bool_is_refused_whatever_numpy_was_at_the_first_index(self, stand_in, tmp_path):
+        # #260: the binding looks numpy.bool_ up in sys.modules at the first
+        # index that is not a plain int, and caches it. Without NumPy there it
+        # must retry later; a stand-in whose bool_ is not a type must not be
+        # cached, or np.bool_(True) would index as component 1. `import mtl5`
+        # imports NumPy, so the stand-in replaces it in sys.modules. A fresh
+        # process, so the cache starts empty. It runs in tmp_path: `-c` puts the
+        # working directory first on sys.path, and the repository's source
+        # mtl5/ has no compiled extension when the package is installed.
+        code = textwrap.dedent(f"""
+            import enum, sys, types
+            import numpy as np
+            import mtl5.tensor as mtt
+
+            def _stub_with(**attrs):
+                m = types.ModuleType("numpy")
+                m.__dict__.update(attrs)
+                return m
+
+            class Axis(enum.IntEnum):
+                ONE = 1
+
+            t = mtt.asarray(np.array([10.0, 20.0, 30.0]))
+            real = sys.modules["numpy"]
+            sys.modules["numpy"] = {stand_in}
+            try:
+                assert t[Axis.ONE] == 20.0
+                try:
+                    t[True]
+                except TypeError as e:
+                    assert "not bool" in str(e), e
+                else:
+                    raise AssertionError("t[True] indexed")
+            finally:
+                sys.modules["numpy"] = real
+            for key in (np.bool_(True), np.bool_(False)):
+                try:
+                    t[key]
+                except TypeError as e:
+                    assert "not numpy.bool" in str(e), e
+                else:
+                    raise AssertionError(f"t[{{key!r}}] indexed")
+            print("ok")
+        """)
+        r = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "ok"
 
     @pytest.mark.parametrize(
         "key", [10**5000, -(10**30), (0, 10**5000)], ids=["huge", "-huge", "pair"]
@@ -383,10 +444,10 @@ class TestProperties:
     @pytest.mark.parametrize("fn", [mtt.is_symmetric, mtt.is_antisymmetric])
     @pytest.mark.parametrize("tol", [1e300, float(np.finfo(np.float32).max) * 2.0, np.inf])
     def test_a_tol_beyond_float32_range_on_a_float32_tensor(self, fn, tol):
-        # #254: static_cast<float>(1e300) was undefined behaviour; a tol beyond
-        # float's range now becomes infinity, so every finite tensor passes. A
-        # pin: in practice the cast gave infinity too, so the result was the
-        # same (UBSan's float-cast-overflow is what flags the old code).
+        # #254: a tol beyond float's range becomes infinity, so every finite
+        # tensor passes. A pin, not a regression test: the old direct cast
+        # gave infinity too under IEC 559, and no sanitizer flags it (#260).
+        # The clamp makes the result independent of the implementation.
         a = np.array([[0.0, 1.0, -2.0], [3.0, 0.0, 4.0], [5.0, -6.0, 0.0]], dtype=np.float32)
         t = mtt.asarray(a)
         assert type(t).__name__.endswith("_f32")
@@ -394,6 +455,16 @@ class TestProperties:
         n = a.copy()
         n[0, 1] = np.nan
         assert not fn(mtt.asarray(n), tol)
+
+    @pytest.mark.parametrize("fn", [mtt.is_symmetric, mtt.is_antisymmetric])
+    def test_a_tol_of_float32_max_stays_finite(self, fn):
+        # #260: the clamp is tol > max, not >=. At max, an infinite component
+        # against a finite one still fails; just above max, tol is infinity
+        # and inf <= inf passes.
+        top = float(np.finfo(np.float32).max)
+        a = np.array([[0.0, np.inf], [0.0, 0.0]], dtype=np.float32)
+        assert not fn(mtt.asarray(a), top)
+        assert fn(mtt.asarray(a), top * 2.0)
 
     def test_a_tol_within_float32_range_is_not_widened(self):
         # The clamp applies only beyond float's range.
