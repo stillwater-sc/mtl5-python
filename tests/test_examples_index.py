@@ -26,6 +26,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 NOTEBOOK_DIR = REPO / "notebooks"
+# docs/conf.py mirrors notebooks/ here at the start of every build; the copy is
+# git-ignored, so a fresh checkout doesn't have it.
+SITE_NOTEBOOKS = REPO / "docs" / "notebooks"
 EXAMPLES = NOTEBOOK_DIR / "examples"
 INDEX = REPO / "docs" / "examples" / "index.md"
 README = NOTEBOOK_DIR / "README.md"
@@ -224,9 +227,25 @@ def markdown_of(path: Path) -> str:
     return "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "markdown")
 
 
+def link_source(page: Path, target: str) -> Path:
+    """The committed file a relative link reaches: a link into the site's copy of
+    the notebooks reaches the notebook it was copied from."""
+    resolved = Path(os.path.normpath(page.parent / target))
+    if resolved.is_relative_to(SITE_NOTEBOOKS):
+        return NOTEBOOK_DIR / resolved.relative_to(SITE_NOTEBOOKS)
+    return resolved
+
+
+def test_a_link_into_the_site_copy_reaches_the_committed_notebook():
+    reached = link_source(INDEX, "../notebooks/examples/basics.ipynb")
+    assert reached == NOTEBOOK_DIR / "examples" / "basics.ipynb"
+    assert link_source(INDEX, "../guide/index.md") == REPO / "docs" / "guide" / "index.md"
+
+
 @pytest.mark.parametrize(
     "path", [INDEX, README, *ALL_NOTEBOOKS], ids=lambda p: p.relative_to(REPO).as_posix()
 )
 def test_relative_links_resolve(path: Path):
-    broken = [t for t in relative_links(markdown_of(path)) if not (path.parent / t).exists()]
+    links = relative_links(markdown_of(path))
+    broken = [t for t in links if not link_source(path, t).exists()]
     assert not broken, f"{path.relative_to(REPO)} links to missing files: {broken}"
