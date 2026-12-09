@@ -2500,6 +2500,30 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.12 (2026-12-09)
+
+### Bug Fixes
+
+- **tensor**: Cache numpy.bool_ only when it is a type; correct the UB claim
+  ([#266](https://github.com/stillwater-sc/mtl5-python/pull/266),
+  [`865245a`](https://github.com/stillwater-sc/mtl5-python/commit/865245a9156143285be174aa4a58880285fdb962))
+
+- **tensor**: Cache numpy.bool_ only when it is a type; correct the UB claim (#260)
+  ([#266](https://github.com/stillwater-sc/mtl5-python/pull/266),
+  [`865245a`](https://github.com/stillwater-sc/mtl5-python/commit/865245a9156143285be174aa4a58880285fdb962))
+
+### Documentation
+
+- Session log for #266 (#260) ([#267](https://github.com/stillwater-sc/mtl5-python/pull/267),
+  [`4c7de43`](https://github.com/stillwater-sc/mtl5-python/commit/4c7de432b35fc3d15f66eab6f6d91628d92630ba))
+
+### Testing
+
+- **tensor**: Run the first-index cache test outside the repository root
+  ([#266](https://github.com/stillwater-sc/mtl5-python/pull/266),
+  [`865245a`](https://github.com/stillwater-sc/mtl5-python/commit/865245a9156143285be174aa4a58880285fdb962))
+
+
 ## v5.28.11 (2026-12-09)
 
 ### Bug Fixes
