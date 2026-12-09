@@ -2465,6 +2465,33 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.10 (2026-12-09)
+
+### Bug Fixes
+
+- **applications**: Draw precision_showcase's remarks from the run; parse nan in test rows
+  ([#261](https://github.com/stillwater-sc/mtl5-python/pull/261),
+  [`e584c89`](https://github.com/stillwater-sc/mtl5-python/commit/e584c89a30389c248a8055a0f35a06897fd4515b))
+
+- **applications**: Print what is true; test every script's result
+  ([#261](https://github.com/stillwater-sc/mtl5-python/pull/261),
+  [`e584c89`](https://github.com/stillwater-sc/mtl5-python/commit/e584c89a30389c248a8055a0f35a06897fd4515b))
+
+- **applications**: Print what is true; test every script's result (#259)
+  ([#261](https://github.com/stillwater-sc/mtl5-python/pull/261),
+  [`e584c89`](https://github.com/stillwater-sc/mtl5-python/commit/e584c89a30389c248a8055a0f35a06897fd4515b))
+
+- **applications**: Solve the Hilbert reference exactly without mpmath
+  ([#261](https://github.com/stillwater-sc/mtl5-python/pull/261),
+  [`e584c89`](https://github.com/stillwater-sc/mtl5-python/commit/e584c89a30389c248a8055a0f35a06897fd4515b))
+
+### Documentation
+
+- Session log for #261 (#259), the #257 sweep and triage, #253 closed
+  ([#262](https://github.com/stillwater-sc/mtl5-python/pull/262),
+  [`9c48158`](https://github.com/stillwater-sc/mtl5-python/commit/9c48158f51c4d2899bf2c266bc635367db9ea22b))
+
+
 ## v5.28.9 (2026-12-08)
 
 ### Bug Fixes
