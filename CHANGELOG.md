@@ -1257,7 +1257,7 @@ against, and semantic-release manages only the **patch** component.
     checked the sample's commit on any data; it now checks that each sweep
     curve is one run at one recorded commit, and pins the commit for the
     sample only. `benchmark_analysis` drew every backend's sweep in one
-    figure, 70 lines past the 12 a figure allows; it draws BLIS's.
+    figure, 70 lines past the 12 a figure allows; it draws one BLIS run.
   - **`circuit_klu`** said MTL5's KLU has no growth check. It has had
     `rgrowth()`, `rcond()`, `condest(A)` and a checked
     `refactor(A, min_rgrowth=g)` raising `GrowthError` since #194, and the
