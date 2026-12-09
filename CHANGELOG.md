@@ -1251,6 +1251,36 @@ against, and semantic-release manages only the **patch** component.
 
 ### Documentation
 
+- **The notebooks say what the code does** (#258, from the QA sweep in #257).
+  - **`vendor_gap` and `benchmark_analysis` with `MTL5_BENCH_DATA`:** both
+    tell readers to set it, and both failed when they did. `vendor_gap`
+    checked the sample's commit on any data; it now checks that each sweep
+    curve is one run at one recorded commit, and pins the commit for the
+    sample only. `benchmark_analysis` drew every backend's sweep in one
+    figure, 70 lines past the 12 a figure allows; it draws one BLIS run.
+  - **`circuit_klu`** said MTL5's KLU has no growth check. It has had
+    `rgrowth()`, `rcond()`, `condest(A)` and a checked
+    `refactor(A, min_rgrowth=g)` raising `GrowthError` since #194, and the
+    notebook's fallback now uses them.
+  - **`views`** said `mtl5.lu` hides L and U; it has `.L`, `.U`, `.pivots`
+    and `.perm` (#193).
+  - **"Coming in #166"** in four notebooks now links the notebooks that
+    came.
+  - **Figures:** the Gershgorin bounds of `spectra_inertia` are 4-12% above
+    the spectral radius, not "within 10%", and the cell checks them.
+    `factorizations` takes n = 12 out of its well-posed range: cond₂(H₁₂) is
+    1.8e16, past 1/ε. `poisson_relaxation` runs two solvers, not three. The
+    preconditioners are Part 4 of `solve_three_ways.cpp`, not Part 3.
+  - **Tests:** `notebooks/README.md` lists every notebook (it missed
+    `vendor_gap` and `sparse_vector`), and `tests/test_examples_index.py`
+    checks that. It fails on an index row it can't parse, or one outside
+    the table, instead of dropping it, and checks the relative links in the
+    index, the README and the notebooks' Markdown: inline links, with or
+    without a title, and reference-style definitions. `tests/test_notebooks.py` runs the notebooks on the committed
+    sample whatever the shell sets, and on a full checkout when
+    `MTL5_BENCH_DATA` is set. CI's ecosystem lane checks out MTL5's
+    `examples/` at the fetched tag, so the index is compared with it.
+
 - **Examples: Cuthill–McKee, renumbering a mesh**
   (`notebooks/examples/bandwidth.ipynb`, for #186), the port of MTL5 5.26's
   example 2B and the last of #186's four.

@@ -60,9 +60,43 @@ def test_notebooks_exist():
     assert NOTEBOOKS, "expected at least one notebook under notebooks/"
 
 
+# Notebooks that read MTL5's benchmark data from MTL5_BENCH_DATA when it is set,
+# and from the sample committed under notebooks/data otherwise.
+BENCH_DATA_NOTEBOOKS = ["benchmark_analysis.ipynb", "vendor_gap.ipynb"]
+
+
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=lambda p: p.relative_to(NOTEBOOK_DIR).as_posix())
 def test_notebook_runs(path: Path):
+    # The committed sample, whatever the developer's shell sets: the notebooks
+    # check figures that hold for the sample only.
+    run_notebook(path, bench_data=None)
+
+
+@pytest.mark.skipif(
+    not os.environ.get("MTL5_BENCH_DATA"),
+    reason="set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data",
+)
+@pytest.mark.parametrize("name", BENCH_DATA_NOTEBOOKS)
+def test_notebook_runs_on_a_full_checkout(name: str):
+    """The notebooks tell readers to set MTL5_BENCH_DATA to read all of MTL5's
+    data, so they must still run, and their checks still hold, when it is."""
+    run_notebook(NOTEBOOK_DIR / name, bench_data=os.environ["MTL5_BENCH_DATA"])
+
+
+def test_bench_data_notebooks_are_exactly_those_that_read_the_variable():
+    reads = sorted(
+        p.relative_to(NOTEBOOK_DIR).as_posix()
+        for p in NOTEBOOKS
+        if "MTL5_BENCH_DATA" in notebook_to_script(p)
+    )
+    assert reads == sorted(BENCH_DATA_NOTEBOOKS)
+
+
+def run_notebook(path: Path, bench_data: str | None) -> None:
     env = dict(os.environ)
+    env.pop("MTL5_BENCH_DATA", None)
+    if bench_data is not None:
+        env["MTL5_BENCH_DATA"] = str(Path(bench_data).resolve())
     existing = env.get("PYTHONPATH")
     env["PYTHONPATH"] = MTL5_IMPORT_ROOT + os.pathsep + existing if existing else MTL5_IMPORT_ROOT
     env["MPLBACKEND"] = "Agg"
