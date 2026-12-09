@@ -8,7 +8,11 @@ link to MTL5 points at the tag this build fetches, so the links can't drift
 from the code they describe.
 
 With MTL5_SOURCE_DIR set to an MTL5 checkout at that tag, they also check
-that the index lists exactly the example programs MTL5 has.
+that the index lists exactly the example programs MTL5 has. CI's docs job sets
+it, with a sparse checkout of MTL5's examples/ at the tag CMakeLists.txt fetches.
+
+notebooks/README.md lists every notebook, guide and examples alike, and the
+relative links in the index, the README and the notebooks must resolve.
 """
 
 from __future__ import annotations
@@ -21,14 +25,21 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-EXAMPLES = REPO / "notebooks" / "examples"
+NOTEBOOK_DIR = REPO / "notebooks"
+EXAMPLES = NOTEBOOK_DIR / "examples"
 INDEX = REPO / "docs" / "examples" / "index.md"
+README = NOTEBOOK_DIR / "README.md"
 NOTEBOOKS = sorted(EXAMPLES.glob("*.ipynb"))
+ALL_NOTEBOOKS = sorted([*NOTEBOOK_DIR.glob("*.ipynb"), *NOTEBOOKS])
 
 LINK = re.compile(
     r"https://github\.com/stillwater-sc/mtl5/(?:blob|tree)/([^/\s)]+)/examples/?([^\s)]*)"
 )
-ROW = re.compile(r"^\| \[`([^`]+\.cpp)`\]\(", re.MULTILINE)
+ROW = re.compile(r"^\| \[`([^`]+\.cpp)`\]\(https://github\.com/[^)]*\) \| .+ \|$")
+TABLE_HEADER = "| MTL5 example | Here |"
+# A Markdown link's target, and the first column of the README's tables.
+MD_LINK = re.compile(r"\]\(([^)\s]+)\)")
+README_ROW = re.compile(r"^\| `([^`]+\.ipynb)` \|", re.MULTILINE)
 
 
 def mtl5_tag() -> str:
@@ -45,8 +56,32 @@ def index_text() -> str:
     return INDEX.read_text(encoding="utf-8")
 
 
+def table_lines(text: str, header: str) -> list[str]:
+    """The body rows of the Markdown table under ``header``."""
+    lines = text.splitlines()
+    start = lines.index(header)
+    assert lines[start + 1].startswith("| ---"), f"no separator under {header!r}"
+    body = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        body.append(line)
+    return body
+
+
+def parse_rows(lines: list[str]) -> list[str]:
+    """The MTL5 program of each row. A row the pattern can't read is an error,
+    never a row silently dropped from every check below."""
+    rows = []
+    for line in lines:
+        m = ROW.match(line)
+        assert m, f"the index has a table row these tests can't parse: {line!r}"
+        rows.append(m.group(1))
+    return rows
+
+
 def index_rows() -> list[str]:
-    return ROW.findall(index_text())
+    return parse_rows(table_lines(index_text(), TABLE_HEADER))
 
 
 def notebook(path: Path) -> dict:
@@ -106,3 +141,62 @@ def test_index_matches_an_mtl5_checkout():
     examples = Path(root) / "examples"
     programs = sorted(p.relative_to(examples).as_posix() for p in examples.rglob("*.cpp"))
     assert sorted(index_rows()) == programs
+
+
+def test_an_unparsable_index_row_fails_loudly():
+    good = (
+        "| [`intro/hello_mtl5.cpp`](https://github.com/stillwater-sc/mtl5/blob/v5.28.0/"
+        "examples/intro/hello_mtl5.cpp) | [Basics](../notebooks/examples/basics.ipynb) |"
+    )
+    assert parse_rows([good]) == ["intro/hello_mtl5.cpp"]
+    for bad in (
+        good.replace("[`intro", "[ `intro"),  # a stray space
+        good.replace(".cpp`]", ".cc`]"),  # not a .cpp
+        good.rsplit(" | ", 1)[0],  # no second column
+    ):
+        with pytest.raises(AssertionError, match="can't parse"):
+            parse_rows([bad])
+
+
+def test_every_index_table_row_is_parsed():
+    lines = table_lines(index_text(), TABLE_HEADER)
+    assert len(index_rows()) == len(lines) > 0
+
+
+def readme_rows() -> list[str]:
+    return README_ROW.findall(README.read_text(encoding="utf-8"))
+
+
+def test_readme_lists_every_notebook_once():
+    listed = readme_rows()
+    on_disk = [p.relative_to(NOTEBOOK_DIR).as_posix() for p in ALL_NOTEBOOKS]
+    duplicates = sorted({r for r in listed if listed.count(r) > 1})
+    assert not duplicates, f"notebooks/README.md lists more than once: {duplicates}"
+    assert sorted(set(on_disk) - set(listed)) == [], "notebooks missing from notebooks/README.md"
+    assert sorted(set(listed) - set(on_disk)) == [], "notebooks/README.md lists missing files"
+
+
+def relative_links(text: str) -> list[str]:
+    """Markdown link targets that are paths, without their #fragment."""
+    targets = (t.split("#", 1)[0] for t in MD_LINK.findall(text))
+    return [t for t in targets if t and not re.match(r"[a-z][a-z0-9+.-]*:", t)]
+
+
+def test_relative_links_ignore_urls_and_fragments():
+    text = "[a](x.ipynb) [b](https://e.org/y) [c](#top) [d](../z.md#s) [e](mailto:m)"
+    assert relative_links(text) == ["x.ipynb", "../z.md"]
+
+
+def markdown_of(path: Path) -> str:
+    if path.suffix != ".ipynb":
+        return path.read_text(encoding="utf-8")
+    cells = notebook(path)["cells"]
+    return "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "markdown")
+
+
+@pytest.mark.parametrize(
+    "path", [INDEX, README, *ALL_NOTEBOOKS], ids=lambda p: p.relative_to(REPO).as_posix()
+)
+def test_relative_links_resolve(path: Path):
+    broken = [t for t in relative_links(markdown_of(path)) if not (path.parent / t).exists()]
+    assert not broken, f"{path.relative_to(REPO)} links to missing files: {broken}"

@@ -148,6 +148,19 @@ jobs:
           # torch and jax are large; install CPU-only variants
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install "jax[cpu]"
+      # tests/test_examples_index.py compares docs/examples/index.md with the
+      # example programs MTL5 has, when MTL5_SOURCE_DIR names a checkout, and
+      # skips otherwise (#258). Check out only examples/, at the tag
+      # CMakeLists.txt fetches, read by the test module's own mtl5_tag(), so the
+      # two cannot drift.
+      - name: Check out MTL5's examples at the fetched tag
+        run: |
+          tag=$(python -c "import sys; sys.path.insert(0, 'tests'); from test_examples_index import mtl5_tag; print(mtl5_tag())")
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" --filter=blob:none --sparse \
+            https://github.com/stillwater-sc/mtl5.git "$RUNNER_TEMP/mtl5"
+          git -C "$RUNNER_TEMP/mtl5" sparse-checkout set examples
+          test -d "$RUNNER_TEMP/mtl5/examples"
+          echo "MTL5_SOURCE_DIR=$RUNNER_TEMP/mtl5" >> "$GITHUB_ENV"
       # This includes tests/test_applications.py, which runs every script under
       # applications/ and checks the lines that carry its result (#259). This
       # is the lane with every optional dependency they need (pandas,
