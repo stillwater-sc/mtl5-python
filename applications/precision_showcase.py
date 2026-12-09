@@ -13,9 +13,10 @@ classical numerical analysis stress tests:
      the format's precision near the sum's magnitude.
 
 Both tests run at f32, f64, posit32, and posit64 and report the relative
-error against an arbitrary-precision (mpmath) reference. Without mpmath the
-references fall back to x = ones and a long-double sum, which are less
-exact: the Hilbert errors then include the rounding of H and b to double.
+error against an exact reference. The Hilbert reference is the exact
+solution of the system as given, solved in rational arithmetic
+(fractions.Fraction, standard library). The harmonic reference is an
+mpmath sum, falling back to a long-double sum if mpmath is not installed.
 
 Every sum is sequential, one term at a time, in every format: `np.cumsum`
 accumulates in the array's dtype, and `mtl5.dot` against a ones vector
@@ -28,6 +29,7 @@ Usage:
 """
 
 import argparse
+from fractions import Fraction
 
 import numpy as np
 
@@ -43,16 +45,28 @@ def hilbert_matrix(n: int) -> np.ndarray:
 
 def reference_solution(H: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The exact solution of the system every method is given: H and b as
-    rounded to double. That is not ones(n): with κ(H) ≈ 1.5e10 at n = 8, the
-    rounding of H and b moves the solution by about 7e-8, which would swamp
-    the posit64 error (about 7e-10) if it were measured against ones."""
-    try:
-        import mpmath
-    except ImportError:
-        return np.ones(H.shape[0])  # includes the rounding of H and b
-    mpmath.mp.dps = 100  # 100 decimal digits; every double is exact
-    x = mpmath.lu_solve(mpmath.matrix(H.tolist()), mpmath.matrix(b.tolist()))
-    return np.array([float(x[i]) for i in range(H.shape[0])])
+    rounded to double, solved by Gaussian elimination in rational arithmetic.
+
+    That is not ones(n). With κ(H) ≈ 1.5e10 at n = 8, the rounding of H and b
+    moves the solution by 7.0e-8 relative to ones (1.35e-7 in the largest
+    component), which would swamp the posit64 error (about 7e-10) if it were
+    measured against ones. Every double is an exact Fraction, so the result
+    is exact until the final rounding to double.
+    """
+    n = H.shape[0]
+    rows = [[Fraction(float(v)) for v in H[i]] + [Fraction(float(b[i]))] for i in range(n)]
+    for k in range(n):
+        pivot = next(i for i in range(k, n) if rows[i][k] != 0)  # exact: any nonzero pivot
+        rows[k], rows[pivot] = rows[pivot], rows[k]
+        for i in range(k + 1, n):
+            f = rows[i][k] / rows[k][k]
+            if f:
+                for j in range(k, n + 1):
+                    rows[i][j] -= f * rows[k][j]
+    x = [Fraction(0)] * n
+    for i in range(n - 1, -1, -1):
+        x[i] = (rows[i][n] - sum(rows[i][j] * x[j] for j in range(i + 1, n))) / rows[i][i]
+    return np.array([float(v) for v in x])
 
 
 def hilbert_solve_test(n: int) -> None:

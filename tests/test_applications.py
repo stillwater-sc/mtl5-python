@@ -26,8 +26,9 @@ import pytest
 APPS = Path(__file__).resolve().parent.parent / "applications"
 
 
-def run(script: str, *args: str, cwd: Path, expect: int = 0) -> str:
+def run(script: str, *args: str, cwd: Path, expect: int = 0, env_extra: dict | None = None) -> str:
     env = dict(os.environ)
+    env.update(env_extra or {})
     # The scripts print α, ₂ and κ: without this, a Windows child writing to
     # a pipe uses the ANSI code page and raises UnicodeEncodeError.
     env["PYTHONIOENCODING"] = "utf-8"
@@ -109,12 +110,25 @@ class TestPrecisionShowcase:
         p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < f64_rel
 
-    def test_the_hilbert_reference_is_the_rounded_system(self, tmp_path):
+    @pytest.mark.parametrize("mpmath", ["available", "blocked"])
+    def test_the_hilbert_reference_is_the_rounded_system(self, mpmath, tmp_path):
         # #259: measured against x = ones, posit64's error (7.0e-08) was
         # mostly the rounding of H and b to double (7.0e-08 on its own).
         # Against the rounded system's exact solution it is about 7.4e-10.
-        pytest.importorskip("mpmath")
-        out = section(run("precision_showcase.py", cwd=tmp_path), "Hilbert Matrix")
+        # CodeRabbit on #261: without mpmath the reference fell back to ones,
+        # so it must not depend on mpmath; "blocked" shadows it with a module
+        # whose import fails, the path CI's lanes without mpmath take.
+        env_extra = None
+        if mpmath == "blocked":
+            stub = tmp_path / "stub"
+            stub.mkdir()
+            (stub / "mpmath.py").write_text("raise ImportError('blocked by the test')\n")
+            env_extra = {
+                "PYTHONPATH": os.pathsep.join([str(stub), os.environ.get("PYTHONPATH", "")])
+            }
+        out = section(
+            run("precision_showcase.py", cwd=tmp_path, env_extra=env_extra), "Hilbert Matrix"
+        )
         p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < 1e-8
 
