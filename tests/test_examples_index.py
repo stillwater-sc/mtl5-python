@@ -63,17 +63,20 @@ def index_text() -> str:
     return INDEX.read_text(encoding="utf-8")
 
 
+def table_span(lines: list[str], header: str) -> range:
+    """The line numbers of the body rows of the Markdown table under ``header``."""
+    start = lines.index(header)
+    assert lines[start + 1].startswith("| ---"), f"no separator under {header!r}"
+    end = start + 2
+    while end < len(lines) and lines[end].startswith("|"):
+        end += 1
+    return range(start + 2, end)
+
+
 def table_lines(text: str, header: str) -> list[str]:
     """The body rows of the Markdown table under ``header``."""
     lines = text.splitlines()
-    start = lines.index(header)
-    assert lines[start + 1].startswith("| ---"), f"no separator under {header!r}"
-    body = []
-    for line in lines[start + 2 :]:
-        if not line.startswith("|"):
-            break
-        body.append(line)
-    return body
+    return [lines[i] for i in table_span(lines, header)]
 
 
 def parse_rows(lines: list[str]) -> list[str]:
@@ -95,8 +98,9 @@ def rows_outside_the_table(text: str) -> list[str]:
     """Example rows that are not in the table under TABLE_HEADER, which every
     check reads: a second table, or a row after a break in the first, would be
     skipped by all of them."""
-    table = set(table_lines(text, TABLE_HEADER))
-    return [line for line in text.splitlines() if ROW_START.match(line) and line not in table]
+    lines = text.splitlines()
+    table = table_span(lines, TABLE_HEADER)
+    return [line for i, line in enumerate(lines) if ROW_START.match(line) and i not in table]
 
 
 def notebook(path: Path) -> dict:
@@ -188,6 +192,13 @@ def test_a_row_after_the_table_is_found():
     text = f"{TABLE_HEADER}\n| --- | --- |\n{row}\n\nProse.\n\n{later}\n"
     assert table_lines(text, TABLE_HEADER) == [row]
     assert rows_outside_the_table(text) == [later]
+
+
+def test_a_copy_of_a_table_row_after_the_table_is_found():
+    # By position, not text: a row identical to one in the table is still outside it.
+    row = "| [`a/b.cpp`](https://github.com/x) | here |"
+    text = f"{TABLE_HEADER}\n| --- | --- |\n{row}\n\nProse.\n\n{row}\n"
+    assert rows_outside_the_table(text) == [row]
 
 
 def readme_rows() -> list[str]:
