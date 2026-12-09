@@ -57,7 +57,7 @@ documentation site publishes them.
 | 3 | Element types and Universal interop | `python/src/`: `mtl5_types.hpp`, `mtl5_accurate.cpp`; `mtl5/_universal_interop.py`, `mtl5/pandas_ext.py` | `tests/test_universal*.py tests/test_extended_number_types.py tests/test_pandas_ext.py tests/test_accurate_sum_dot.py` |
 | 4 | Benchmark analysis | `mtl5/bench/`, `benchmarks/*.py` | `tests/test_bench_*.py tests/test_benchmark*.py` |
 | 5 | Properties, generators, plots, I/O, tensors | `python/src/`: `mtl5_generators.cpp`, `mtl5_io.cpp`, `mtl5_tensor.cpp`; `mtl5/properties.py`, `mtl5/plot.py`, `mtl5/io.py`, `mtl5/tensor.py` | `tests/test_properties.py tests/test_generators.py tests/test_plot.py tests/test_io.py tests/test_tensor.py` |
-| 6 | Notebooks and examples | `notebooks/*.ipynb`, `notebooks/examples/`, `applications/*.py` | `tests/test_notebooks.py tests/test_examples_index.py` |
+| 6 | Notebooks and examples | `notebooks/*.ipynb`, `notebooks/examples/`, `applications/*.py` | `tests/test_notebooks.py tests/test_examples_index.py tests/test_applications.py` |
 
 Run an area's tests with `pytest <selection>`. Every file under `tests/` is
 in exactly one area.

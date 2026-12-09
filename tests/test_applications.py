@@ -1,0 +1,215 @@
+"""The Python applications under applications/ run, and say what is true.
+
+CI's ecosystem lane runs each script, but it checks only the exit status, and
+the scripts printed misleading results with status 0 (#259): a table that
+compared a pairwise float32 sum with a sequential posit sum, "Did not
+converge" after converging, zero-force truss members labelled "Compress.".
+These tests run each script in a child process and check the lines that
+carry its conclusion, on every platform the test suite runs on.
+
+Each runs from a temporary directory: the --plot branches write their PNG to
+the working directory, and from the repository root the source tree's
+`mtl5/` would shadow an installed package.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+APPS = Path(__file__).resolve().parent.parent / "applications"
+
+
+def run(script: str, *args: str, cwd: Path, expect: int = 0, env_extra: dict | None = None) -> str:
+    env = dict(os.environ)
+    env.update(env_extra or {})
+    # The scripts print α, ₂ and κ: without this, a Windows child writing to
+    # a pipe uses the ANSI code page and raises UnicodeEncodeError.
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["MPLBACKEND"] = "Agg"  # plt.show() is then a no-op
+    proc = subprocess.run(
+        [sys.executable, str(APPS / script), *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert proc.returncode == expect, (
+        f"{script} {' '.join(args)} exited {proc.returncode}, expected {expect}:\n"
+        f"{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}"
+    )
+    return proc.stdout
+
+
+_FLOAT = re.compile(r"[-+]?(?:\d+\.\d+(?:e[-+]?\d+)?|nan|inf)", re.IGNORECASE)
+
+
+def table_row(out: str, name: str, count: int) -> list[float]:
+    """The `count` decimal numbers on the first line that starts with `name`.
+
+    nan and inf are parsed, not skipped: a row of nan would otherwise yield
+    no numbers, and a check that they are all finite would pass vacuously.
+    Integer fields (a bit width) are not matched.
+    """
+    m = re.search(rf"^\s*{re.escape(name)}\s+(.*)$", out, re.MULTILINE)
+    assert m, f"no row for {name!r} in:\n{out}"
+    values = [float(v) for v in _FLOAT.findall(m.group(1))]
+    assert len(values) == count, f"row {name!r}: expected {count} numbers, got {m.group(0)!r}"
+    return values
+
+
+def section(out: str, title: str) -> str:
+    start = out.index(title)
+    end = out.find("\n\n\n", start)
+    return out[start:] if end < 0 else out[start:end]
+
+
+class TestTableRow:
+    def test_a_nonfinite_row_is_parsed_not_dropped(self):
+        # CodeRabbit on #261: the number pattern skipped nan, so a row of nan
+        # parsed as [] and all(math.isfinite(v) for v in []) passed.
+        out = "  f32             32             nan             inf        1.00x\n"
+        values = table_row(out, "f32", 3)
+        assert math.isnan(values[0]) and math.isinf(values[1])
+        with pytest.raises(AssertionError, match="expected 4 numbers"):
+            table_row(out, "f32", 4)
+
+
+class TestPrecisionShowcase:
+    def test_the_harmonic_sums_are_compared_in_the_same_order(self, tmp_path):
+        # #259: f32 was summed pairwise (np.sum) and the posits sequentially,
+        # so posit32 (2.5e-08) looked worse than float32 (5.4e-09). Summed
+        # sequentially like the posits, float32's error is 5.8e-05.
+        out = section(run("precision_showcase.py", cwd=tmp_path), "Harmonic Series")
+        f32_fwd, f32_bwd = table_row(out, "f32", 2)
+        p32_fwd, _ = table_row(out, "posit32", 2)
+        assert p32_fwd < f32_fwd / 100
+        # Backward summation is the more accurate order for float32.
+        assert f32_bwd < f32_fwd
+
+    def test_the_observations_follow_the_run(self, tmp_path):
+        # CodeRabbit on #261: with --harmonic-terms 2 every format sums 1 + 0.5
+        # exactly, yet the closing remarks said posit32 was far more accurate.
+        short = run("precision_showcase.py", "--harmonic-terms", "2", cwd=tmp_path)
+        assert "more\n  accurate than float32's here" not in short
+        assert "no more accurate" in short
+        full = run("precision_showcase.py", cwd=tmp_path)
+        assert re.search(r"forward harmonic sum is \d+x more", full)
+
+    def test_posit64_beats_f64_on_the_hilbert_solve(self, tmp_path):
+        out = section(run("precision_showcase.py", cwd=tmp_path), "Hilbert Matrix")
+        f64_rel, _ = table_row(out, "f64", 2)
+        p64_rel, _ = table_row(out, "posit64", 2)
+        assert p64_rel < f64_rel
+
+    @pytest.mark.parametrize("mpmath", ["available", "blocked"])
+    def test_the_hilbert_reference_is_the_rounded_system(self, mpmath, tmp_path):
+        # #259: measured against x = ones, posit64's error (7.0e-08) was
+        # mostly the rounding of H and b to double (7.0e-08 on its own).
+        # Against the rounded system's exact solution it is about 7.4e-10.
+        # CodeRabbit on #261: without mpmath the reference fell back to ones,
+        # so it must not depend on mpmath; "blocked" shadows it with a module
+        # whose import fails, the path CI's lanes without mpmath take.
+        env_extra = None
+        if mpmath == "blocked":
+            stub = tmp_path / "stub"
+            stub.mkdir()
+            (stub / "mpmath.py").write_text("raise ImportError('blocked by the test')\n")
+            env_extra = {
+                "PYTHONPATH": os.pathsep.join([str(stub), os.environ.get("PYTHONPATH", "")])
+            }
+        out = section(
+            run("precision_showcase.py", cwd=tmp_path, env_extra=env_extra), "Hilbert Matrix"
+        )
+        p64_rel, _ = table_row(out, "posit64", 2)
+        assert p64_rel < 1e-8
+
+
+class TestIterativeRefinement:
+    def test_converging_on_the_last_allowed_step_is_converged(self, tmp_path):
+        # #259: with the test at the top of the loop, meeting tol on step
+        # max_iter printed "Did not converge after 3 iterations (... = 0.00e+00)".
+        out = run("iterative_refinement.py", "--max-iter", "3", cwd=tmp_path)
+        assert "Converged after 3 refinement steps." in out
+        assert "Did not converge" not in out
+
+    def test_not_converging_exits_nonzero(self, tmp_path):
+        out = run("iterative_refinement.py", "--max-iter", "2", cwd=tmp_path, expect=1)
+        assert "Did not converge after 2 iterations" in out
+
+    def test_an_initial_solve_that_meets_tol_needs_no_steps(self, tmp_path):
+        # A 2x2 diagonally dominant system: the fp16 solve is already exact.
+        out = run("iterative_refinement.py", "--size", "2", "--max-iter", "0", cwd=tmp_path)
+        assert "Converged after 0 refinement steps." in out
+
+    def test_refinement_reaches_f64_accuracy(self, tmp_path):
+        out = run("iterative_refinement.py", cwd=tmp_path)
+        assert "Refinement recovered full f64 machine precision from fp16." in out
+
+
+class TestTruss:
+    def test_zero_force_members_are_labelled_zero(self, tmp_path):
+        # #259: members 1-6 and 6-3 carry no load, and printed as
+        # "0.000 Compress." and "-0.000 Compress.".
+        out = run("truss_analysis_2d.py", cwd=tmp_path)
+        assert "8 nodes, 14 members" in out
+        zero = [line for line in out.splitlines() if line.rstrip().endswith("Zero")]
+        assert len(zero) == 2, out
+        assert "-0.000" not in out
+        assert not re.search(r"\s0\.000\s.*(Tension|Compress)", out)
+
+
+class TestQuantizedInference:
+    def test_every_listed_type_is_evaluated_and_finite(self, tmp_path):
+        # #259: lns16 and lns32 were listed as available but never evaluated.
+        out = section(run("quantized_inference.py", cwd=tmp_path), "Inference Accuracy")
+        for name in ("f32", "f64", "posit32", "posit16", "posit8", "fixpnt16", "fixpnt8"):
+            assert all(math.isfinite(v) for v in table_row(out, name, 3)), name
+        for name in ("lns32", "lns16"):
+            rmse = table_row(out, name, 3)[0]
+            assert math.isfinite(rmse) and rmse < 0.1, (name, rmse)
+
+
+class TestHeatEquation:
+    def test_the_rod_cools(self, tmp_path):
+        out = run("heat_equation_1d.py", cwd=tmp_path)
+        m = re.search(r"Max temperature: (\S+) \(started at (\S+)\)", out)
+        assert m, out
+        assert 0 < float(m.group(1)) < float(m.group(2))
+
+
+class TestPandasSensorAnalysis:
+    def test_groupby_runs_on_the_posit16_columns(self, tmp_path):
+        # #259: the columns were converted to float64 before groupby, so the
+        # claim that groupby works on the ExtensionDtype was never exercised.
+        pytest.importorskip("pandas")
+        out = run("pandas_sensor_analysis.py", cwd=tmp_path)
+        assert "aggregate dtypes: ['posit16']" in out
+
+
+class TestSklearnPipeline:
+    def test_runs(self, tmp_path):
+        pytest.importorskip("sklearn")
+        run("sklearn_pipeline.py", cwd=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("script", "png"),
+    [
+        ("heat_equation_1d.py", "heat_equation_1d.png"),
+        ("iterative_refinement.py", "iterative_refinement.png"),
+        ("truss_analysis_2d.py", "truss_analysis_2d.png"),
+    ],
+)
+def test_the_plot_branch_writes_its_figure(script, png, tmp_path):
+    pytest.importorskip("matplotlib")
+    run(script, "--plot", cwd=tmp_path)
+    assert (tmp_path / png).stat().st_size > 0

@@ -4,11 +4,15 @@
 Demonstrates MTL5's multi-precision capabilities by solving a linear system
 using iterative refinement:
 
-    1. Factorize and solve in fp16 (low precision, fast)
+    1. Factorize A once in fp16 (low precision, fast), and solve
     2. Compute residual r = b - Ax in f64 (high precision)
-    3. Solve correction Ae = r in fp16
+    3. Solve correction Ae = r in fp16, reusing the factors
     4. Update x += e
     5. Repeat until convergence
+
+The O(n^3) factorization runs once; each refinement step costs only the
+O(n^2) triangular solves. The script exits with status 1 if refinement does
+not reach the tolerance within --max-iter steps.
 
 This is the core algorithm motivating Stillwater's KPU hardware: the
 factorization and triangular solves run on energy-efficient fp16 hardware,
@@ -19,6 +23,7 @@ Usage:
 """
 
 import argparse
+import sys
 
 import numpy as np
 
@@ -44,18 +49,22 @@ def iterative_refinement(
     b: np.ndarray,
     max_iter: int = 20,
     tol: float = 1e-10,
-) -> tuple[np.ndarray, list[float]]:
+) -> tuple[np.ndarray, list[float], bool]:
     """Solve Ax = b using iterative refinement with fp16 factorization.
 
     The algorithm:
-        1. x₀ = solve_fp16(A, b)         — initial solve in fp16
-        2. for k = 1, 2, ...:
-             r  = b - A @ x              — residual in f64
-             e  = solve_fp16(A, r)        — correction in fp16
+        0. LU = lu_fp16(A)               — factor once in fp16
+        1. x₀ = LU.solve(b)              — initial solve in fp16
+        2. while ||r|| / ||b|| >= tol and k < max_iter:
+             e  = LU.solve(r)            — correction in fp16
              x  = x + e                  — update in f64
-             if ||r|| / ||b|| < tol: break
+             r  = b - A @ x              — residual in f64
 
-    Returns (x, residual_history).
+    The tolerance is checked after every step, so a solve that meets it on
+    the last allowed step (or the initial solve, with max_iter = 0) counts
+    as converged.
+
+    Returns (x, residual_history, converged).
     """
     n = len(b)
     norm_b = mtl5.norm(b)
@@ -73,8 +82,12 @@ def iterative_refinement(
     print(f"  b_fp16: dtype={b_fp16.dtype}, size={len(b_fp16)}")
     print()
 
+    # Step 0: factor once. mtl5.solve(A_fp16, ...) would re-run the O(n^3)
+    # fp16 factorization on every call; the factor object keeps it.
+    lu_fp16 = mtl5.lu(A_fp16)
+
     # Step 1: Initial solve in fp16
-    x_fp16 = mtl5.solve(A_fp16, b_fp16)
+    x_fp16 = lu_fp16.solve(b_fp16)
 
     # Convert to f64 for the refinement loop
     x = np.array(x_fp16.to_list())
@@ -89,14 +102,13 @@ def iterative_refinement(
     print(f"  {'init':>4s}  {rel_res:14.6e}  {'—':>14s}  {'fp16 solve':>10s}")
 
     # Step 2: Iterative refinement loop
-    for iteration in range(1, max_iter + 1):
-        if rel_res < tol:
-            print(f"\n  Converged after {iteration - 1} refinement steps.")
-            break
+    iteration = 0
+    while rel_res >= tol and iteration < max_iter:
+        iteration += 1
 
         # Solve the correction equation in fp16: A·e ≈ r
         r_fp16 = mtl5.vector_fp16(r)
-        e_fp16 = mtl5.solve(A_fp16, r_fp16)
+        e_fp16 = lu_fp16.solve(r_fp16)
         e = np.array(e_fp16.to_list())
 
         norm_e = np.linalg.norm(e)
@@ -111,10 +123,14 @@ def iterative_refinement(
 
         status = "converged" if rel_res < tol else "refining"
         print(f"  {iteration:4d}  {rel_res:14.6e}  {norm_e:14.6e}  {status:>10s}")
+
+    converged = rel_res < tol
+    if converged:
+        print(f"\n  Converged after {iteration} refinement steps.")
     else:
         print(f"\n  Did not converge after {max_iter} iterations (||r||/||b|| = {rel_res:.2e})")
 
-    return x, residual_history
+    return x, residual_history, converged
 
 
 def compare_with_full_precision(A: np.ndarray, b: np.ndarray, x_refined: np.ndarray):
@@ -187,7 +203,7 @@ def main():
 
     print("Phase 1: Iterative Refinement")
     print("=" * 60)
-    x_refined, residuals = iterative_refinement(A, b, max_iter=args.max_iter)
+    x_refined, residuals, converged = iterative_refinement(A, b, max_iter=args.max_iter)
 
     print()
     print("Phase 2: Accuracy Comparison")
@@ -213,6 +229,9 @@ def main():
             plt.show()
         except ImportError:
             print("\nmatplotlib not installed — skipping plot")
+
+    if not converged:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

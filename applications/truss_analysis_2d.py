@@ -126,7 +126,7 @@ def compute_member_forces(
 
 
 def warren_bridge_truss() -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int], float, float]:
-    """Define a Warren bridge truss with 9 nodes and 15 members.
+    """Define a Warren bridge truss with 8 nodes and 14 members.
 
     Geometry:
         Bottom chord: nodes 0-1-2-3-4 (y=0)
@@ -268,11 +268,18 @@ def main():
     print("Member Forces and Stresses:")
     print(f"  {'Elem':>4s}  {'Nodes':>7s}  {'Force[kN]':>10s}  {'Stress[MPa]':>12s}  {'Type':>8s}")
     print(f"  {'----':>4s}  {'-----':>7s}  {'---------':>10s}  {'-----------':>12s}  {'----':>8s}")
+    # A zero-force member computes as a few ulps either side of 0; call it
+    # zero rather than giving rounding noise a sign.
+    zero_tol = 1e-9 * np.max(np.abs(forces))
     for idx in range(n_elements):
         i, j = int(elements[idx, 0]), int(elements[idx, 1])
         f_kn = forces[idx] / 1000
         s_mpa = stresses[idx] / 1e6
-        typ = "Tension" if forces[idx] > 0 else "Compress."
+        if abs(forces[idx]) <= zero_tol:
+            typ = "Zero"
+            f_kn = s_mpa = 0.0  # no "-0.000"
+        else:
+            typ = "Tension" if forces[idx] > 0 else "Compress."
         print(f"  {idx:4d}  {i:3d}-{j:<3d}  {f_kn:10.3f}  {s_mpa:12.2f}  {typ:>10s}")
 
     max_stress = np.max(np.abs(stresses))
