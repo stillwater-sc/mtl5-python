@@ -37,8 +37,12 @@ LINK = re.compile(
 )
 ROW = re.compile(r"^\| \[`([^`]+\.cpp)`\]\(https://github\.com/[^)]*\) \| .+ \|$")
 TABLE_HEADER = "| MTL5 example | Here |"
-# A Markdown link's target, and the first column of the README's tables.
-MD_LINK = re.compile(r"\]\(([^)\s]+)\)")
+# Any line that names an MTL5 example the way a table row does.
+ROW_START = re.compile(r"^\s*\|\s*\[`[^`]*\.cpp`\]")
+# A Markdown link's target, with an optional "title", and a reference-style
+# link's definition ([name]: target).
+MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)")
+MD_REF = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?", re.MULTILINE)
 README_ROW = re.compile(r"^\| `([^`]+\.ipynb)` \|", re.MULTILINE)
 
 
@@ -82,6 +86,14 @@ def parse_rows(lines: list[str]) -> list[str]:
 
 def index_rows() -> list[str]:
     return parse_rows(table_lines(index_text(), TABLE_HEADER))
+
+
+def rows_outside_the_table(text: str) -> list[str]:
+    """Example rows that are not in the table under TABLE_HEADER, which every
+    check reads: a second table, or a row after a break in the first, would be
+    skipped by all of them."""
+    table = set(table_lines(text, TABLE_HEADER))
+    return [line for line in text.splitlines() if ROW_START.match(line) and line not in table]
 
 
 def notebook(path: Path) -> dict:
@@ -163,6 +175,18 @@ def test_every_index_table_row_is_parsed():
     assert len(index_rows()) == len(lines) > 0
 
 
+def test_no_example_row_lies_outside_the_table():
+    assert rows_outside_the_table(index_text()) == []
+
+
+def test_a_row_after_the_table_is_found():
+    row = "| [`a/b.cpp`](https://github.com/x) | here |"
+    later = "| [`c/d.cpp`](https://github.com/x) | there |"
+    text = f"{TABLE_HEADER}\n| --- | --- |\n{row}\n\nProse.\n\n{later}\n"
+    assert table_lines(text, TABLE_HEADER) == [row]
+    assert rows_outside_the_table(text) == [later]
+
+
 def readme_rows() -> list[str]:
     return README_ROW.findall(README.read_text(encoding="utf-8"))
 
@@ -178,13 +202,19 @@ def test_readme_lists_every_notebook_once():
 
 def relative_links(text: str) -> list[str]:
     """Markdown link targets that are paths, without their #fragment."""
-    targets = (t.split("#", 1)[0] for t in MD_LINK.findall(text))
+    found = [*MD_LINK.findall(text), *MD_REF.findall(text)]
+    targets = (t.split("#", 1)[0] for t in found)
     return [t for t in targets if t and not re.match(r"[a-z][a-z0-9+.-]*:", t)]
 
 
 def test_relative_links_ignore_urls_and_fragments():
     text = "[a](x.ipynb) [b](https://e.org/y) [c](#top) [d](../z.md#s) [e](mailto:m)"
     assert relative_links(text) == ["x.ipynb", "../z.md"]
+
+
+def test_relative_links_include_titled_and_reference_links():
+    text = '[a](x.ipynb "A title") [b](<y.md>)\n\n[c]: z.ipynb\n   [d]: https://e.org/w\n'
+    assert relative_links(text) == ["x.ipynb", "y.md", "z.ipynb"]
 
 
 def markdown_of(path: Path) -> str:

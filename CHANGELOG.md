@@ -1273,9 +1273,10 @@ against, and semantic-release manages only the **patch** component.
     preconditioners are Part 4 of `solve_three_ways.cpp`, not Part 3.
   - **Tests:** `notebooks/README.md` lists every notebook (it missed
     `vendor_gap` and `sparse_vector`), and `tests/test_examples_index.py`
-    checks that, fails on an index row it can't parse instead of dropping
-    it, and checks every relative link in the index, the README and the
-    notebooks. `tests/test_notebooks.py` runs the notebooks on the committed
+    checks that. It fails on an index row it can't parse, or one outside
+    the table, instead of dropping it, and checks the relative links in the
+    index, the README and the notebooks' Markdown: inline links, with or
+    without a title, and reference-style definitions. `tests/test_notebooks.py` runs the notebooks on the committed
     sample whatever the shell sets, and on a full checkout when
     `MTL5_BENCH_DATA` is set. CI's ecosystem lane checks out MTL5's
     `examples/` at the fetched tag, so the index is compared with it.
