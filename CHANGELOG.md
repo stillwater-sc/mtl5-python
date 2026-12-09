@@ -995,11 +995,16 @@ against, and semantic-release manages only the **patch** component.
     platform and checks the lines that carry its result. CI's
     exit-status-only application step is removed.
 - **`tensor.is_symmetric` / `is_antisymmetric` with a `tol` beyond float32's
-  range** on a float32 tensor (#254, from the QA sweep in #253). The `tol` was
-  cast straight to `float`, which is undefined behaviour for 1e300; such a
-  `tol` now becomes infinity. Tensor indexing also takes a plain `int` without
+  range** on a float32 tensor (#254, from the QA sweep in #253). Such a `tol`
+  now becomes infinity, so the result no longer depends on how the compiler
+  converts an out-of-range `double` to `float`. That is hardening: under IEC
+  559 the old direct cast gave infinity too, and neither GCC's nor Clang's
+  `-fsanitize=float-cast-overflow` flags it (#260 corrects the earlier claim
+  of undefined behaviour). Tensor indexing also takes a plain `int` without
   the bool checks, and identifies NumPy's bool by its type object instead of
-  comparing type names on every axis.
+  comparing type names on every axis. That type object is cached only when it
+  is a type, so a stub `numpy` in `sys.modules` at the first index cannot make
+  the real `np.bool_` index as component 1 later (#260).
 - **Binding follow-ups from the QA sweep in #245** (#248, #251).
   - **`mm_write` with a multi-line comment** gives each line its own `% `.
     MTL5 writes one `% ` before the whole comment, so the file's second
