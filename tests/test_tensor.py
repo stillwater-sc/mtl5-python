@@ -123,13 +123,15 @@ class TestContainer:
         ["None", "_stub_with(bool_=1)", "_stub_with()"],
         ids=["numpy-blocked", "stub-bool_-not-a-type", "stub-without-bool_"],
     )
-    def test_numpy_bool_is_refused_whatever_numpy_was_at_the_first_index(self, stand_in):
+    def test_numpy_bool_is_refused_whatever_numpy_was_at_the_first_index(self, stand_in, tmp_path):
         # #260: the binding looks numpy.bool_ up in sys.modules at the first
         # index that is not a plain int, and caches it. Without NumPy there it
         # must retry later; a stand-in whose bool_ is not a type must not be
         # cached, or np.bool_(True) would index as component 1. `import mtl5`
         # imports NumPy, so the stand-in replaces it in sys.modules. A fresh
-        # process, so the cache starts empty.
+        # process, so the cache starts empty. It runs in tmp_path: `-c` puts the
+        # working directory first on sys.path, and the repository's source
+        # mtl5/ has no compiled extension when the package is installed.
         code = textwrap.dedent(f"""
             import enum, sys, types
             import numpy as np
@@ -165,7 +167,9 @@ class TestContainer:
                     raise AssertionError(f"t[{{key!r}}] indexed")
             print("ok")
         """)
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        r = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path
+        )
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "ok"
 
