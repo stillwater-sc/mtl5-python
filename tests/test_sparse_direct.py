@@ -726,6 +726,18 @@ class TestRefactorWithAChangedPattern:
             fac.refactor(ms.from_scipy(B.tocsr()))
         np.testing.assert_allclose(fac.solve(b).to_numpy(), before, rtol=1e-14)
 
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_new_entry_inside_the_fill_is_factored(self, kind):
+        """With the natural ordering, eliminating row 0 of this matrix fills
+        (1, 2), so an entry there fits the factor and needs no new analysis."""
+        A = np.array([[4.0, 1.0, 1.0], [1.0, 4.0, 0.0], [1.0, 0.0, 4.0]])
+        B = A.copy()
+        B[1, 2] = B[2, 1] = 0.25
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering="natural")
+        fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+        b = np.array([1.0, 2.0, 3.0])
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), np.linalg.solve(B, b), rtol=1e-13)
+
     @pytest.mark.parametrize(
         "kind, breaks",
         [
@@ -738,11 +750,16 @@ class TestRefactorWithAChangedPattern:
     def test_a_failed_refactor_leaves_the_factor_usable(self, kind, breaks, system):
         """The strong guarantee TestRefactor pins for splu, for the others."""
         A, xt, b = system
-        M = A.copy()
+        M = A.tocsr(copy=True)
         if breaks == "negate":
             M.data = -M.data  # same pattern, negative definite
         else:
-            M.data[M.indptr[0] : M.indptr[1]] = 0.0  # same pattern, singular
+            # Same pattern, singular: row 0 and column 0 zeroed. Zeroing only
+            # the row would leave the symmetric factorizations, which read the
+            # lower triangle, a nonsingular matrix with a zero (0, 0) entry,
+            # whose failure would depend on the ordering.
+            M.data[M.indptr[0] : M.indptr[1]] = 0.0
+            M.data[M.indices == 0] = 0.0
         fac = getattr(ms, kind)(A)
         before = fac.solve(b).to_numpy()
         with pytest.raises(RuntimeError):

@@ -360,10 +360,12 @@ T checked_perturb(double p, const char* who) {
 }
 
 /// Run a Cholesky or LDL^T numeric factorization against a stored symbolic
-/// analysis. MTL5 reports an entry outside the analyzed pattern as
-/// "column count underestimated", a RuntimeError; the LU refactors raise
+/// analysis. An entry of A outside the factor's pattern (L's, fill included)
+/// makes a column of L longer than the analysis predicted, which MTL5 reports
+/// as "column count underestimated", a RuntimeError; the LU refactors raise
 /// ValueError for the same mistake, naming the pattern. Give these the same
-/// type and an actionable message (#274).
+/// type and an actionable message (#274). An entry inside the fill fits, and
+/// is factored correctly.
 template <typename F>
 auto numeric_on_pattern(const char* who, F&& f) -> decltype(f()) {
     try {
@@ -372,8 +374,8 @@ auto numeric_on_pattern(const char* who, F&& f) -> decltype(f()) {
         if (std::string(e.what()).find("column count underestimated") == std::string::npos)
             throw;
         throw std::invalid_argument(
-            std::string(who) + ": A has an entry outside the sparsity pattern this "
-            "factorization was analyzed for; factor it afresh (" + e.what() + ")");
+            std::string(who) + ": A has an entry outside the factor's sparsity "
+            "pattern (L's, fill included); factor it afresh (" + e.what() + ")");
     }
 }
 

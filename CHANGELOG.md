@@ -29,8 +29,10 @@ against, and semantic-release manages only the **patch** component.
     doubled upper triangle on an 8 x 8 matrix, `amd`, `rcm` and `nd` each gave
     a third answer.
 - **`SparseCholesky.refactor` and `SparseLDLT.refactor` raise `ValueError`**
-  for a matrix with an entry outside the analyzed pattern (#274), as the LU
-  refactors do. They raised `RuntimeError("column count underestimated")`.
+  for a matrix with an entry outside the factor's pattern (#274), as the LU
+  refactors do. They raised `RuntimeError("column count underestimated")`. An
+  entry that falls inside the factor's fill is accepted, as before, and
+  factored correctly.
 
 - **`qr` and `lq` return the reduced factors by default** (#269), as NumPy's
   `qr` does. `mtl5.qr(A)` on an m x n matrix gives an m x n `.Q` with
