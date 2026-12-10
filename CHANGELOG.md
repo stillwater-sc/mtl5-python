@@ -2640,6 +2640,15 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.16 (2026-12-10)
+
+### Bug Fixes
+
+- **dense**: Read ger's x and y from a copy when they view A; aliasing, reduced-LQ and svd-tol tests
+  (#275) ([#277](https://github.com/stillwater-sc/mtl5-python/pull/277),
+  [`bd5dd75`](https://github.com/stillwater-sc/mtl5-python/commit/bd5dd751635c740dd42262f23118693aeb3f6102))
+
+
 ## v5.28.15 (2026-12-10)
 
 ### Bug Fixes
