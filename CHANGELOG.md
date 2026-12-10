@@ -2581,6 +2581,29 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.14 (2026-12-10)
+
+### Bug Fixes
+
+- **dense**: Syrk aliasing, zero-diagonal ValueError, reduced QR/LQ by default, thin svd, float32
+  svd ([#271](https://github.com/stillwater-sc/mtl5-python/pull/271),
+  [`c33155e`](https://github.com/stillwater-sc/mtl5-python/commit/c33155e1aa3037ad34c0a701e924be3e7db8a325))
+
+- **dense**: Syrk aliasing, zero-diagonal ValueError, reduced QR/LQ by default, thin svd, float32
+  svd (#269) ([#271](https://github.com/stillwater-sc/mtl5-python/pull/271),
+  [`c33155e`](https://github.com/stillwater-sc/mtl5-python/commit/c33155e1aa3037ad34c0a701e924be3e7db8a325))
+
+- **trsm**: Alpha = 0 zeroes B without reading A, as reference BLAS
+  ([#271](https://github.com/stillwater-sc/mtl5-python/pull/271),
+  [`c33155e`](https://github.com/stillwater-sc/mtl5-python/commit/c33155e1aa3037ad34c0a701e924be3e7db8a325))
+
+### Documentation
+
+- **svd**: A reconstruction formula that holds for full rectangular factors
+  ([#271](https://github.com/stillwater-sc/mtl5-python/pull/271),
+  [`c33155e`](https://github.com/stillwater-sc/mtl5-python/commit/c33155e1aa3037ad34c0a701e924be3e7db8a325))
+
+
 ## v5.28.13 (2026-12-10)
 
 ### Bug Fixes
