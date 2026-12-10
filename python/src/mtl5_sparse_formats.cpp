@@ -34,6 +34,7 @@
 // instead by `SparseMatrix.rmatvec`, which uses MTL5's `trans` view. See
 // mtl5_module.cpp.
 
+#include "mtl5_index.hpp"
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/pair.h>
@@ -74,6 +75,37 @@ nb::ndarray<nb::numpy, T, nb::ndim<2>> adopt_2d(T* p, std::size_t r, std::size_t
     std::size_t shape[2] = { r, c };
     nb::capsule owner(p, [](void* q) noexcept { delete[] static_cast<T*>(q); });
     return nb::ndarray<nb::numpy, T, nb::ndim<2>>(p, 2, shape, owner);
+}
+
+/// A row (axis 0) or column (axis 1) position of a matrix with n of them,
+/// under the shared index rule of mtl5_index.hpp.
+inline std::size_t axis_position(nb::handle h, std::size_t n, int axis) {
+    return mtl5py::py_index(h, n, "matrix indices must be integers", [n, axis] {
+        return "axis " + std::to_string(axis) + " with size " + std::to_string(n);
+    });
+}
+
+/// y = A^T x for COO and ELL, which have no transposed view for mtl::mult.
+/// One pass over the stored entries, scattering into y: the same work as the
+/// forward product, and no second copy of A. `x` has num_rows entries.
+template <typename T>
+mtl::vec::dense_vector<T> coo_rmatvec(const mtl::mat::coordinate2D<T>& A, const T* x) {
+    mtl::vec::dense_vector<T> y(A.num_cols(), T(0));
+    for (const auto& [r, c, v] : A.ref_entries()) y[c] += v * x[r];
+    return y;
+}
+
+template <typename T>
+mtl::vec::dense_vector<T> ell_rmatvec(const mtl::mat::ell_matrix<T>& A, const T* x) {
+    using ELL = mtl::mat::ell_matrix<T>;
+    mtl::vec::dense_vector<T> y(A.num_cols(), T(0));
+    const std::size_t w = A.max_width();
+    const auto& idx = A.ref_indices();
+    const auto& val = A.ref_data();
+    for (std::size_t r = 0; r < A.num_rows(); ++r)
+        for (std::size_t k = r * w; k < (r + 1) * w; ++k)
+            if (idx[k] != ELL::invalid) y[idx[k]] += val[k] * x[r];
+    return y;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,16 +303,18 @@ void register_coo(nb::module_& m) {
                      "Whether the triplets are in row-major order")
         .def("sort", [](COO& A) { nogil guard; A.sort(); },
              "Sort the triplets into row-major order, in place")
-        .def("insert", [](COO& A, std::size_t r, std::size_t c, T v) {
-            if (r >= A.num_rows() || c >= A.num_cols())
-                throw nb::index_error();
+        .def("insert", [](COO& A, nb::handle row, nb::handle col, T v) {
+            // The shared index rule (mtl5_index.hpp): negative indices count
+            // from the end, bools are refused, and an IndexError names the
+            // index and the axis (#274).
+            const std::size_t r = axis_position(row, A.num_rows(), 0);
+            const std::size_t c = axis_position(col, A.num_cols(), 1);
             A.insert(static_cast<size_type>(r), static_cast<size_type>(c), v);
         }, "row"_a, "col"_a, "value"_a,
            "Append a triplet. A repeated (row, col) accumulates rather than "
            "overwrites, matching scipy.sparse.coo_matrix.")
-        .def("__getitem__", [](const COO& A, std::pair<std::size_t, std::size_t> idx) -> T {
-            if (idx.first >= A.num_rows() || idx.second >= A.num_cols())
-                throw nb::index_error();
+        .def("__getitem__", [](const COO& A, nb::handle key) -> T {
+            const auto idx = mtl5py::matrix_index(key, A.num_rows(), A.num_cols());
             // O(nnz) -- COO has no index. Fine for a spot check, wrong for a
             // loop; convert to CSR first if you are reading many elements.
             return A(idx.first, idx.second);
@@ -326,6 +360,30 @@ void register_coo(nb::module_& m) {
                 mtl::vec::dense_vector<T> x(n);
                 for (std::size_t i = 0; i < n; ++i) x[i] = xp[i];
                 mtl::mult(A, x, y);
+            }
+            return VV(std::move(y));
+        }, "x"_a)
+        // Transpose products, so that a LinearOperator over this format has
+        // an rmatvec, as CSR's has (#274).
+        .def("rmatvec", [](const COO& A, const VV& x) {
+            if (A.num_rows() != x.vec.size())
+                throw std::invalid_argument("rmatvec: A.num_rows must equal len(x)");
+            mtl::vec::dense_vector<T> y;
+            {
+                nogil guard;
+                y = coo_rmatvec(A, x.vec.data());
+            }
+            return VV(std::move(y));
+        }, "x"_a, "Transpose product: y = A.T @ x")
+        .def("rmatvec", [](const COO& A,
+                           nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu> x_np) {
+            if (A.num_rows() != x_np.shape(0))
+                throw std::invalid_argument("rmatvec: A.num_rows must equal len(x)");
+            const T* xp = x_np.data();
+            mtl::vec::dense_vector<T> y;
+            {
+                nogil guard;
+                y = coo_rmatvec(A, xp);
             }
             return VV(std::move(y));
         }, "x"_a)
@@ -394,9 +452,8 @@ void register_ell(nb::module_& m) {
         }, "Fraction of stored slots that are padding. Near 0 means the rows "
            "are uniform and ELL is a good fit; near 1 means one long row is "
            "forcing everyone else to carry empty slots, and CSR is better.")
-        .def("__getitem__", [](const ELL& A, std::pair<std::size_t, std::size_t> idx) -> T {
-            if (idx.first >= A.num_rows() || idx.second >= A.num_cols())
-                throw nb::index_error();
+        .def("__getitem__", [](const ELL& A, nb::handle key) -> T {
+            const auto idx = mtl5py::matrix_index(key, A.num_rows(), A.num_cols());
             return A(idx.first, idx.second);
         }, "Read one element. O(max_width) -- a scan of the row's slots.")
         .def("to_ell_arrays", [](const ELL& A) {
@@ -440,6 +497,30 @@ void register_ell(nb::module_& m) {
                 mtl::vec::dense_vector<T> x(n);
                 for (std::size_t i = 0; i < n; ++i) x[i] = xp[i];
                 mtl::mult(A, x, y);
+            }
+            return VV(std::move(y));
+        }, "x"_a)
+        // Transpose products, so that a LinearOperator over this format has
+        // an rmatvec, as CSR's has (#274).
+        .def("rmatvec", [](const ELL& A, const VV& x) {
+            if (A.num_rows() != x.vec.size())
+                throw std::invalid_argument("rmatvec: A.num_rows must equal len(x)");
+            mtl::vec::dense_vector<T> y;
+            {
+                nogil guard;
+                y = ell_rmatvec(A, x.vec.data());
+            }
+            return VV(std::move(y));
+        }, "x"_a, "Transpose product: y = A.T @ x")
+        .def("rmatvec", [](const ELL& A,
+                           nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu> x_np) {
+            if (A.num_rows() != x_np.shape(0))
+                throw std::invalid_argument("rmatvec: A.num_rows must equal len(x)");
+            const T* xp = x_np.data();
+            mtl::vec::dense_vector<T> y;
+            {
+                nogil guard;
+                y = ell_rmatvec(A, xp);
             }
             return VV(std::move(y));
         }, "x"_a)

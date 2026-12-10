@@ -949,6 +949,11 @@ Seven factorizations, one interface — construct, `.solve(b)`, `.refactor(A2)`:
 | `ms.supernodal_ldlt` | symmetric | dense block updates |
 | `ms.qr` | least squares, rectangular | `min ‖Ax − b‖₂` |
 
+The three symmetric factorizations read **only the lower triangle** of A, as
+LAPACK's `?potrf` does with `uplo='L'`. The entries above the diagonal are
+ignored, so A may store the lower triangle alone (`scipy.sparse.tril(S)`), and
+an unsymmetric A is factored as the symmetric matrix its lower triangle defines.
+
 ```python
 import mtl5.sparse as ms
 

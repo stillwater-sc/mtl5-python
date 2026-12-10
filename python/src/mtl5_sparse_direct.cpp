@@ -39,6 +39,7 @@
 #include <mtl/sparse/ordering/rcm.hpp>
 
 #include <cmath>
+#include <sstream>
 #include <cstddef>
 #include <exception>
 #include <limits>
@@ -340,6 +341,107 @@ T threshold_at_least(double t) {
     return r;
 }
 
+/// `pivot_perturb` as the element type, checked (#274). MTL5 replaces a pivot
+/// below pivot_perturb * ||column||_inf by that floor, so the value must be a
+/// finite number >= 0 (0 turns perturbation off). Unchecked, NaN and negative
+/// values were accepted silently, and a float32 cast of 1e300 is inf, which
+/// replaced every pivot and returned a wrong solution.
+template <typename T>
+T checked_perturb(double p, const char* who) {
+    auto fail = [&](const char* why) {
+        std::ostringstream os;
+        os << who << ": pivot_perturb " << why << ", got " << p;
+        throw std::invalid_argument(os.str());
+    };
+    if (!(p >= 0.0) || !std::isfinite(p)) fail("must be a finite number >= 0");
+    if (p > static_cast<double>(std::numeric_limits<T>::max()))
+        fail((std::string("overflows ") + type_suffix<T>()).c_str());
+    return static_cast<T>(p);
+}
+
+/// The structural sparsity pattern of L for a Cholesky or LDL^T analysis
+/// (fill included), kept so that refactor() can refuse a matrix that does not
+/// fit it (#274).
+///
+/// MTL5's up-looking numeric phase computes each row of L by a reach in the
+/// stored elimination tree and checks only the column counts. A matrix with a
+/// different pattern that happened to fit those counts was factored silently
+/// and solved wrongly (89 of 2446 accepted random pattern changes, n = 3..8).
+/// An entry inside L's structural pattern is factored correctly: the stored
+/// tree's reach is then a superset of the true one, and the extra entries
+/// come out zero.
+///
+/// The pattern is computed from A's pattern and the elimination tree, not
+/// read from a numeric factor: the numeric phase drops entries that cancel to
+/// exactly zero (L(2, 1) of [[4,2,2],[2,5,1],[2,1,5]]), and a pattern missing
+/// them would refuse a refactor with the same A. It is also fixed at the
+/// analysis, so a refactor onto a sparser matrix does not shrink it.
+struct FactorPattern {
+    std::vector<std::size_t> col_ptr, row_ind;  // L's pattern, CSC, permuted indices
+
+    /// Row k of L is the reach, in the elimination tree, of the columns of
+    /// row k of P A P^T below the diagonal (Davis's cs_ereach), stopping at k.
+    /// A is symmetric (lower_symmetric), perm/pinv and parent are the
+    /// analysis's, in permuted indices. O(nnz(L)).
+    template <typename T>
+    static FactorPattern structural(const mtl::mat::compressed2D<T>& A,
+                                    const std::vector<std::size_t>& perm,
+                                    const std::vector<std::size_t>& pinv,
+                                    const std::vector<std::size_t>& parent) {
+        const std::size_t n = A.num_rows();
+        const auto& st = A.ref_major();
+        const auto& ix = A.ref_minor();
+        std::vector<std::size_t> stamp(n, std::numeric_limits<std::size_t>::max());
+        std::vector<std::pair<std::size_t, std::size_t>> entries;  // (column, row)
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t i = perm[k];  // row k of P A P^T is A's row perm[k]
+            stamp[k] = k;
+            for (std::size_t q = st[i]; q < st[i + 1]; ++q) {
+                std::size_t c = pinv[ix[q]];
+                while (c < k && stamp[c] != k) {
+                    stamp[c] = k;
+                    entries.emplace_back(c, k);
+                    c = parent[c];
+                }
+            }
+        }
+        FactorPattern p;
+        p.col_ptr.assign(n + 1, 0);
+        for (const auto& e : entries) ++p.col_ptr[e.first + 1];
+        for (std::size_t c = 0; c < n; ++c) p.col_ptr[c + 1] += p.col_ptr[c];
+        p.row_ind.resize(entries.size());
+        std::vector<std::size_t> next(p.col_ptr.begin(), p.col_ptr.end() - 1);
+        for (const auto& e : entries) p.row_ind[next[e.first]++] = e.second;
+        return p;
+    }
+
+    /// Raise ValueError if the symmetric matrix A (see lower_symmetric) has a
+    /// strictly lower entry, in the permuted order pinv, outside the pattern.
+    /// O(nnz(A) + nnz(L)): a stamp per row of L, one column at a time.
+    template <typename T>
+    void check(const mtl::mat::compressed2D<T>& A, const std::vector<std::size_t>& pinv,
+               const char* who) const {
+        const std::size_t n = A.num_rows();
+        const auto& st = A.ref_major();
+        const auto& ix = A.ref_minor();
+        std::vector<std::size_t> stamp(n, std::numeric_limits<std::size_t>::max());
+        for (std::size_t j = 0; j < n; ++j) {
+            // Row j of the symmetric A is its column j: the entries (i, j).
+            const std::size_t c = pinv[j];
+            for (std::size_t k = col_ptr[c]; k < col_ptr[c + 1]; ++k) stamp[row_ind[k]] = j;
+            for (std::size_t k = st[j]; k < st[j + 1]; ++k) {
+                const std::size_t i = ix[k];
+                const std::size_t r = pinv[i];
+                if (r > c && stamp[r] != j)
+                    throw std::invalid_argument(
+                        std::string(who) + ": A has an entry at (" + std::to_string(i) + ", " +
+                        std::to_string(j) + ") outside the factor's sparsity pattern (L's, "
+                        "fill included); factor it afresh");
+            }
+        }
+    }
+};
+
 /// Shared condest body: MTL5's klu_condest-style estimate, without the GIL.
 template <typename Fac, typename SMat>
 double condest_with(const Fac& fac, std::shared_mutex& mtx, const SMat& A) {
@@ -379,6 +481,7 @@ void register_sparse_lu(nb::module_& m) {
                             std::optional<std::string> accumulator) {
             if (A.num_rows() != A.num_cols())
                 throw std::invalid_argument("SparseLU: matrix must be square");
+            const T perturb = checked_perturb<T>(pivot_perturb, "SparseLU");
             const AccKind acc = parse_sparse_acc<T>(accumulator);
             // Validate the ordering name before doing any work, so a typo is a
             // clean error rather than a wasted factorization.
@@ -389,7 +492,7 @@ void register_sparse_lu(nb::module_& m) {
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::sparse_lu_numeric<Acc>(
                         A, sym, threshold_at_least<T>(threshold),
-                        static_cast<T>(pivot_perturb));
+                        perturb);
                 });
             }
             new (self) Wrap{std::move(num), ordering, A.num_rows(), acc_name(acc)};
@@ -533,6 +636,7 @@ void register_klu(nb::module_& m) {
                             std::optional<std::string> accumulator) {
             if (A.num_rows() != A.num_cols())
                 throw std::invalid_argument("KLU: matrix must be square");
+            const T perturb = checked_perturb<T>(pivot_perturb, "KLU");
             const AccKind acc = parse_sparse_acc<T>(accumulator);
             fact::klu_numeric<T> num;
             {
@@ -540,7 +644,7 @@ void register_klu(nb::module_& m) {
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::native_klu_factor<Acc>(
                         A, threshold_at_least<T>(threshold), scale,
-                        static_cast<T>(pivot_perturb));
+                        perturb);
                 });
             }
             new (self) Wrap{std::move(num), A.num_rows(), acc_name(acc)};
@@ -765,20 +869,24 @@ fact::supernodal_symbolic snldlt_symbolic(const mtl::mat::compressed2D<T>& A,
 
 template <typename T>
 struct SparseCholesky {
+    static constexpr bool lower_triangle = true;  // see lower_symmetric (#274)
     fact::cholesky_symbolic sym;
     fact::cholesky_numeric<T> num;
     std::string ordering;
     std::size_t n;
+    FactorPattern pattern;  // L's structural pattern; see FactorPattern
     const fact::cholesky_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
 
 template <typename T>
 struct SparseLDLT {
+    static constexpr bool lower_triangle = true;  // see lower_symmetric (#274)
     fact::ldlt_symbolic sym;
     fact::ldlt_numeric<T> num;
     std::string ordering;
     std::size_t n;
+    FactorPattern pattern;  // L's structural pattern; see FactorPattern
     const fact::ldlt_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
@@ -808,6 +916,7 @@ struct SupernodalLU {
 
 template <typename T>
 struct SupernodalLDLT {
+    static constexpr bool lower_triangle = true;  // see lower_symmetric (#274)
     fact::supernodal_symbolic sym;
     fact::supernodal_ldlt_factor<T> num;
     std::string ordering;
@@ -824,9 +933,11 @@ void register_cholesky(nb::module_& m) {
     const std::string name = std::string("SparseCholesky_") + type_suffix<T>();
 
     nb::class_<Wrap>(m, name.c_str())
-        .def("__init__", [](Wrap* self, const SMat& A, const std::string& ordering) {
-            if (A.num_rows() != A.num_cols())
+        .def("__init__", [](Wrap* self, const SMat& A_in, const std::string& ordering) {
+            if (A_in.num_rows() != A_in.num_cols())
                 throw std::invalid_argument("SparseCholesky: matrix must be square");
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             auto sym = chol_symbolic(A, ordering);
             fact::cholesky_numeric<T> num;
             {
@@ -834,9 +945,14 @@ void register_cholesky(nb::module_& m) {
                 num = fact::sparse_cholesky_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
+            self->pattern = FactorPattern::structural(A, self->sym.perm, self->sym.pinv,
+                                                      self->sym.parent);
         }, "A"_a, "ordering"_a = "amd",
            "Cholesky factorization A = L L^T of a symmetric positive definite "
-           "matrix. Raises RuntimeError if A is not positive definite.")
+           "matrix. Only the lower triangle of A is read, as LAPACK's ?potrf "
+           "does with uplo='L': the strictly upper entries are ignored, so A may "
+           "store the lower triangle alone. Raises RuntimeError if A is not "
+           "positive definite.")
         .def_prop_ro("n", [](const Wrap& s) { return s.n; })
         .def_prop_ro("shape", [](const Wrap& s) {
             return std::pair<std::size_t, std::size_t>(s.n, s.n);
@@ -862,12 +978,15 @@ void register_cholesky(nb::module_& m) {
                                                     nb::device::cpu> b) {
             return solve_with<fact::cholesky_numeric<T>, T>(s.num, s.mtx, s.n, b.data(), b.shape(0));
         }, "b"_a, "Solve A x = b via the Cholesky factor")
-        .def("refactor", [](Wrap& s, const SMat& A) {
-            if (A.num_rows() != s.n || A.num_cols() != s.n)
+        .def("refactor", [](Wrap& s, const SMat& A_in) {
+            if (A_in.num_rows() != s.n || A_in.num_cols() != s.n)
                 throw std::invalid_argument(
                     "refactor: matrix dimensions do not match the factorization");
             nogil guard;
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
+            s.pattern.check(A, s.sym.pinv, "SparseCholesky.refactor");
             auto fresh = fact::sparse_cholesky_numeric(A, s.sym);
             s.num = std::move(fresh);
         }, "A"_a,
@@ -889,9 +1008,11 @@ void register_ldlt(nb::module_& m) {
     const std::string name = std::string("SparseLDLT_") + type_suffix<T>();
 
     nb::class_<Wrap>(m, name.c_str())
-        .def("__init__", [](Wrap* self, const SMat& A, const std::string& ordering) {
-            if (A.num_rows() != A.num_cols())
+        .def("__init__", [](Wrap* self, const SMat& A_in, const std::string& ordering) {
+            if (A_in.num_rows() != A_in.num_cols())
                 throw std::invalid_argument("SparseLDLT: matrix must be square");
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             auto sym = ldlt_symbolic_for(A, ordering);
             fact::ldlt_numeric<T> num;
             {
@@ -899,10 +1020,14 @@ void register_ldlt(nb::module_& m) {
                 num = fact::sparse_ldlt_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
+            self->pattern = FactorPattern::structural(A, self->sym.perm, self->sym.pinv,
+                                                      self->sym.parent);
         }, "A"_a, "ordering"_a = "amd",
-           "LDL^T factorization of a symmetric matrix. Unlike Cholesky it does "
-           "not require positive definiteness, but it does not pivot either, so "
-           "it raises RuntimeError on a zero pivot.")
+           "LDL^T factorization of a symmetric matrix. Only the lower triangle "
+           "of A is read: the strictly upper entries are ignored, so A may store "
+           "the lower triangle alone. Unlike Cholesky it does not require "
+           "positive definiteness, but it does not pivot either, so it raises "
+           "RuntimeError on a zero pivot.")
         .def_prop_ro("n", [](const Wrap& s) { return s.n; })
         .def_prop_ro("shape", [](const Wrap& s) {
             return std::pair<std::size_t, std::size_t>(s.n, s.n);
@@ -934,12 +1059,15 @@ void register_ldlt(nb::module_& m) {
                                                     nb::device::cpu> b) {
             return solve_with<fact::ldlt_numeric<T>, T>(s.num, s.mtx, s.n, b.data(), b.shape(0));
         }, "b"_a, "Solve A x = b via the LDL^T factor")
-        .def("refactor", [](Wrap& s, const SMat& A) {
-            if (A.num_rows() != s.n || A.num_cols() != s.n)
+        .def("refactor", [](Wrap& s, const SMat& A_in) {
+            if (A_in.num_rows() != s.n || A_in.num_cols() != s.n)
                 throw std::invalid_argument(
                     "refactor: matrix dimensions do not match the factorization");
             nogil guard;
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
+            s.pattern.check(A, s.sym.pinv, "SparseLDLT.refactor");
             auto fresh = fact::sparse_ldlt_numeric(A, s.sym);
             s.num = std::move(fresh);
         }, "A"_a,
@@ -1043,6 +1171,7 @@ void register_supernodal_lu(nb::module_& m) {
                             std::optional<std::string> accumulator) {
             if (A.num_rows() != A.num_cols())
                 throw std::invalid_argument("SupernodalLU: matrix must be square");
+            const T perturb = checked_perturb<T>(pivot_perturb, "SupernodalLU");
             const AccKind acc = parse_sparse_acc<T>(accumulator);
             auto sym = snlu_symbolic(A, ordering);
             fact::supernodal_lu_factor<T> num;
@@ -1051,7 +1180,7 @@ void register_supernodal_lu(nb::module_& m) {
                 num = with_acc<T>(acc, [&]<typename Acc>() {
                     return fact::supernodal_lu_numeric<Acc>(
                         A, sym, threshold_at_least<T>(threshold), max_super, scale,
-                        static_cast<T>(pivot_perturb));
+                        perturb);
                 });
             }
             new (self) Wrap{std::move(num), ordering, threshold, max_super, scale,
@@ -1153,10 +1282,12 @@ void register_supernodal_ldlt(nb::module_& m) {
     const std::string name = std::string("SupernodalLDLT_") + type_suffix<T>();
 
     nb::class_<Wrap>(m, name.c_str())
-        .def("__init__", [](Wrap* self, const SMat& A, const std::string& ordering,
+        .def("__init__", [](Wrap* self, const SMat& A_in, const std::string& ordering,
                             std::optional<std::string> accumulator) {
-            if (A.num_rows() != A.num_cols())
+            if (A_in.num_rows() != A_in.num_cols())
                 throw std::invalid_argument("SupernodalLDLT: matrix must be square");
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             const AccKind acc = parse_sparse_acc<T>(accumulator);
             auto sym = snldlt_symbolic(A, ordering);
             fact::supernodal_ldlt_factor<T> num;
@@ -1170,7 +1301,9 @@ void register_supernodal_ldlt(nb::module_& m) {
                             acc_name(acc)};
         }, "A"_a, "ordering"_a = "amd", "accumulator"_a = nb::none(),
            "Supernodal LDL^T of a symmetric matrix, applying each supernode as a "
-           "dense block update")
+           "dense block update. Only the lower triangle of A is read: the "
+           "strictly upper entries are ignored, so A may store the lower "
+           "triangle alone.")
         .def_prop_ro("n", [](const Wrap& s) { return s.n; })
         .def_prop_ro("shape", [](const Wrap& s) {
             return std::pair<std::size_t, std::size_t>(s.n, s.n);
@@ -1206,11 +1339,13 @@ void register_supernodal_ldlt(nb::module_& m) {
             return solve_with<fact::supernodal_ldlt_factor<T>, T>(
                 s.num, s.mtx, s.n, b.data(), b.shape(0));
         }, "b"_a, "Solve A x = b via the supernodal LDL^T factor")
-        .def("refactor", [](Wrap& s, const SMat& A) {
-            if (A.num_rows() != s.n || A.num_cols() != s.n)
+        .def("refactor", [](Wrap& s, const SMat& A_in) {
+            if (A_in.num_rows() != s.n || A_in.num_cols() != s.n)
                 throw std::invalid_argument(
                     "refactor: matrix dimensions do not match the factorization");
             nogil guard;
+            // Only the lower triangle of A is read (#274): see lower_symmetric.
+            const SMat A = lower_symmetric(A_in);
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
             // Unlike the LU refactors, this one re-runs the full numeric
             // factorization, so the accumulator policy carries through.

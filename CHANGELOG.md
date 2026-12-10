@@ -15,6 +15,25 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5.sparse.cholesky`, `ldlt` and `supernodal_ldlt` read only the lower
+  triangle of A** (#274), as LAPACK's `?potrf` does with `uplo='L'`. The
+  entries above the diagonal are ignored, so A may store the lower triangle
+  alone (`scipy.sparse.tril(S)`), and `.refactor(A2)` and
+  `mtl5.mixed.iterative_refine` read A the same way. A symmetric A gives the
+  same factor as before.
+  - **Why:** the factorizations took their pattern and values from P A P^T, so
+    with a fill-reducing ordering they read a mix of A's two triangles that
+    depended on the ordering, and a matrix storing one triangle raised
+    `RuntimeError: column count underestimated`. For `[[4, 1], [0, 3]]` the
+    sweep in #273 got `[0.25, 0.333]` with the default ordering; with a
+    doubled upper triangle on an 8 x 8 matrix, `amd`, `rcm` and `nd` each gave
+    a third answer.
+- **`SparseCholesky.refactor` and `SparseLDLT.refactor` raise `ValueError`**
+  for a matrix with an entry outside L's structural pattern, fill
+  included (#274), as the LU refactors do. An entry inside the fill is
+  accepted, as before, and factored correctly. See Fixed for the wrong
+  answers this prevents.
+
 - **`qr` and `lq` return the reduced factors by default** (#269), as NumPy's
   `qr` does. `mtl5.qr(A)` on an m x n matrix gives an m x n `.Q` with
   orthonormal columns and an n x n `.R`; `mtl5.lq(A)` gives an m x k `.L` and
@@ -197,6 +216,11 @@ against, and semantic-release manages only the **patch** component.
   #183 reached main first, were cancelled before their release job.
 
 ### Added
+
+- **`rmatvec` on `SparseMatrixCOO_*` and `SparseMatrixELL_*`** (#274), so
+  `mtl5.sparse.as_linear_operator` over COO or ELL has a transpose: scipy's
+  `lsqr`, `lsmr` and `.H` raised `AttributeError` on it. One pass over the
+  stored entries, with no second copy of A.
 
 - **`mtl5.svd(A, full_matrices=False)`**, the thin SVD (#269): U is m x k and
   V n x k for k = min(m, n), so a tall A never forms the m x m U. The default
@@ -1007,6 +1031,32 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **Sparse input checks** (#274, from the QA sweep in #273).
+  - **`mtl5.sparse.csr_matrix`** (and `from_scipy`) did not check its arrays.
+    A column index past ncols was stored, and matvec read past the end of x:
+    `csr_matrix([1, 2], [0, 9], [0, 1, 2], (2, 2)) @ [1, 1]` returned
+    `[1.0, 1.38e-309]`. It now raises `ValueError` unless indptr starts at 0,
+    never decreases and ends at `len(data)`, and every column index is in
+    `[0, ncols)`, as scipy's `check_format()` does. A row with unsorted or
+    repeated column indices, which scipy allows, is sorted and its repeats
+    summed, since MTL5's element access is a binary search within the row.
+  - **COO and ELL indexing** follows the shared index rule: `C[-1, 0]` raised
+    `TypeError` and `C[5, 0]` an `IndexError` with no message. Negative indices
+    now count from the end, in `insert` too, bools are refused, and the
+    `IndexError` names the index and the axis.
+  - **`cholesky` and `ldlt` `.refactor(A2)` with a changed pattern** solved
+    wrongly when the new pattern happened to fit the column counts of L,
+    which is all MTL5's numeric phase checks: 89 of 2446 accepted random
+    pattern changes (n = 3..8) returned a wrong x with no error. A larger
+    change raised `RuntimeError("column count underestimated")`. The refactor
+    now checks every entry against L's structural pattern, computed from
+    the elimination tree, and raises
+    `ValueError` naming the entry; `supernodal_ldlt` already checked.
+  - **`pivot_perturb`** of `splu`, `klu` and `supernodal_lu` is checked: NaN
+    and negative values were accepted, and a float32 factor with
+    `pivot_perturb=1e300` (inf once cast) returned `[0, 0]`. It now raises
+    `ValueError` unless it is a finite number >= 0 that fits the element type.
 
 - **Dense BLAS and float32** (#269, from the QA sweep in #263).
   - **`syrk(alpha, C, beta, C)`**, with C passed as A as well, read entries of

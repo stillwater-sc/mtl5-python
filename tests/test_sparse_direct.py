@@ -592,3 +592,315 @@ class TestRefineThroughEveryFactorization:
         err = np.linalg.norm(x - xt) / np.linalg.norm(xt)
         assert info["converged"], kind
         assert err < 1e-12, f"{kind}: {err:.2e}"
+
+
+SYMMETRIC = ["cholesky", "ldlt", "supernodal_ldlt"]
+ORDERINGS = ["amd", "rcm", "nd", "natural"]
+
+
+def lower_sym(D):
+    """The symmetric matrix a dense matrix's lower triangle defines."""
+    return np.tril(D) + np.tril(D, -1).T
+
+
+class TestLowerTriangle:
+    """The symmetric factorizations read only the lower triangle of A, as
+    LAPACK's ?potrf does with uplo='L' (#274). Before, they took the pattern
+    and the values of P A P^T's lower triangle, so with a fill-reducing
+    ordering they read a mix of A's two triangles, and a matrix storing one
+    triangle raised RuntimeError ("column count underestimated")."""
+
+    @pytest.fixture
+    def unsym(self):
+        """SPD lower triangle; the upper one doubled, so the two disagree."""
+        n = 8
+        D = 10.0 * np.eye(n) + np.diag(np.ones(n - 1), 1) + np.diag(np.ones(n - 1), -1)
+        D[0, n - 1] = D[n - 1, 0] = 1.0
+        D[np.triu_indices(n, 1)] *= 2.0
+        return D
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ORDERINGS)
+    def test_the_upper_triangle_is_ignored(self, kind, ordering, unsym):
+        b = np.arange(1.0, 9.0)
+        x = getattr(ms, kind)(sp.csr_matrix(unsym), ordering=ordering).solve(b).to_numpy()
+        np.testing.assert_allclose(x, np.linalg.solve(lower_sym(unsym), b), rtol=1e-12)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ORDERINGS)
+    def test_the_lower_triangle_alone_is_enough(self, kind, ordering, system):
+        A, xt, b = system
+        x = getattr(ms, kind)(sp.tril(A, format="csr"), ordering=ordering).solve(b).to_numpy()
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-11
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_the_sweep_example(self, kind):
+        """#273: [[4, 1], [0, 3]] is the diagonal matrix by its lower triangle."""
+        A = sp.csr_matrix(np.array([[4.0, 1.0], [0.0, 3.0]]))
+        np.testing.assert_allclose(
+            getattr(ms, kind)(A).solve(np.ones(2)).to_numpy(), [0.25, 1 / 3], rtol=1e-14
+        )
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_an_upper_triangle_alone_is_its_diagonal(self, kind):
+        D = np.array([[4.0, 1.0, 1.0], [0.0, 5.0, 1.0], [0.0, 0.0, 6.0]])
+        x = getattr(ms, kind)(sp.csr_matrix(D)).solve(np.ones(3)).to_numpy()
+        np.testing.assert_allclose(x, [1 / 4, 1 / 5, 1 / 6], rtol=1e-14)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_refactor_reads_the_lower_triangle(self, kind, unsym):
+        b = np.arange(1.0, 9.0)
+        fac = getattr(ms, kind)(sp.csr_matrix(lower_sym(unsym)))
+        A2 = 1.5 * unsym
+        fac.refactor(ms.from_scipy(sp.csr_matrix(A2)))
+        np.testing.assert_allclose(
+            fac.solve(b).to_numpy(), np.linalg.solve(lower_sym(A2), b), rtol=1e-12
+        )
+        fac.refactor(ms.from_scipy(sp.tril(A2, format="csr")))
+        np.testing.assert_allclose(
+            fac.solve(b).to_numpy(), np.linalg.solve(lower_sym(A2), b), rtol=1e-12
+        )
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_refinement_uses_the_lower_triangle_too(self, kind, system):
+        """iterative_refine's residuals must use the matrix that was factored,
+        or a lower-only A would refine towards the wrong system."""
+        A, xt, b = system
+        L = sp.tril(A, format="csr")
+        fac32 = getattr(ms, kind)(L.astype(np.float32))
+        x, info = mtl5.mixed.iterative_refine(ms.from_scipy(L), fac32, b)
+        assert info["converged"], kind
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-12
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_symmetric_matrix_is_unchanged(self, kind, system):
+        A, xt, b = system
+        x = getattr(ms, kind)(A).solve(b).to_numpy()
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-11
+
+
+class TestPivotPerturbIsChecked:
+    """pivot_perturb is a finite number >= 0 that fits the element type
+    (#274). Before, NaN and negative values were accepted silently, and a
+    float32 factor with pivot_perturb=1e300 returned [0, 0]."""
+
+    A = np.array([[4.0, 1.0], [1.0, 3.0]])
+
+    @pytest.mark.parametrize("kind", ["splu", "klu", "supernodal_lu"])
+    @pytest.mark.parametrize("bad", [float("nan"), -1.0, -1e-30, float("inf"), -float("inf")])
+    def test_bad_values_raise(self, kind, bad):
+        with pytest.raises(ValueError, match="pivot_perturb must be a finite number >= 0"):
+            getattr(ms, kind)(sp.csr_matrix(self.A), pivot_perturb=bad)
+
+    @pytest.mark.parametrize("kind", ["splu", "klu", "supernodal_lu"])
+    def test_overflowing_float32_raises(self, kind):
+        with pytest.raises(ValueError, match="pivot_perturb overflows f32, got 1e\\+300"):
+            getattr(ms, kind)(sp.csr_matrix(self.A.astype(np.float32)), pivot_perturb=1e300)
+
+    @pytest.mark.parametrize("kind", ["splu", "klu", "supernodal_lu"])
+    @pytest.mark.parametrize("np_dt", [np.float32, np.float64])
+    @pytest.mark.parametrize("ok", [0.0, 1e-8, 1e-3])
+    def test_valid_values_are_accepted(self, kind, np_dt, ok):
+        fac = getattr(ms, kind)(sp.csr_matrix(self.A.astype(np_dt)), pivot_perturb=ok)
+        assert fac.num_perturbed == 0
+        np.testing.assert_allclose(
+            fac.solve(np.ones(2)).to_numpy(), np.linalg.solve(self.A, np.ones(2)), rtol=1e-6
+        )
+
+
+class TestRefactorWithAChangedPattern:
+    """Every factorization refuses a refactor whose matrix has an entry outside
+    the analyzed pattern, with ValueError, and stays usable. Only splu was
+    tested before; Cholesky and LDL^T raised RuntimeError("column count
+    underestimated") (#274)."""
+
+    @pytest.mark.parametrize("kind", ALL_SQUARE)
+    def test_a_new_entry_is_a_value_error(self, kind, system):
+        A, xt, b = system
+        n = A.shape[0]
+        B = A.tolil()
+        B[0, n - 1] = B[n - 1, 0] = -0.5
+        fac = getattr(ms, kind)(A)
+        before = fac.solve(b).to_numpy()
+        with pytest.raises(ValueError, match="pattern"):
+            fac.refactor(ms.from_scipy(B.tocsr()))
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), before, rtol=1e-14)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_new_entry_inside_the_fill_is_factored(self, kind):
+        """With the natural ordering, eliminating row 0 of this matrix fills
+        (1, 2), so an entry there fits the factor and needs no new analysis."""
+        A = np.array([[4.0, 1.0, 1.0], [1.0, 4.0, 0.0], [1.0, 0.0, 4.0]])
+        B = A.copy()
+        B[1, 2] = B[2, 1] = 0.25
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering="natural")
+        fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+        b = np.array([1.0, 2.0, 3.0])
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), np.linalg.solve(B, b), rtol=1e-13)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_moved_entry_with_the_same_column_counts_is_refused(self, kind):
+        """(1, 0) moved to (2, 0) keeps every column count of L, which is all
+        MTL5's numeric phase checks; the pattern check catches it."""
+        A = np.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
+        B = np.array([[4.0, 0.0, 1.0], [0.0, 4.0, 1.0], [1.0, 1.0, 4.0]])
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering="natural")
+        with pytest.raises(ValueError, match="pattern"):
+            fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ["natural", "amd"])
+    def test_random_pattern_changes_raise_or_solve(self, kind, ordering):
+        """Cholesky and LDL^T accepted some pattern changes that fit L's column
+        counts and solved them wrongly: 89 of 2446 accepted random cases."""
+        rng = np.random.default_rng(0)
+
+        def spd(n):
+            M = np.zeros((n, n))
+            for i in range(n):
+                for j in range(i):
+                    if rng.random() < 0.3:
+                        M[i, j] = M[j, i] = rng.uniform(-1, 1)
+            return M + np.diag(np.abs(M).sum(1) + 1.0)
+
+        accepted = 0
+        for _ in range(400):
+            n = int(rng.integers(3, 9))
+            A, B = spd(n), spd(n)
+            b = rng.standard_normal(n)
+            fac = getattr(ms, kind)(sp.csr_matrix(A), ordering=ordering)
+            try:
+                fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+            except ValueError:
+                continue
+            accepted += 1
+            np.testing.assert_allclose(
+                fac.solve(b).to_numpy(), np.linalg.solve(B, b), rtol=1e-9, atol=1e-12
+            )
+        assert accepted > 0, "the search must exercise accepted refactors"
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ["natural", "amd"])
+    def test_an_entry_that_cancels_in_l_still_refactors(self, kind, ordering):
+        """L(2, 1) of this matrix cancels to exactly 0 and MTL5's numeric phase
+        drops it, so a pattern read from the numeric factor refused a refactor
+        with the same matrix (PR #276 review). The pattern is structural."""
+        A = np.array([[4.0, 2.0, 2.0], [2.0, 5.0, 1.0], [2.0, 1.0, 5.0]])
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering=ordering)
+        b = np.array([1.0, 2.0, 3.0])
+        for M in (A, 2.0 * A, A + np.diag([1.0, 2.0, 3.0])):
+            fac.refactor(ms.from_scipy(sp.csr_matrix(M)))
+            np.testing.assert_allclose(fac.solve(b).to_numpy(), np.linalg.solve(M, b), rtol=1e-13)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_sparser_refactor_does_not_shrink_the_pattern(self, kind, system):
+        """The pattern checked is the analysis's, so refactoring onto a
+        sparser matrix and back to the original works."""
+        A, xt, b = system
+        D = sp.diags(A.diagonal(), format="csr")
+        fac = getattr(ms, kind)(A)
+        fac.refactor(ms.from_scipy(D))
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), b / A.diagonal(), rtol=1e-13)
+        fac.refactor(ms.from_scipy(A))
+        x = fac.solve(b).to_numpy()
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-11
+
+    @pytest.mark.parametrize(
+        "kind, breaks",
+        [
+            ("supernodal_lu", "zero_row"),
+            ("cholesky", "negate"),
+            ("ldlt", "zero_row"),
+            ("supernodal_ldlt", "zero_row"),
+        ],
+    )
+    def test_a_failed_refactor_leaves_the_factor_usable(self, kind, breaks, system):
+        """The strong guarantee TestRefactor pins for splu, for the others."""
+        A, xt, b = system
+        M = A.tocsr(copy=True)
+        if breaks == "negate":
+            M.data = -M.data  # same pattern, negative definite
+        else:
+            # Same pattern, singular: row 0 and column 0 zeroed. Zeroing only
+            # the row would leave the symmetric factorizations, which read the
+            # lower triangle, a nonsingular matrix with a zero (0, 0) entry,
+            # whose failure would depend on the ordering.
+            M.data[M.indptr[0] : M.indptr[1]] = 0.0
+            M.data[M.indices == 0] = 0.0
+        fac = getattr(ms, kind)(A)
+        before = fac.solve(b).to_numpy()
+        with pytest.raises(RuntimeError):
+            fac.refactor(ms.from_scipy(M))
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), before, rtol=1e-14)
+
+
+class TestRefinementWithoutRelTol:
+    """Sparse refinement with rel_tol=None, the default, which every earlier
+    sparse refine test overrode with rel_tol=1e-14."""
+
+    @pytest.fixture
+    def setup(self, system):
+        A, xt, b = system
+        return ms.from_scipy(A), ms.splu(A.astype(np.float32)), xt, b
+
+    def test_converged_means_a_backward_error_at_most_eps(self, setup):
+        Ad, f32, xt, b = setup
+        x, info = mtl5.mixed.iterative_refine(Ad, f32, b)
+        assert set(info) == {"iters", "rel_residual", "converged", "backward_error"}
+        assert info["converged"]
+        assert info["backward_error"] <= np.finfo(np.float64).eps
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-12
+
+    def test_patience_one_stops_no_later(self, setup):
+        Ad, f32, _, b = setup
+        _, default = mtl5.mixed.iterative_refine(Ad, f32, b)
+        _, eager = mtl5.mixed.iterative_refine(Ad, f32, b, patience=1)
+        assert eager["iters"] <= default["iters"]
+        assert eager["converged"]
+
+    @pytest.mark.parametrize("patience", [0, -1])
+    def test_patience_below_one_raises(self, setup, patience):
+        Ad, f32, _, b = setup
+        with pytest.raises(ValueError, match="patience must be >= 1"):
+            mtl5.mixed.iterative_refine(Ad, f32, b, patience=patience)
+
+    def test_scaled(self, setup):
+        Ad, f32, xt, b = setup
+        x, info = mtl5.mixed.iterative_refine(Ad, f32, b, scaled=True)
+        assert info["converged"]
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-12
+
+    @pytest.mark.parametrize("where", ["A", "b"])
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_a_non_finite_input_raises(self, system, where, bad):
+        A, _, b = system
+        A, b = A.copy(), b.copy()
+        if where == "A":
+            A.data[3] = bad
+        else:
+            b[3] = bad
+        f = ms.splu(system[0])
+        with pytest.raises(ValueError, match="must be finite"):
+            mtl5.mixed.iterative_refine(ms.from_scipy(A), f, b)
+
+    @pytest.mark.parametrize("scale", [1e150, 1e-150])
+    def test_extreme_scaling(self, system, scale):
+        A, xt, _ = system
+        As = A * scale
+        x, info = mtl5.mixed.iterative_refine(ms.from_scipy(As), ms.splu(As), As @ xt)
+        assert info["converged"]
+        assert info["backward_error"] <= np.finfo(np.float64).eps
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-12
+
+
+class TestMaxSuper:
+    def test_max_super_bounds_the_supernode_width(self, system):
+        A, xt, b = system
+        n = A.shape[0]
+        one = ms.supernodal_lu(A, max_super=1)
+        assert one.nsuper == n, "max_super=1 makes every column its own supernode"
+        wide = ms.supernodal_lu(A, max_super=64)
+        assert wide.nsuper < n
+        for fac in (one, ms.supernodal_lu(A, max_super=2), wide):
+            x = fac.solve(b).to_numpy()
+            assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-11
