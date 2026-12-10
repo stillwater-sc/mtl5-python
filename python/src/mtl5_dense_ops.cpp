@@ -277,6 +277,11 @@ bool overlaps(const mtl::mat::dense2D<T>& X, const mtl::vec::dense_vector<T>& y)
 }
 
 template <typename T>
+bool overlaps(const mtl::vec::dense_vector<T>& x, const mtl::mat::dense2D<T>& Y) {
+    return overlaps(Y, x);
+}
+
+template <typename T>
 bool overlaps(const mtl::vec::dense_vector<T>& x, const mtl::vec::dense_vector<T>& y) {
     return overlaps(x.data(), x.size(), y.data(), y.size());
 }
@@ -329,8 +334,13 @@ void register_blas(nb::module_& m) {
     m.def("ger", [](double alpha, const VV& x, const VV& y, MV& A) {
         if (A.mat.num_rows() != x.vec.size() || A.mat.num_cols() != y.vec.size())
             throw std::invalid_argument("ger: A must be len(x) x len(y)");
+        // MTL5's loop writes A(i, j) while later iterations still read x and
+        // y, so an x or y that views A read updated entries (#275).
+        std::optional<Vec> xc, yc;
+        const Vec& xs = unaliased(x.vec, A.mat, xc);
+        const Vec& ys = unaliased(y.vec, A.mat, yc);
         nogil guard;
-        mtl::ger(static_cast<T>(alpha), x.vec, y.vec, A.mat);
+        mtl::ger(static_cast<T>(alpha), xs, ys, A.mat);
     }, "alpha"_a, "x"_a, "y"_a, "A"_a,
        "Rank-1 update in place: A += alpha * x y^T");
 

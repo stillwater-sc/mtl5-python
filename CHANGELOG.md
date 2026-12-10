@@ -1032,6 +1032,15 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`ger` with x or y viewing A** (#275, from the QA sweep in #273) read
+  entries of A it had already updated: with `x = mtl5.vector(M[0])` for
+  `M = arange(1, 10).reshape(3, 3)`, `ger(1.0, x, x, mtl5.matrix(M))` gave row 0
+  `[2, 6, 9]`, not `[2, 4, 6]`. Such an x or y is now read from a copy, as
+  #269 did for the other in-place BLAS routines. The same tests add float32
+  aliasing for `syrk` and `trsm`, reduced LQ for float32 and posit32, and a
+  direct check of `svd`'s tol clamp. Complex BLAS is not bound, so there is no
+  complex case.
+
 - **Sparse input checks** (#274, from the QA sweep in #273).
   - **`mtl5.sparse.csr_matrix`** (and `from_scipy`) did not check its arrays.
     A column index past ncols was stored, and matvec read past the end of x:
