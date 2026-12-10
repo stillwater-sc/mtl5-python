@@ -391,7 +391,7 @@ def _has_universal_support(prefix: str) -> bool:
     return hasattr(_core, f"{prefix}_posit32")
 
 
-def _factor(name: str, prefix: str, A):
+def _factor(name: str, prefix: str, A, **kwargs):
     """Construct the Factor class matching A's element type."""
     mat, dt = _as_mtl5_matrix(name, prefix, A)
     cls = getattr(_core, f"{prefix}_{dt}", None)
@@ -400,15 +400,23 @@ def _factor(name: str, prefix: str, A):
         if _has_universal_support(prefix):
             available += " and the Universal dtypes"
         raise TypeError(f"{name} is not available for dtype '{dt}' — it supports {available}.")
-    return cls(mat)
+    return cls(mat, **kwargs)
 
 
-def qr(A):
+def qr(A, mode: str = "reduced"):
     """Householder QR of a tall-or-square matrix (num_rows >= num_cols).
 
     Accepts float32/float64 (and complex), plus every Universal dtype via
     `mtl5.convert()`. Returns a factorization exposing `.solve(b)` (least
     squares), `.Q` and `.R`.
+
+    `mode` is NumPy's: ``"reduced"``, the default, gives an m x n `.Q` with
+    orthonormal columns and an n x n `.R`; ``"complete"`` gives the m x m `.Q`
+    and the m x n `.R`. The complete Q of a 100000 x 10 matrix is 100000 x
+    100000, so ask for it only when the orthogonal complement is wanted. Until
+    #269 the complete form was the only one, so code that read `.Q` as m x m
+    needs ``mode="complete"``. `.solve(b)` is the same in both modes, and
+    raises ValueError when R has an exact zero on its diagonal.
 
     From 16 bits up the Universal types factorize usefully; `fixpnt16` is
     coarse (residual about 1.5e-2 on an 8x8 in-range matrix) but honest. The
@@ -421,16 +429,17 @@ def qr(A):
     orthogonality check. MTL5 5.22.0's reflector takes LAPACK `dlarfg`'s sign,
     which these formats can hold, so they now get real, if coarse, factors.
     """
-    return _factor("qr", "QRFactor", A)
+    return _factor("qr", "QRFactor", A, mode=mode)
 
 
-def lq(A):
+def lq(A, mode: str = "reduced"):
     """Householder LQ: A = L Q, with L lower trapezoidal and Q orthogonal.
 
-    Accepts any shape. For a wide or square A, Q is `num_cols x num_cols`; for
-    a tall A the factorization is the economy form, with Q `num_cols x
-    num_cols` and L `num_rows x num_cols`. Unlike `qr`, which needs
-    num_rows >= num_cols, there is no shape restriction.
+    Accepts any shape: unlike `qr`, which needs num_rows >= num_cols, there is
+    no shape restriction. With k = min(num_rows, num_cols), `mode="reduced"`,
+    the default as for `qr`, gives an m x k `.L` and a k x n `.Q` with
+    orthonormal rows; `mode="complete"` gives the m x n `.L` and the n x n
+    `.Q`. Until #269 the complete form was the only one.
 
     Accepts float32/float64 (and complex), plus every Universal dtype via
     `mtl5.convert()`. Being the row-space counterpart of `qr`, it shares that
@@ -441,7 +450,7 @@ def lq(A):
 
     Returns a factorization exposing `.L` and `.Q`.
     """
-    return _factor("lq", "LQFactor", A)
+    return _factor("lq", "LQFactor", A, mode=mode)
 
 
 def bunch_kaufman(A):

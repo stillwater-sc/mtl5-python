@@ -501,7 +501,11 @@ class TestComplexQRAndLQ:
         """Unitary (Q^H Q = I), not merely orthogonal (Q^T Q = I) — for complex
         those are different matrices."""
         np_dt, _, _ = cdtype
+        # reduced (the default since #269): 4 x 2 with orthonormal columns
         Q = mtl5.qr(self.A.astype(np_dt)).Q.to_numpy()
+        assert Q.shape == (4, 2)
+        np.testing.assert_allclose(Q.conj().T @ Q, np.eye(2), rtol=1e-4, atol=1e-4)
+        Q = mtl5.qr(self.A.astype(np_dt), mode="complete").Q.to_numpy()
         np.testing.assert_allclose(Q.conj().T @ Q, np.eye(4), rtol=1e-4, atol=1e-4)
 
     def test_qr_solves_a_consistent_system_exactly(self, cdtype):
@@ -543,7 +547,11 @@ class TestComplexQRAndLQ:
 
     def test_lq_q_is_unitary(self, cdtype):
         np_dt, _, _ = cdtype
+        # reduced (the default since #269): 2 x 4 with orthonormal rows
         Q = mtl5.lq(self.A.conj().T.astype(np_dt)).Q.to_numpy()
+        assert Q.shape == (2, 4)
+        np.testing.assert_allclose(Q @ Q.conj().T, np.eye(2), rtol=1e-4, atol=1e-4)
+        Q = mtl5.lq(self.A.conj().T.astype(np_dt), mode="complete").Q.to_numpy()
         np.testing.assert_allclose(Q.conj().T @ Q, np.eye(4), rtol=1e-4, atol=1e-4)
 
     def test_lq_l_is_lower_trapezoidal(self):

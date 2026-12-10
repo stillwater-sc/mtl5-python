@@ -29,6 +29,7 @@ Usage:
 """
 
 import argparse
+import math
 from fractions import Fraction
 
 import numpy as np
@@ -130,7 +131,11 @@ def harmonic_series_test(n_terms: int) -> dict[str, tuple[float, float]]:
             mpmath.mp.dps = 50
             return float(sum(mpmath.mpf(1) / k for k in range(1, n_terms + 1)))
         except ImportError:
-            return float(np.sum(terms_f64.astype(np.longdouble)))
+            # math.fsum rounds the exact sum of the float64 terms once. A
+            # long double sum was the fallback, but long double is double on
+            # MSVC and macOS arm64, where it was 6 ulps off: larger than
+            # posit64's own error in the table (#269).
+            return math.fsum(terms_f64)
 
     H_ref = reference_sum()
     print(f"  Reference H_{n_terms} ≈ {H_ref:.15f}")
