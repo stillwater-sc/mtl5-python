@@ -88,6 +88,48 @@ const mtl::vec::dense_vector<T>& as_vector(const VecArg<T>& v) {
     else                                   return v;
 }
 
+/// "reduced" or "complete", NumPy's names for qr's mode; true for reduced.
+inline bool parse_mode(const std::string& mode, const char* fn) {
+    if (mode == "reduced") return true;
+    if (mode == "complete") return false;
+    throw std::invalid_argument(std::string(fn) + ": mode must be 'reduced' or 'complete', got '" +
+                                mode + "'");
+}
+
+/// The first `cols` columns of the identity, rows x cols.
+template <typename T>
+mtl::mat::dense2D<T> eye_columns(std::size_t rows, std::size_t cols) {
+    mtl::mat::dense2D<T> E(rows, cols);
+    for (std::size_t i = 0; i < rows; ++i)
+        for (std::size_t j = 0; j < cols; ++j) E(i, j) = (i == j) ? T(1) : T(0);
+    return E;
+}
+
+/// Q_k = H_0^H ... H_{k-1}^H E, for the reflectors stored below the diagonal of
+/// `F` (column j's reflector in column j) and E the first `cols` columns of the
+/// identity: the first `cols` columns of the product. qr_extract_Q builds the
+/// same product on the whole identity, so with cols < m this is its leading
+/// columns, formed without the m x m matrix (#269). The loop is
+/// qr_extract_Q's, column start included: columns before j are still columns
+/// of the identity, which H_j^H leaves alone.
+template <typename T>
+mtl::mat::dense2D<T> leading_q_columns(const mtl::mat::dense2D<T>& F,
+                                       const mtl::vec::dense_vector<T>& tau, std::size_t cols,
+                                       bool reflector_in_row) {
+    const std::size_t m = reflector_in_row ? F.num_cols() : F.num_rows();
+    const std::size_t k = tau.size();
+    auto Q = eye_columns<T>(m, cols);
+    for (std::size_t jj = 0; jj < k; ++jj) {
+        const std::size_t j = k - 1 - jj;
+        const std::size_t len = m - j;
+        mtl::vec::dense_vector<T> v(len);
+        v(0) = T(1);
+        for (std::size_t i = 1; i < len; ++i) v(i) = reflector_in_row ? F(j, j + i) : F(j + i, j);
+        mtl::apply_householder_left(Q, v, mtl::functor::scalar::conj<T>::apply(tau(j)), j, j);
+    }
+    return Q;
+}
+
 // ===========================================================================
 // QR — Householder, for least squares and orthogonalization
 // ===========================================================================
@@ -96,6 +138,7 @@ struct QRFactor {
     mtl::mat::dense2D<T> QR;                  // Householder vectors + R
     mtl::vec::dense_vector<T> tau;
     std::size_t nrows, ncols;
+    bool reduced;   // Q is m x n and R n x n; otherwise m x m and m x n
 };
 
 template <typename T>
@@ -104,7 +147,8 @@ void register_qr(nb::module_& m) {
     const std::string name = std::string("QRFactor_") + type_suffix<T>();
 
     nb::class_<Wrap>(m, name.c_str())
-        .def("__init__", [](Wrap* self, const MatArg<T>& A_in) {
+        .def("__init__", [](Wrap* self, const MatArg<T>& A_in, const std::string& mode) {
+            const bool reduced = parse_mode(mode, "qr");
             auto A = owned_copy<T>(A_in);
             const std::size_t m_ = A.num_rows(), n_ = A.num_cols();
             if (m_ < n_)
@@ -115,41 +159,61 @@ void register_qr(nb::module_& m) {
                 nogil guard;
                 mtl::qr_factor(A, tau);
             }
-            new (self) Wrap{std::move(A), std::move(tau), m_, n_};
-        }, "A"_a, "Householder QR factorization A = Q R")
+            new (self) Wrap{std::move(A), std::move(tau), m_, n_, reduced};
+        }, "A"_a, "mode"_a = "reduced",
+           "Householder QR factorization A = Q R. mode='reduced' (the default, "
+           "as in NumPy) gives Q m x n and R n x n; mode='complete' gives Q m x m "
+           "and R m x n.")
+        .def_prop_ro("mode", [](const Wrap& s) { return s.reduced ? "reduced" : "complete"; })
         .def_prop_ro("shape", [](const Wrap& s) {
             return std::pair<std::size_t, std::size_t>(s.nrows, s.ncols);
         })
         .def_prop_ro("dtype", [](const Wrap&) { return type_suffix<T>(); })
         .def_prop_ro("Q", [](const Wrap& s) {
-            mtl::mat::dense2D<T> Q(s.nrows, s.nrows);
+            mtl::mat::dense2D<T> Q;
             {
                 nogil guard;
-                Q = mtl::qr_extract_Q(s.QR, s.tau);
+                Q = s.reduced ? leading_q_columns<T>(s.QR, s.tau, s.ncols, false)
+                              : mtl::qr_extract_Q(s.QR, s.tau);
             }
             return wrap_matrix<T>(std::move(Q));
-        }, "The orthogonal factor Q, formed explicitly from the reflectors")
+        }, "The orthogonal factor Q, formed explicitly from the reflectors: m x n "
+           "with orthonormal columns in the reduced mode, m x m in the complete one")
         .def_prop_ro("R", [](const Wrap& s) {
-            mtl::mat::dense2D<T> R(s.nrows, s.ncols);
+            const std::size_t rows = s.reduced ? s.ncols : s.nrows;
+            mtl::mat::dense2D<T> R(rows, s.ncols);
             {
                 nogil guard;
-                R = mtl::qr_extract_R(s.QR);
+                for (std::size_t i = 0; i < rows; ++i)
+                    for (std::size_t j = 0; j < s.ncols; ++j)
+                        R(i, j) = (j >= i) ? s.QR(i, j) : T(0);
             }
             return wrap_matrix<T>(std::move(R));
-        }, "The upper triangular factor R")
+        }, "The upper triangular factor R: n x n in the reduced mode, m x n in "
+           "the complete one")
         .def("solve", [](const Wrap& s, const VecArg<T>& b_in) {
             const auto& b = as_vector<T>(b_in);
             if (b.size() != s.nrows)
                 throw std::invalid_argument(
                     "qr.solve: RHS length " + std::to_string(b.size()) +
                     " does not match the row count " + std::to_string(s.nrows));
+            // The back substitution divides by R's diagonal, so an exact zero
+            // there gave inf or NaN with no error (#269). A rank-deficient A
+            // whose R has a tiny but nonzero diagonal still solves.
+            for (std::size_t i = 0; i < s.ncols; ++i)
+                if (s.QR(i, i) == T(0))
+                    throw std::invalid_argument(
+                        "qr.solve: R is singular: its diagonal is zero at row " +
+                        std::to_string(i) + ", so A does not have full column rank");
             mtl::vec::dense_vector<T> x(s.ncols);
             {
                 nogil guard;
                 mtl::qr_solve(s.QR, s.tau, x, b);
             }
             return wrap_vector<T>(std::move(x));
-        }, "b"_a, "Least-squares solution of min ||A x - b||_2")
+        }, "b"_a,
+           "Least-squares solution of min ||A x - b||_2. An exact zero on R's "
+           "diagonal (A without full column rank) raises ValueError.")
         .def("__repr__", [name](const Wrap& s) {
             return "mtl5." + name + "(shape=(" + std::to_string(s.nrows) + ", " +
                    std::to_string(s.ncols) + "))";
@@ -164,6 +228,7 @@ struct LQFactor {
     mtl::mat::dense2D<T> LQ;
     mtl::vec::dense_vector<T> tau;
     std::size_t nrows, ncols;
+    bool reduced;   // L is m x k and Q k x n, k = min(m, n); otherwise m x n, n x n
 };
 
 template <typename T>
@@ -172,7 +237,8 @@ void register_lq(nb::module_& m) {
     const std::string name = std::string("LQFactor_") + type_suffix<T>();
 
     nb::class_<Wrap>(m, name.c_str())
-        .def("__init__", [](Wrap* self, const MatArg<T>& A_in) {
+        .def("__init__", [](Wrap* self, const MatArg<T>& A_in, const std::string& mode) {
+            const bool reduced = parse_mode(mode, "lq");
             auto A = owned_copy<T>(A_in);
             const std::size_t m_ = A.num_rows(), n_ = A.num_cols();
             mtl::vec::dense_vector<T> tau;
@@ -180,28 +246,51 @@ void register_lq(nb::module_& m) {
                 nogil guard;
                 mtl::lq_factor(A, tau);
             }
-            new (self) Wrap{std::move(A), std::move(tau), m_, n_};
-        }, "A"_a, "Householder LQ factorization A = L Q")
+            new (self) Wrap{std::move(A), std::move(tau), m_, n_, reduced};
+        }, "A"_a, "mode"_a = "reduced",
+           "Householder LQ factorization A = L Q. With k = min(m, n), "
+           "mode='reduced' (the default, as for qr) gives L m x k and Q k x n; "
+           "mode='complete' gives L m x n and Q n x n.")
+        .def_prop_ro("mode", [](const Wrap& s) { return s.reduced ? "reduced" : "complete"; })
         .def_prop_ro("shape", [](const Wrap& s) {
             return std::pair<std::size_t, std::size_t>(s.nrows, s.ncols);
         })
         .def_prop_ro("dtype", [](const Wrap&) { return type_suffix<T>(); })
         .def_prop_ro("L", [](const Wrap& s) {
-            mtl::mat::dense2D<T> L(s.nrows, s.ncols);
+            const std::size_t k = s.nrows < s.ncols ? s.nrows : s.ncols;
+            const std::size_t cols = s.reduced ? k : s.ncols;
+            mtl::mat::dense2D<T> L(s.nrows, cols);
             {
                 nogil guard;
-                L = mtl::lq_extract_L(s.LQ);
+                for (std::size_t i = 0; i < s.nrows; ++i)
+                    for (std::size_t j = 0; j < cols; ++j)
+                        L(i, j) = (j <= i) ? s.LQ(i, j) : T(0);
             }
             return wrap_matrix<T>(std::move(L));
-        }, "The lower triangular factor L")
+        }, "The lower triangular factor L: m x k in the reduced mode, m x n in "
+           "the complete one")
         .def_prop_ro("Q", [](const Wrap& s) {
-            mtl::mat::dense2D<T> Q(s.ncols, s.ncols);
+            const std::size_t k = s.nrows < s.ncols ? s.nrows : s.ncols;
+            mtl::mat::dense2D<T> Q;
             {
                 nogil guard;
-                Q = mtl::lq_extract_Q(s.LQ, s.tau);
+                if (s.reduced) {
+                    // Q = H_{k-1} ... H_0, so its first k rows are the
+                    // adjoint of the first k columns of Q^H = H_0^H ...
+                    // H_{k-1}^H, which leading_q_columns forms without the
+                    // n x n matrix.
+                    auto P = leading_q_columns<T>(s.LQ, s.tau, k, true);
+                    Q = mtl::mat::dense2D<T>(k, s.ncols);
+                    for (std::size_t i = 0; i < k; ++i)
+                        for (std::size_t j = 0; j < s.ncols; ++j)
+                            Q(i, j) = mtl::functor::scalar::conj<T>::apply(P(j, i));
+                } else {
+                    Q = mtl::lq_extract_Q(s.LQ, s.tau);
+                }
             }
             return wrap_matrix<T>(std::move(Q));
-        }, "The orthogonal factor Q")
+        }, "The orthogonal factor Q: k x n with orthonormal rows in the reduced "
+           "mode, n x n in the complete one")
         .def("__repr__", [name](const Wrap& s) {
             return "mtl5." + name + "(shape=(" + std::to_string(s.nrows) + ", " +
                    std::to_string(s.ncols) + "))";

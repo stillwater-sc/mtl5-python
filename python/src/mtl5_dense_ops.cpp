@@ -51,6 +51,9 @@
 #include <mtl/operation/syr2k.hpp>
 
 #include <complex>
+#include <limits>
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <cstddef>
 #include <stdexcept>
@@ -179,33 +182,59 @@ void register_eigen(nb::module_& m) {
        "Eigenvalues and eigenvectors of a symmetric matrix, as (w, Q) with "
        "A = Q diag(w) Q^T");
 
-    m.def("svd", [](const MV& A_mv, double tol) {
+    m.def("svd", [](const MV& A_mv, double tol, bool full_matrices) {
         const std::size_t rows = A_mv.mat.num_rows(), cols = A_mv.mat.num_cols();
         const std::size_t k = rows < cols ? rows : cols;
-        std::vector<double> Ud(rows * rows), sd(k), Vd(cols * cols);
+        // full_matrices=False is the thin SVD: U is rows x k and V cols x k,
+        // so a tall A never forms the rows x rows U (#269).
+        const std::size_t ucols = full_matrices ? rows : k;
+        const std::size_t vcols = full_matrices ? cols : k;
+        std::vector<double> Ud(rows * ucols), sd(k), Vd(cols * vcols);
+        // One-sided Jacobi cannot orthogonalise below the element type's
+        // epsilon, so a smaller tol never converged: the default 1e-10 made
+        // every float32 svd raise "did not converge in 60 sweeps" (#269). Such
+        // a tol is raised to epsilon, MTL5's own default; float64's default
+        // 1e-10 is above its epsilon and unchanged.
+        const T t = std::max(static_cast<T>(tol), std::numeric_limits<T>::epsilon());
         {
             nogil guard;
-            auto [U, S, V] = mtl::svd(A_mv.mat, static_cast<T>(tol));
-            for (std::size_t r = 0; r < U.num_rows(); ++r)
-                for (std::size_t c = 0; c < U.num_cols(); ++c)
-                    Ud[r * U.num_cols() + c] = static_cast<double>(U(r, c));
-            // MTL5 hands back S as a matrix; NumPy's convention is the vector
-            // of singular values, so take the diagonal.
-            for (std::size_t i = 0; i < k; ++i) sd[i] = static_cast<double>(S(i, i));
-            for (std::size_t r = 0; r < V.num_rows(); ++r)
-                for (std::size_t c = 0; c < V.num_cols(); ++c)
-                    Vd[r * V.num_cols() + c] = static_cast<double>(V(r, c));
+            auto copy_out = [&](const auto& U, const auto& V) {
+                for (std::size_t r = 0; r < rows; ++r)
+                    for (std::size_t c = 0; c < ucols; ++c)
+                        Ud[r * ucols + c] = static_cast<double>(U(r, c));
+                for (std::size_t r = 0; r < cols; ++r)
+                    for (std::size_t c = 0; c < vcols; ++c)
+                        Vd[r * vcols + c] = static_cast<double>(V(r, c));
+            };
+            if (full_matrices) {
+                auto [U, S, V] = mtl::svd(A_mv.mat, t);
+                // MTL5 hands back S as a matrix; NumPy's convention is the
+                // vector of singular values, so take the diagonal.
+                for (std::size_t i = 0; i < k; ++i) sd[i] = static_cast<double>(S(i, i));
+                copy_out(U, V);
+            } else {
+                mtl::mat::dense2D<T> U, V;
+                mtl::vec::dense_vector<T> s;
+                mtl::svd(A_mv.mat, U, s, V, t);
+                for (std::size_t i = 0; i < k; ++i) sd[i] = static_cast<double>(s[i]);
+                copy_out(U, V);
+            }
         }
-        auto Un = make_numpy_2d<double>(rows, rows, [&](double* b) {
-            for (std::size_t i = 0; i < rows * rows; ++i) b[i] = Ud[i];
+        auto Un = make_numpy_2d<double>(rows, ucols, [&](double* b) {
+            for (std::size_t i = 0; i < rows * ucols; ++i) b[i] = Ud[i];
         });
-        auto Vn = make_numpy_2d<double>(cols, cols, [&](double* b) {
-            for (std::size_t i = 0; i < cols * cols; ++i) b[i] = Vd[i];
+        auto Vn = make_numpy_2d<double>(cols, vcols, [&](double* b) {
+            for (std::size_t i = 0; i < cols * vcols; ++i) b[i] = Vd[i];
         });
         return std::make_tuple(Un, to_numpy_1d(sd), Vn);
-    }, "A"_a, "tol"_a = 1e-10,
+    }, "A"_a, "tol"_a = 1e-10, "full_matrices"_a = true,
        "Singular value decomposition, returned as (U, s, V) with s the vector "
-       "of singular values (NumPy's convention, not MTL5's diagonal matrix)");
+       "of singular values (NumPy's convention, not MTL5's diagonal matrix), "
+       "A = U diag(s) V^T. With full_matrices=True (the default, as in NumPy) U "
+       "is m x m and V n x n. With full_matrices=False, the thin SVD, U is m x k "
+       "and V n x k for k = min(m, n): for a tall A that avoids forming the "
+       "m x m U. Note V, not NumPy's Vh. A tol below the element type's "
+       "epsilon is raised to epsilon, so float32 converges.");
 
     m.def("svdvals", [](const MV& A_mv) {
         std::vector<double> out;
@@ -226,10 +255,75 @@ void register_eigen(nb::module_& m) {
 // (and MTL5's signatures) rather than allocating. That is the point of these:
 // accumulating into an existing C is what makes them useful.
 // ===========================================================================
+/// Whether two element ranges share memory. Two views of one NumPy array are
+/// distinct objects with one buffer, so an identity test would miss them.
+template <typename T>
+bool overlaps(const T* a, std::size_t na, const T* b, std::size_t nb) {
+    if (na == 0 || nb == 0) return false;
+    const auto lo_a = reinterpret_cast<std::uintptr_t>(a);
+    const auto lo_b = reinterpret_cast<std::uintptr_t>(b);
+    return lo_a < lo_b + nb * sizeof(T) && lo_b < lo_a + na * sizeof(T);
+}
+
+template <typename T>
+bool overlaps(const mtl::mat::dense2D<T>& X, const mtl::mat::dense2D<T>& Y) {
+    return overlaps(X.data(), X.num_rows() * X.num_cols(), Y.data(), Y.num_rows() * Y.num_cols());
+}
+
+template <typename T>
+bool overlaps(const mtl::mat::dense2D<T>& X, const mtl::vec::dense_vector<T>& y) {
+    return overlaps(X.data(), X.num_rows() * X.num_cols(), y.data(), y.size());
+}
+
+template <typename T>
+bool overlaps(const mtl::vec::dense_vector<T>& x, const mtl::vec::dense_vector<T>& y) {
+    return overlaps(x.data(), x.size(), y.data(), y.size());
+}
+
+/// An input that shares memory with the output it is read alongside: the
+/// routine writes the output while it still reads the input, so syrk(1, C, 1,
+/// C) read entries of C it had already updated (#269). Such an input is read
+/// from a copy, taken before the routine starts. `copy` holds it.
+/// The copy is element by element into fresh storage: the containers' default
+/// copy constructor may keep an external (NumPy) buffer rather than copy it.
+template <typename T>
+void deep_copy(const mtl::mat::dense2D<T>& in, std::optional<mtl::mat::dense2D<T>>& out) {
+    out.emplace(in.num_rows(), in.num_cols());
+    for (std::size_t r = 0; r < in.num_rows(); ++r)
+        for (std::size_t c = 0; c < in.num_cols(); ++c) (*out)(r, c) = in(r, c);
+}
+
+template <typename T>
+void deep_copy(const mtl::vec::dense_vector<T>& in, std::optional<mtl::vec::dense_vector<T>>& out) {
+    out.emplace(in.size());
+    for (std::size_t i = 0; i < in.size(); ++i) (*out)[i] = in[i];
+}
+
+template <typename X, typename Out>
+const X& unaliased(const X& in, const Out& out, std::optional<X>& copy) {
+    if (!overlaps(in, out)) return in;
+    deep_copy(in, copy);
+    return *copy;
+}
+
+/// A triangular solve divides by the diagonal, so an exact zero there gives inf
+/// or NaN with no error, as in reference BLAS. LAPACK's trtrs and SciPy's
+/// solve_triangular refuse it; so does this, naming the 0-based row (#269).
+template <typename T>
+void require_nonzero_diagonal(const mtl::mat::dense2D<T>& A, std::size_t n, const char* fn) {
+    for (std::size_t i = 0; i < n; ++i)
+        if (A(i, i) == T(0))
+            throw std::invalid_argument(std::string(fn) +
+                                        ": singular matrix: the diagonal is zero at row " +
+                                        std::to_string(i));
+}
+
 template <typename T>
 void register_blas(nb::module_& m) {
     using MV = MatrixView<T>;
     using VV = VectorView<T>;
+    using Mat = mtl::mat::dense2D<T>;
+    using Vec = mtl::vec::dense_vector<T>;
 
     m.def("ger", [](double alpha, const VV& x, const VV& y, MV& A) {
         if (A.mat.num_rows() != x.vec.size() || A.mat.num_cols() != y.vec.size())
@@ -245,7 +339,10 @@ void register_blas(nb::module_& m) {
         if (A.mat.num_cols() != x.vec.size() || A.mat.num_rows() != y.vec.size())
             throw std::invalid_argument("symv: dimension mismatch");
         nogil guard;
-        mtl::symv(static_cast<T>(alpha), A.mat, x.vec, static_cast<T>(beta), y.vec);
+        std::optional<Mat> Ac;
+        std::optional<Vec> xc;
+        mtl::symv(static_cast<T>(alpha), unaliased(A.mat, y.vec, Ac), unaliased(x.vec, y.vec, xc),
+                  static_cast<T>(beta), y.vec);
     }, "alpha"_a, "A"_a, "x"_a, "beta"_a, "y"_a,
        "Symmetric matrix-vector product in place: y = alpha*A*x + beta*y");
 
@@ -260,26 +357,34 @@ void register_blas(nb::module_& m) {
     m.def("trsv", [](const MV& A, VV& x, bool upper, bool unit_diag) {
         if (A.mat.num_rows() != A.mat.num_cols() || A.mat.num_cols() != x.vec.size())
             throw std::invalid_argument("trsv: A must be square and match len(x)");
+        if (!unit_diag) require_nonzero_diagonal(A.mat, x.vec.size(), "trsv");
         nogil guard;
-        mtl::trsv(A.mat, x.vec, upper, unit_diag);
+        std::optional<Mat> Ac;
+        mtl::trsv(unaliased(A.mat, x.vec, Ac), x.vec, upper, unit_diag);
     }, "A"_a, "x"_a, "upper"_a = true, "unit_diag"_a = false,
-       "Triangular solve in place: x = A^-1 x");
+       "Triangular solve in place: x = A^-1 x. An exact zero on A's diagonal "
+       "raises ValueError, as LAPACK's trtrs and SciPy's solve_triangular do "
+       "(reference BLAS would return inf or NaN).");
 
     m.def("trmm", [](double alpha, const MV& A, MV& B, bool upper, bool unit_diag) {
         if (A.mat.num_rows() != A.mat.num_cols() || A.mat.num_cols() != B.mat.num_rows())
             throw std::invalid_argument("trmm: A must be square with num_cols == B.num_rows");
         nogil guard;
-        mtl::trmm(static_cast<T>(alpha), A.mat, B.mat, upper, unit_diag);
+        std::optional<Mat> Ac;
+        mtl::trmm(static_cast<T>(alpha), unaliased(A.mat, B.mat, Ac), B.mat, upper, unit_diag);
     }, "alpha"_a, "A"_a, "B"_a, "upper"_a = true, "unit_diag"_a = false,
        "Triangular matrix-matrix product in place: B = alpha*A*B");
 
     m.def("trsm", [](double alpha, const MV& A, MV& B, bool upper, bool unit_diag) {
         if (A.mat.num_rows() != A.mat.num_cols() || A.mat.num_cols() != B.mat.num_rows())
             throw std::invalid_argument("trsm: A must be square with num_cols == B.num_rows");
+        if (!unit_diag) require_nonzero_diagonal(A.mat, A.mat.num_rows(), "trsm");
         nogil guard;
-        mtl::trsm(static_cast<T>(alpha), A.mat, B.mat, upper, unit_diag);
+        std::optional<Mat> Ac;
+        mtl::trsm(static_cast<T>(alpha), unaliased(A.mat, B.mat, Ac), B.mat, upper, unit_diag);
     }, "alpha"_a, "A"_a, "B"_a, "upper"_a = true, "unit_diag"_a = false,
-       "Triangular solve with multiple RHS in place: solve A X = alpha*B");
+       "Triangular solve with multiple RHS in place: solve A X = alpha*B. An "
+       "exact zero on A's diagonal raises ValueError, as in trsv.");
 
     m.def("symm", [](double alpha, const MV& A, const MV& B, double beta, MV& C) {
         if (A.mat.num_rows() != A.mat.num_cols())
@@ -288,7 +393,9 @@ void register_blas(nb::module_& m) {
             C.mat.num_rows() != A.mat.num_rows() || C.mat.num_cols() != B.mat.num_cols())
             throw std::invalid_argument("symm: dimension mismatch");
         nogil guard;
-        mtl::symm(static_cast<T>(alpha), A.mat, B.mat, static_cast<T>(beta), C.mat);
+        std::optional<Mat> Ac, Bc;
+        mtl::symm(static_cast<T>(alpha), unaliased(A.mat, C.mat, Ac), unaliased(B.mat, C.mat, Bc),
+                  static_cast<T>(beta), C.mat);
     }, "alpha"_a, "A"_a, "B"_a, "beta"_a, "C"_a,
        "Symmetric matrix-matrix product in place: C = alpha*A*B + beta*C");
 
@@ -296,7 +403,8 @@ void register_blas(nb::module_& m) {
         if (C.mat.num_rows() != A.mat.num_rows() || C.mat.num_cols() != A.mat.num_rows())
             throw std::invalid_argument("syrk: C must be A.num_rows x A.num_rows");
         nogil guard;
-        mtl::syrk(static_cast<T>(alpha), A.mat, static_cast<T>(beta), C.mat);
+        std::optional<Mat> Ac;
+        mtl::syrk(static_cast<T>(alpha), unaliased(A.mat, C.mat, Ac), static_cast<T>(beta), C.mat);
     }, "alpha"_a, "A"_a, "beta"_a, "C"_a,
        "Symmetric rank-k update in place: C = alpha*A*A^T + beta*C "
        "(both triangles written)");
@@ -307,7 +415,9 @@ void register_blas(nb::module_& m) {
         if (C.mat.num_rows() != A.mat.num_rows() || C.mat.num_cols() != A.mat.num_rows())
             throw std::invalid_argument("syr2k: C must be A.num_rows x A.num_rows");
         nogil guard;
-        mtl::syr2k(static_cast<T>(alpha), A.mat, B.mat, static_cast<T>(beta), C.mat);
+        std::optional<Mat> Ac, Bc;
+        mtl::syr2k(static_cast<T>(alpha), unaliased(A.mat, C.mat, Ac), unaliased(B.mat, C.mat, Bc),
+                   static_cast<T>(beta), C.mat);
     }, "alpha"_a, "A"_a, "B"_a, "beta"_a, "C"_a,
        "Symmetric rank-2k update in place: C = alpha*(A*B^T + B*A^T) + beta*C");
 }

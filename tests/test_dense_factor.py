@@ -42,7 +42,7 @@ class TestQR:
         A, _ = lstsq
         fac = mtl5.qr(mtl5.matrix(A))
         Q, R = fac.Q.to_numpy(), fac.R.to_numpy()
-        assert np.linalg.norm(Q.T @ Q - np.eye(Q.shape[0])) < 1e-11
+        assert np.linalg.norm(Q.T @ Q - np.eye(Q.shape[1])) < 1e-11
         assert np.linalg.norm(Q @ R - A) / np.linalg.norm(A) < 1e-12
 
     def test_r_is_upper_triangular(self, lstsq):
@@ -103,19 +103,26 @@ class TestLQ:
 
     @pytest.mark.parametrize("shape", [(40, 200), (20, 20), (200, 40), (1, 5), (5, 1)])
     def test_accepts_any_shape(self, shape):
-        """LQ has no shape restriction, unlike QR.
-
-        A tall A gives the economy form — L is num_rows x num_cols and Q is
-        num_cols x num_cols — and still reconstructs exactly, so there is
-        nothing to reject.
-        """
+        """LQ has no shape restriction, unlike QR, and reconstructs in both
+        modes. With k = min(m, n), the reduced L is m x k and Q k x n with
+        orthonormal rows; the complete L is m x n and Q n x n (#269)."""
         A = np.random.default_rng(11).standard_normal(shape)
+        k = min(shape)
         fac = mtl5.lq(mtl5.matrix(A))
         L, Q = fac.L.to_numpy(), fac.Q.to_numpy()
+        assert fac.mode == "reduced"
+        assert Q.shape == (k, shape[1])
+        assert L.shape == (shape[0], k)
+        assert np.linalg.norm(L @ Q - A) / np.linalg.norm(A) < 1e-12
+        assert np.linalg.norm(Q @ Q.T - np.eye(k)) < 1e-11
+
+        fac = mtl5.lq(mtl5.matrix(A), mode="complete")
+        L, Q = fac.L.to_numpy(), fac.Q.to_numpy()
+        assert fac.mode == "complete"
         assert Q.shape == (shape[1], shape[1])
         assert L.shape == shape
         assert np.linalg.norm(L @ Q - A) / np.linalg.norm(A) < 1e-12
-        assert np.linalg.norm(Q @ Q.T - np.eye(Q.shape[0])) < 1e-11
+        assert np.linalg.norm(Q @ Q.T - np.eye(shape[1])) < 1e-11
 
 
 class TestLDLT:

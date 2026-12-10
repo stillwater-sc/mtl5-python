@@ -66,6 +66,14 @@ def table_row(out: str, name: str, count: int) -> list[float]:
     return values
 
 
+def blocked_mpmath(tmp_path: Path) -> dict:
+    """An environment in which `import mpmath` fails, as on CI's lanes without it."""
+    stub = tmp_path / "stub"
+    stub.mkdir(exist_ok=True)
+    (stub / "mpmath.py").write_text("raise ImportError('blocked by the test')\n")
+    return {"PYTHONPATH": os.pathsep.join([str(stub), os.environ.get("PYTHONPATH", "")])}
+
+
 def section(out: str, title: str) -> str:
     start = out.index(title)
     end = out.find("\n\n\n", start)
@@ -118,19 +126,20 @@ class TestPrecisionShowcase:
         # CodeRabbit on #261: without mpmath the reference fell back to ones,
         # so it must not depend on mpmath; "blocked" shadows it with a module
         # whose import fails, the path CI's lanes without mpmath take.
-        env_extra = None
-        if mpmath == "blocked":
-            stub = tmp_path / "stub"
-            stub.mkdir()
-            (stub / "mpmath.py").write_text("raise ImportError('blocked by the test')\n")
-            env_extra = {
-                "PYTHONPATH": os.pathsep.join([str(stub), os.environ.get("PYTHONPATH", "")])
-            }
+        env_extra = blocked_mpmath(tmp_path) if mpmath == "blocked" else None
         out = section(
             run("precision_showcase.py", cwd=tmp_path, env_extra=env_extra), "Hilbert Matrix"
         )
         p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < 1e-8
+
+    def test_the_harmonic_reference_does_not_depend_on_mpmath_or_long_double(self, tmp_path):
+        # #269: without mpmath the reference was a long double sum, which is
+        # a double sum on MSVC and macOS arm64: 12.090146129863433, 6 ulps
+        # from H_100000 rounded. math.fsum of the float64 terms gives the
+        # correctly rounded value everywhere.
+        out = run("precision_showcase.py", cwd=tmp_path, env_extra=blocked_mpmath(tmp_path))
+        assert "Reference H_100000 ≈ 12.090146129863427" in out
 
 
 class TestIterativeRefinement:
@@ -167,15 +176,39 @@ class TestTruss:
         assert not re.search(r"\s0\.000\s.*(Tension|Compress)", out)
 
 
+# The largest RMSE each type may have, relative to f64's (see below).
+QUANTIZED_BOUNDS = {
+    "f32": 1.0001,
+    "f64": 1.0001,
+    "posit32": 1.0001,
+    "lns32": 1.0001,
+    "posit16": 1.01,
+    "lns16": 1.05,
+    "fixpnt16": 1.1,
+    "fixpnt8": 1.9,
+    "posit8": 5.6,
+}
+
+
 class TestQuantizedInference:
     def test_every_listed_type_is_evaluated_and_finite(self, tmp_path):
         # #259: lns16 and lns32 were listed as available but never evaluated.
         out = section(run("quantized_inference.py", cwd=tmp_path), "Inference Accuracy")
-        for name in ("f32", "f64", "posit32", "posit16", "posit8", "fixpnt16", "fixpnt8"):
+        for name in QUANTIZED_BOUNDS:
             assert all(math.isfinite(v) for v in table_row(out, name, 3)), name
-        for name in ("lns32", "lns16"):
-            rmse = table_row(out, name, 3)[0]
-            assert math.isfinite(rmse) and rmse < 0.1, (name, rmse)
+
+    def test_each_type_stays_within_its_measured_rmse(self, tmp_path):
+        # #269: the test checked only isfinite, and rmse < 0.1 for lns. The
+        # data are seeded, so each type's RMSE relative to f64 is pinned:
+        # measured 1.00x for the 32-bit types, 1.00x to 1.03x for the 16-bit
+        # ones, 1.71x for fixpnt8 and 5.10x for posit8. The bounds leave about
+        # 10% headroom over those.
+        out = section(run("quantized_inference.py", cwd=tmp_path), "Inference Accuracy")
+        f64 = table_row(out, "f64", 3)[0]
+        assert f64 == pytest.approx(5.333056e-02, rel=1e-5)
+        for name, bound in QUANTIZED_BOUNDS.items():
+            ratio = table_row(out, name, 3)[0] / f64
+            assert ratio < bound, (name, ratio)
 
 
 class TestHeatEquation:
@@ -184,6 +217,17 @@ class TestHeatEquation:
         m = re.search(r"Max temperature: (\S+) \(started at (\S+)\)", out)
         assert m, out
         assert 0 < float(m.group(1)) < float(m.group(2))
+
+    def test_the_printed_result_is_pinned(self, tmp_path):
+        # #269: #261 moved the time loop to one lu() and lu.solve per step;
+        # pinning the printed values holds any later change to the same output.
+        out = run("heat_equation_1d.py", cwd=tmp_path)
+        m = re.search(r"Max temperature: (\S+) \(started at (\S+)\)", out)
+        assert float(m.group(1)) == pytest.approx(5.774917e-01, rel=1e-6)
+        assert float(m.group(2)) == pytest.approx(9.948074e-01, rel=1e-6)
+        final = re.search(r"Final \|\|T\|\|₂ = (\S+)", out)
+        assert final, out
+        assert float(final.group(1)) == pytest.approx(2.239809e00, rel=1e-6)
 
 
 class TestPandasSensorAnalysis:
@@ -213,3 +257,17 @@ def test_the_plot_branch_writes_its_figure(script, png, tmp_path):
     pytest.importorskip("matplotlib")
     run(script, "--plot", cwd=tmp_path)
     assert (tmp_path / png).stat().st_size > 0
+
+
+def test_every_application_script_is_run_by_a_test():
+    """The tests name their scripts, so a new applications/*.py would be run by
+    none of them (#269). Each must appear in a run(...) call in this file."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    run_by_a_test = set(re.findall(r"""run\(\s*["']([\w.]+\.py)["']""", source))
+    run_by_a_test |= set(
+        re.findall(r"""\(\s*["']([\w.]+\.py)["'],\s*["'][\w.]+\.png["']\)""", source)
+    )
+    scripts = {p.name for p in APPS.glob("*.py")}
+    assert scripts, APPS
+    missing = scripts - run_by_a_test
+    assert not missing, f"no test runs {sorted(missing)}"

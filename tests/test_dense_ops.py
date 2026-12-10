@@ -344,3 +344,333 @@ class TestVectorPredicates:
     def test_length_mismatch(self):
         with pytest.raises(ValueError, match="same length"):
             mtl5.is_orthogonal_to(V(np.ones(3)), V(np.ones(4)))
+
+
+# ---------------------------------------------------------------------------
+# #269: aliasing, zero diagonals, reduced factors, float32
+# ---------------------------------------------------------------------------
+N_ALIAS = 200
+
+
+def rel_err(got, want):
+    return np.linalg.norm(got - want) / np.linalg.norm(want)
+
+
+class TestAliasedOperands:
+    """An input that shares memory with the output it is read alongside.
+    syrk(1, C, 1, C) read entries of C it had already updated, and was off by
+    5.68 at n = 200 (#269). The binding now reads such an input from a copy.
+    The other routines measured correct aliased, and these pin them."""
+
+    @pytest.fixture
+    def rng(self):
+        return np.random.default_rng(0)
+
+    @pytest.mark.parametrize("beta", [0.0, 1.0])
+    @pytest.mark.parametrize("same_wrapper", [True, False], ids=["one-wrapper", "two-views"])
+    def test_syrk_with_c_as_a(self, rng, beta, same_wrapper):
+        C0 = sym(N_ALIAS, seed=1)
+        C = np.array(C0)
+        Cm = M(C)
+        mtl5.syrk(1.0, Cm if same_wrapper else M(C), beta, Cm)
+        assert rel_err(C, C0 @ C0.T + beta * C0) < 1e-13
+
+    @pytest.mark.parametrize("beta", [0.0, 1.0])
+    @pytest.mark.parametrize("which", ["A", "B"])
+    def test_syr2k_with_c_as_an_input(self, rng, beta, which):
+        C0 = sym(N_ALIAS, seed=2)
+        X = rng.standard_normal((N_ALIAS, N_ALIAS))
+        C = np.array(C0)
+        Cm = M(C)
+        A, B = (Cm, M(X)) if which == "A" else (M(X), Cm)
+        mtl5.syr2k(1.0, A, B, beta, Cm)
+        A0, B0 = (C0, X) if which == "A" else (X, C0)
+        assert rel_err(C, A0 @ B0.T + B0 @ A0.T + beta * C0) < 1e-13
+
+    @pytest.mark.parametrize("beta", [0.0, 1.0])
+    def test_symv_with_y_as_x(self, rng, beta):
+        S = sym(N_ALIAS, seed=3)
+        y0 = rng.standard_normal(N_ALIAS)
+        y = np.array(y0)
+        ym = V(y)
+        mtl5.symv(1.0, M(S), ym, beta, ym)
+        assert rel_err(y, S @ y0 + beta * y0) < 1e-13
+
+    @pytest.mark.parametrize("beta", [0.0, 1.0])
+    @pytest.mark.parametrize("which", ["A", "B"])
+    def test_symm_with_c_as_an_input(self, rng, beta, which):
+        S = sym(N_ALIAS, seed=4)
+        C0 = sym(N_ALIAS, seed=5) if which == "A" else rng.standard_normal((N_ALIAS, N_ALIAS))
+        C = np.array(C0)
+        Cm = M(C)
+        if which == "A":
+            B = rng.standard_normal((N_ALIAS, N_ALIAS))
+            mtl5.symm(1.0, Cm, M(B), beta, Cm)
+            want = C0 @ B + beta * C0
+        else:
+            mtl5.symm(1.0, M(S), Cm, beta, Cm)
+            want = S @ C0 + beta * C0
+        assert rel_err(C, want) < 1e-13
+
+    @pytest.mark.parametrize("upper", [True, False])
+    def test_trmm_with_b_as_a(self, rng, upper):
+        B0 = rng.standard_normal((N_ALIAS, N_ALIAS))
+        B = np.array(B0)
+        Bm = M(B)
+        mtl5.trmm(1.0, Bm, Bm, upper=upper)
+        tri = np.triu(B0) if upper else np.tril(B0)
+        assert rel_err(B, tri @ B0) < 1e-13
+
+    @pytest.mark.parametrize("upper", [True, False])
+    def test_trsm_with_b_as_a(self, rng, upper):
+        B0 = rng.standard_normal((N_ALIAS, N_ALIAS)) + N_ALIAS * np.eye(N_ALIAS)
+        B = np.array(B0)
+        Bm = M(B)
+        mtl5.trsm(1.0, Bm, Bm, upper=upper)
+        tri = np.triu(B0) if upper else np.tril(B0)
+        assert rel_err(B, np.linalg.solve(tri, B0)) < 1e-12
+
+    def test_disjoint_operands_are_not_copied_wrongly(self, rng):
+        """Two halves of one buffer do not overlap: the result is unchanged."""
+        buf = rng.standard_normal((2 * 6, 6))
+        A0, C0 = buf[:6].copy(), sym(6, seed=6)
+        buf[6:] = C0
+        mtl5.syrk(1.0, M(buf[:6]), 1.0, M(buf[6:]))
+        np.testing.assert_allclose(buf[6:], A0 @ A0.T + C0, rtol=1e-12)
+
+
+SINGULAR_UPPER = np.array([[1.0, 2.0], [0.0, 0.0]])
+
+
+class TestZeroDiagonal:
+    """A triangular solve divides by the diagonal. trsv, trsm and
+    QRFactor.solve returned inf or NaN for an exact zero there; they now raise
+    ValueError naming the row, as LAPACK's trtrs and SciPy's solve_triangular
+    refuse it (#269)."""
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_trsv(self, dtype):
+        x = mtl5.vector(np.ones(2, dtype=dtype))
+        with pytest.raises(
+            ValueError, match="trsv: singular matrix: the diagonal is zero at row 1"
+        ):
+            mtl5.trsv(mtl5.matrix(SINGULAR_UPPER.astype(dtype)), x)
+        np.testing.assert_array_equal(x.to_numpy(), [1.0, 1.0])  # untouched
+
+    def test_trsv_lower(self):
+        L = np.array([[0.0, 0.0], [2.0, 1.0]])
+        with pytest.raises(ValueError, match="zero at row 0"):
+            mtl5.trsv(M(L), V(np.ones(2)), upper=False)
+
+    def test_a_unit_diagonal_is_not_read(self):
+        x = np.ones(2)
+        mtl5.trsv(M(SINGULAR_UPPER), V(x), unit_diag=True)
+        np.testing.assert_allclose(x, [-1.0, 1.0])
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_trsm(self, dtype):
+        B = np.ones((2, 2), dtype=dtype)
+        with pytest.raises(
+            ValueError, match="trsm: singular matrix: the diagonal is zero at row 1"
+        ):
+            mtl5.trsm(1.0, mtl5.matrix(SINGULAR_UPPER.astype(dtype)), mtl5.matrix(B))
+        np.testing.assert_array_equal(B, np.ones((2, 2)))
+        mtl5.trsm(1.0, mtl5.matrix(SINGULAR_UPPER.astype(dtype)), mtl5.matrix(B), unit_diag=True)
+        np.testing.assert_allclose(B, [[-1.0, -1.0], [1.0, 1.0]])
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
+    def test_qr_solve(self, dtype):
+        f = mtl5.qr(np.array([[1.0, 0.0], [2.0, 0.0]], dtype=dtype))
+        with pytest.raises(ValueError, match="qr.solve: R is singular.*zero at row 1"):
+            f.solve(mtl5.vector(np.array([1.0, 2.0], dtype=dtype)))
+
+    def test_qr_solve_on_a_universal_type(self):
+        f = mtl5.qr(mtl5.convert(np.array([[1.0, 0.0], [2.0, 0.0]]), "posit32"))
+        with pytest.raises(ValueError, match="zero at row 1"):
+            f.solve(mtl5.vector_posit32(np.array([1.0, 2.0])))
+
+    def test_a_rank_deficient_r_with_a_tiny_diagonal_still_solves(self):
+        """R's last diagonal is 1.3e-15 here, not 0, so it is not refused, and
+        the answer is a least-squares solution of the consistent system."""
+        A = np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]])
+        b = np.array([1.0, 2.0, 3.0])
+        x = mtl5.qr(A).solve(V(b)).to_numpy()
+        assert np.all(np.isfinite(x))
+        np.testing.assert_allclose(A @ x, b, atol=1e-12)
+
+
+class TestReducedQR:
+    """mode="reduced" is the default, as in NumPy: Q m x n, R n x n. The full
+    m x m Q of a tall matrix was the only form, and allocated m^2 (#269)."""
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
+    def test_reduced_is_the_leading_part_of_complete(self, dtype):
+        rng = np.random.default_rng(10)
+        A = rng.standard_normal((9, 4)).astype(dtype)
+        if np.iscomplexobj(A):
+            A = A + 1j * rng.standard_normal((9, 4))
+        red, full = mtl5.qr(A), mtl5.qr(A, mode="complete")
+        assert red.mode == "reduced" and full.mode == "complete"
+        Qr, Rr = red.Q.to_numpy(), red.R.to_numpy()
+        Qf, Rf = full.Q.to_numpy(), full.R.to_numpy()
+        assert Qr.shape == (9, 4) and Rr.shape == (4, 4)
+        assert Qf.shape == (9, 9) and Rf.shape == (9, 4)
+        tol = 1e-5 if dtype == np.float32 else 1e-13
+        np.testing.assert_allclose(Qr, Qf[:, :4], atol=tol)
+        np.testing.assert_allclose(Rr, Rf[:4], atol=tol)
+        assert rel_err(Qr @ Rr, A) < tol
+        np.testing.assert_allclose(Qr.conj().T @ Qr, np.eye(4), atol=tol)
+
+    def test_matches_numpy_up_to_signs(self):
+        A = np.random.default_rng(11).standard_normal((8, 3))
+        Q, R = mtl5.qr(A).Q.to_numpy(), mtl5.qr(A).R.to_numpy()
+        Qn, Rn = np.linalg.qr(A)
+        d = np.sign(np.diag(R)) * np.sign(np.diag(Rn))
+        np.testing.assert_allclose(Q * d, Qn, atol=1e-12)
+        np.testing.assert_allclose(R * d[:, None], Rn, atol=1e-12)
+
+    def test_a_tall_matrix_never_forms_the_square_q(self):
+        """20000 x 5: the complete Q would be 3.2 GB."""
+        A = np.random.default_rng(12).standard_normal((20000, 5))
+        Q = mtl5.qr(A).Q.to_numpy()
+        assert Q.shape == (20000, 5)
+        np.testing.assert_allclose(Q.T @ Q, np.eye(5), atol=1e-12)
+
+    def test_a_universal_type(self):
+        A = np.random.default_rng(13).standard_normal((7, 3))
+        f = mtl5.qr(mtl5.convert(A, "posit32"))
+        Q, R = np.asarray(f.Q.to_numpy()), np.asarray(f.R.to_numpy())
+        assert Q.shape == (7, 3) and R.shape == (3, 3)
+        assert rel_err(Q @ R, A) < 1e-6
+
+    def test_solve_is_the_same_in_both_modes(self):
+        A = np.random.default_rng(14).standard_normal((9, 4))
+        b = np.random.default_rng(15).standard_normal(9)
+        x1 = mtl5.qr(A).solve(V(b)).to_numpy()
+        x2 = mtl5.qr(A, mode="complete").solve(V(b)).to_numpy()
+        np.testing.assert_array_equal(x1, x2)
+        np.testing.assert_allclose(x1, np.linalg.lstsq(A, b, rcond=None)[0], rtol=1e-10)
+
+    @pytest.mark.parametrize("factor", [mtl5.qr, mtl5.lq])
+    def test_an_unknown_mode_is_refused(self, factor):
+        with pytest.raises(ValueError, match="mode must be 'reduced' or 'complete'"):
+            factor(np.eye(3), mode="r")
+
+
+class TestReducedLQ:
+    @pytest.mark.parametrize("shape", [(3, 8), (8, 3), (5, 5)])
+    @pytest.mark.parametrize("dtype", [np.float64, np.complex128])
+    def test_reduced_is_the_leading_part_of_complete(self, shape, dtype):
+        rng = np.random.default_rng(16)
+        A = rng.standard_normal(shape).astype(dtype)
+        if np.iscomplexobj(A):
+            A = A + 1j * rng.standard_normal(shape)
+        k = min(shape)
+        red, full = mtl5.lq(A), mtl5.lq(A, mode="complete")
+        Lr, Qr = red.L.to_numpy(), red.Q.to_numpy()
+        Lf, Qf = full.L.to_numpy(), full.Q.to_numpy()
+        assert Lr.shape == (shape[0], k) and Qr.shape == (k, shape[1])
+        np.testing.assert_allclose(Qr, Qf[:k], atol=1e-13)
+        np.testing.assert_allclose(Lr, Lf[:, :k], atol=1e-13)
+        assert rel_err(Lr @ Qr, A) < 1e-13
+
+
+class TestThinSVD:
+    @pytest.mark.parametrize("shape", [(9, 5), (5, 9), (6, 6)])
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_full_matrices_false(self, shape, dtype):
+        A = np.random.default_rng(17).standard_normal(shape).astype(dtype)
+        k = min(shape)
+        U, s, Vm = mtl5.svd(mtl5.matrix(A), full_matrices=False)
+        assert U.shape == (shape[0], k) and Vm.shape == (shape[1], k) and s.shape == (k,)
+        tol = 1e-5 if dtype == np.float32 else 1e-10
+        assert rel_err(U @ np.diag(s) @ Vm.T, A) < tol
+        np.testing.assert_allclose(U.T @ U, np.eye(k), atol=tol)
+        np.testing.assert_allclose(s, np.linalg.svd(A.astype(float), compute_uv=False), rtol=tol)
+
+    def test_the_default_is_still_full(self):
+        U, _, Vm = mtl5.svd(M(np.random.default_rng(18).standard_normal((9, 5))))
+        assert U.shape == (9, 9) and Vm.shape == (5, 5)
+
+
+F32 = np.float32
+
+
+def M32(a):
+    return mtl5.matrix(np.ascontiguousarray(a, dtype=F32))
+
+
+def V32(a):
+    return mtl5.vector(np.ascontiguousarray(a, dtype=F32))
+
+
+class TestFloat32:
+    """register_eigen<float>, register_blas<float> and register_predicates<float>
+    had no test (#269). The default svd tol of 1e-10, below float32's epsilon,
+    made every float32 svd raise "did not converge"; it is now raised to
+    epsilon."""
+
+    def test_svd_converges_with_the_default_tol(self):
+        A = np.random.default_rng(19).standard_normal((6, 4))
+        U, s, Vm = mtl5.svd(M32(A))
+        Sigma = np.zeros((6, 4))
+        Sigma[:4, :4] = np.diag(s)
+        assert rel_err(U @ Sigma @ Vm.T, A) < 1e-5
+
+    def test_eigen(self):
+        A = np.random.default_rng(20).standard_normal((6, 6))
+        S = (A + A.T) / 2
+        np.testing.assert_allclose(mtl5.eigvalsh(M32(S)), np.linalg.eigvalsh(S), atol=1e-4)
+        w, Q = mtl5.eigh(M32(S))
+        assert rel_err(Q @ np.diag(w) @ Q.T, S) < 1e-5
+        got = np.sort_complex(np.asarray(mtl5.eigvals(M32(A)), dtype=complex))
+        np.testing.assert_allclose(got, np.sort_complex(np.linalg.eigvals(A)), atol=1e-4)
+        np.testing.assert_allclose(
+            np.sort(mtl5.svdvals(M32(A))), np.sort(np.linalg.svd(A, compute_uv=False)), rtol=1e-5
+        )
+
+    def test_blas(self):
+        rng = np.random.default_rng(21)
+        S = sym(6, seed=21)
+        x, y0 = rng.standard_normal(6), rng.standard_normal(6)
+        y = y0.astype(F32)
+        mtl5.symv(1.5, M32(S), V32(x), 0.5, mtl5.vector(y))
+        np.testing.assert_allclose(y, 1.5 * (S @ x) + 0.5 * y0, rtol=1e-5, atol=1e-5)
+
+        T = rng.standard_normal((6, 6)) + 6 * np.eye(6)
+        b = rng.standard_normal(6)
+        xs = b.astype(F32)
+        mtl5.trsv(M32(T), mtl5.vector(xs))
+        np.testing.assert_allclose(xs, np.linalg.solve(np.triu(T), b), rtol=1e-5, atol=1e-6)
+
+        A = rng.standard_normal((6, 3))
+        C0 = sym(6, seed=22)
+        C = C0.astype(F32)
+        mtl5.syrk(2.0, M32(A), 0.5, mtl5.matrix(C))
+        np.testing.assert_allclose(C, 2.0 * A @ A.T + 0.5 * C0, rtol=1e-5, atol=1e-5)
+
+    def test_predicates(self):
+        P = spd(6, seed=23)
+        assert mtl5.is_symmetric(M32(P))
+        assert mtl5.is_spd(M32(P))
+        assert mtl5.is_positive_definite(M32(P))
+        assert not mtl5.is_positive_definite(M32(-P))
+        S = np.eye(4)
+        S[2, 2] = 0.0
+        assert mtl5.is_singular(M32(S))
+        assert mtl5.numerical_rank(M32(S)) == 3
+
+
+class TestIsPositiveDefinite:
+    """No test called it before #269."""
+
+    def test_spd_is(self):
+        assert mtl5.is_positive_definite(M(spd(8, seed=24)))
+
+    def test_negative_definite_and_indefinite_are_not(self):
+        assert not mtl5.is_positive_definite(M(-spd(8, seed=24)))
+        assert not mtl5.is_positive_definite(M(sym(8, seed=24)))
+
+    def test_a_non_symmetric_matrix_is_not(self):
+        N = np.triu(np.ones((3, 3))) + 2 * np.eye(3)
+        assert not mtl5.is_positive_definite(M(N))

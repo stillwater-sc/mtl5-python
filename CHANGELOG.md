@@ -15,6 +15,22 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`qr` and `lq` return the reduced factors by default** (#269), as NumPy's
+  `qr` does. `mtl5.qr(A)` on an m x n matrix gives an m x n `.Q` with
+  orthonormal columns and an n x n `.R`; `mtl5.lq(A)` gives an m x k `.L` and
+  a k x n `.Q`, k = min(m, n). **Migration:** pass `mode="complete"` for the
+  square `.Q` and the full-height `.R` (or full-width `.L`) they returned
+  before. `.solve(b)` is unchanged.
+  - **Why:** the complete Q of a 100000 x 10 matrix is 100000 x 100000, 80 GB
+    in float64, and it was the only form. The reduced Q is formed from the
+    reflectors directly, without the square one.
+- **`trsv`, `trsm` and `QRFactor.solve` raise `ValueError` on an exact zero
+  diagonal** (#269), naming the 0-based row, as LAPACK's `trtrs` and SciPy's
+  `solve_triangular` refuse it. They returned inf or NaN with no error, the
+  reference BLAS behaviour. `unit_diag=True` does not read the diagonal and is
+  unaffected; a rank-deficient matrix whose R has a tiny but nonzero diagonal
+  still solves.
+
 - **One wording for a singular matrix in `solve` and `lu`** (#268). `solve`
   said `Singular matrix (pivot 2 is zero)`, numbering the pivot from 1, while
   `lu`, `inv`, `ldlt` and `cholesky` name the row from 0. `solve` now says
@@ -181,6 +197,10 @@ against, and semantic-release manages only the **patch** component.
   #183 reached main first, were cancelled before their release job.
 
 ### Added
+
+- **`mtl5.svd(A, full_matrices=False)`**, the thin SVD (#269): U is m x k and
+  V n x k for k = min(m, n), so a tall A never forms the m x m U. The default
+  stays `full_matrices=True`, as in NumPy.
 
 - **Negative indices on the dense vectors and matrices** (#268). `v[-1]`,
   `m[-1, 0]` and assignment through them work for every element type, real,
@@ -987,6 +1007,24 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **Dense BLAS and float32** (#269, from the QA sweep in #263).
+  - **`syrk(alpha, C, beta, C)`**, with C passed as A as well, read entries of
+    C it had already updated: off by 5.68 at n = 200 for beta = 1. An input
+    that shares memory with the output, the same object or two views of one
+    NumPy buffer, is now read from a copy. `syr2k`, `symv`, `symm`, `trmm`
+    and `trsm` get the same guard; they measured correct aliased, and tests
+    now pin all six.
+  - **Every float32 `svd`** raised "did not converge in 60 sweeps": the
+    default `tol=1e-10` is below float32's epsilon. A `tol` below the element
+    type's epsilon is raised to epsilon. No float32 eigen, BLAS or predicate
+    overload had a test; they do now, and so does `is_positive_definite`.
+  - **`applications/precision_showcase.py`:** without mpmath, the harmonic
+    reference was a `long double` sum, a double sum on MSVC and macOS arm64,
+    6 ulps off. It is now `math.fsum`, correctly rounded everywhere.
+  - **Tests:** `tests/test_applications.py` pins the heat equation's printed
+    result and each quantized type's RMSE, and fails when a script in
+    `applications/` is run by no test.
 
 - **Dense containers and NDArray: wrong values and unhelpful errors** (#268,
   from the QA sweep in #263).

@@ -393,9 +393,10 @@ quad-double, never subtracted from a reference rounded to float64.
 ```python
 qr = mtl5.qr(A)  # Householder QR; tall or square
 x = qr.solve(b)  # least squares
-qr.Q, qr.R
+qr.Q, qr.R  # reduced, as NumPy's default: Q m x n, R n x n
+mtl5.qr(A, mode="complete").Q  # the full m x m Q
 
-lq = mtl5.lq(A)  # the row-space counterpart
+lq = mtl5.lq(A)  # the row-space counterpart, reduced by default too
 lq.L, lq.Q
 
 ld = mtl5.ldlt(A)  # symmetric, indefinite allowed
@@ -482,6 +483,7 @@ SVD and the queries built on it:
 
 ```python
 U, s, V = mtl5.svd(A)  # s is the vector of singular values (NumPy's convention)
+U, s, V = mtl5.svd(A, full_matrices=False)  # thin: U m x k, V n x k
 mtl5.svdvals(A)  # singular values only — cheaper
 mtl5.condition_number(A)  # σ_max / σ_min
 mtl5.rcond(A)  # σ_min / σ_max, safer near singular
@@ -539,7 +541,7 @@ Householder:
 ```python
 f = mtl5.qr(A)  # A complex, num_rows >= num_cols
 x = f.solve(mtl5.vector(b))  # min ||Ax - b||_2
-f.Q, f.R  # Q is unitary: Q^H Q = I
+f.Q, f.R  # Q has orthonormal columns: Q^H Q = I
 ```
 
 `lq` is the row-space counterpart, for the underdetermined case. Both were
