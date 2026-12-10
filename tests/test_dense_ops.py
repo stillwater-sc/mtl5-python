@@ -430,6 +430,55 @@ class TestAliasedOperands:
         tri = np.triu(B0) if upper else np.tril(B0)
         assert rel_err(B, np.linalg.solve(tri, B0)) < 1e-12
 
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    @pytest.mark.parametrize("which", ["x", "y", "both", "span"])
+    def test_ger_with_x_or_y_viewing_a(self, rng, dtype, which):
+        """ger wrote A(i, j) while still reading x and y, so a vector viewing
+        A read updated entries: row 0 of arange(1, 10).reshape(3, 3) came out
+        [2, 6, 9], not [2, 4, 6] (#275). "span" is a vector across two rows."""
+        n = 12
+        A0 = rng.standard_normal((n, n)).astype(dtype)
+        A = np.array(A0)
+        flat = A.reshape(-1)  # a view: the vectors below share A's buffer
+        x = mtl5.vector(A[0]) if which in ("x", "both") else mtl5.vector(A0[:, 1].copy())
+        y = mtl5.vector(A[1]) if which in ("y", "both") else mtl5.vector(A0[:, 2].copy())
+        if which == "span":
+            x = mtl5.vector(flat[n - 4 : 2 * n - 4])
+        x0 = {"x": A0[0], "both": A0[0], "y": A0[:, 1], "span": A0.reshape(-1)[n - 4 : 2 * n - 4]}[
+            which
+        ]
+        y0 = A0[1] if which in ("y", "both") else A0[:, 2]
+        mtl5.ger(1.5, x, y, mtl5.matrix(A))
+        want = A0.astype(np.float64) + 1.5 * np.outer(x0, y0)
+        assert rel_err(A, want) < (1e-6 if dtype == np.float32 else 1e-14)
+
+    def test_ger_the_issue_example(self):
+        M3 = np.arange(1.0, 10.0).reshape(3, 3)
+        x = mtl5.vector(M3[0])
+        mtl5.ger(1.0, x, x, mtl5.matrix(M3))
+        np.testing.assert_array_equal(M3[0], [2.0, 4.0, 6.0])
+
+    @pytest.mark.parametrize("beta", [0.0, 1.0])
+    def test_syrk_with_c_as_a_float32(self, beta):
+        C0 = sym(N_ALIAS, seed=1).astype(np.float32)
+        C = np.array(C0)
+        Cm = mtl5.matrix(C)
+        mtl5.syrk(1.0, Cm, beta, Cm)
+        C64 = C0.astype(np.float64)
+        assert rel_err(C, C64 @ C64.T + beta * C64) < 1e-5
+
+    @pytest.mark.parametrize("upper", [True, False])
+    def test_trsm_with_b_as_a_float32(self, rng, upper):
+        B0 = (rng.standard_normal((N_ALIAS, N_ALIAS)) + N_ALIAS * np.eye(N_ALIAS)).astype(
+            np.float32
+        )
+        B = np.array(B0)
+        Bm = mtl5.matrix(B)
+        mtl5.trsm(1.0, Bm, Bm, upper=upper)
+        B64 = B0.astype(np.float64)
+        tri = np.triu(B64) if upper else np.tril(B64)
+        assert rel_err(B, np.linalg.solve(tri, B64)) < 1e-5
+
     def test_disjoint_operands_are_not_copied_wrongly(self, rng):
         """Two halves of one buffer do not overlap: the result is unchanged."""
         buf = rng.standard_normal((2 * 6, 6))
@@ -583,6 +632,35 @@ class TestReducedLQ:
         assert rel_err(Lr @ Qr, A) < 1e-13
 
 
+class TestReducedLQFloat32AndUniversal:
+    """TestReducedLQ covers float64 and complex; these are the other element
+    type paths of the reduced LQ from #271 (#275)."""
+
+    @pytest.mark.parametrize("shape", [(3, 8), (8, 3), (5, 5)])
+    def test_float32(self, shape):
+        A = np.random.default_rng(26).standard_normal(shape).astype(np.float32)
+        k = min(shape)
+        red, full = mtl5.lq(A), mtl5.lq(A, mode="complete")
+        Lr, Qr = red.L.to_numpy(), red.Q.to_numpy()
+        assert red.mode == "reduced"
+        assert Lr.shape == (shape[0], k) and Qr.shape == (k, shape[1])
+        assert Lr.dtype == np.float32
+        np.testing.assert_allclose(Qr, full.Q.to_numpy()[:k], atol=1e-5)
+        np.testing.assert_allclose(Lr, full.L.to_numpy()[:, :k], atol=1e-5)
+        assert rel_err(Lr.astype(float) @ Qr.astype(float), A.astype(float)) < 1e-5
+        np.testing.assert_allclose(Qr @ Qr.T, np.eye(k), atol=1e-5)
+
+    @pytest.mark.parametrize("shape", [(3, 7), (7, 3)])
+    def test_a_universal_type(self, shape):
+        A = np.random.default_rng(27).standard_normal(shape)
+        k = min(shape)
+        f = mtl5.lq(mtl5.convert(A, "posit32"))
+        L, Q = np.asarray(f.L.to_numpy()), np.asarray(f.Q.to_numpy())
+        assert L.shape == (shape[0], k) and Q.shape == (k, shape[1])
+        assert rel_err(L @ Q, A) < 1e-6
+        np.testing.assert_allclose(Q @ Q.T, np.eye(k), atol=1e-6)
+
+
 class TestThinSVD:
     @pytest.mark.parametrize("shape", [(9, 5), (5, 9), (6, 6)])
     @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -607,6 +685,19 @@ class TestThinSVD:
         U, s, Vm = mtl5.svd(M(A), full_matrices=full)
         assert rel_err(U[:, :k] @ np.diag(s) @ Vm[:, :k].T, A) < 1e-10
         assert "U[:, :k] diag(s) V[:, :k]^T" in mtl5.svd.__doc__
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    @pytest.mark.parametrize("tol", [0.0, 1e-30, 1e-300])
+    def test_a_tol_below_epsilon_is_epsilon(self, dtype, tol):
+        """svd raises tol to the element type's epsilon (#271); pinned
+        directly rather than only through float32 convergence (#275)."""
+        A = np.random.default_rng(28).standard_normal((7, 5)).astype(dtype)
+        eps = float(np.finfo(dtype).eps)
+        U, s, Vm = mtl5.svd(mtl5.matrix(A), tol=tol)
+        Ue, se, Ve = mtl5.svd(mtl5.matrix(A), tol=eps)
+        np.testing.assert_array_equal(s, se)
+        np.testing.assert_array_equal(U, Ue)
+        np.testing.assert_array_equal(Vm, Ve)
 
     def test_the_default_is_still_full(self):
         U, _, Vm = mtl5.svd(M(np.random.default_rng(18).standard_normal((9, 5))))
