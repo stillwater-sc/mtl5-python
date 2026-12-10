@@ -409,11 +409,23 @@ void register_ndarray(nb::module_& m) {
             strides[d] = v.arr.get_strides()[d];
         }
         // A list of integers was the only key before #268 (a[[i, j]] = x); it
-        // keeps that meaning, rather than NumPy's fancy indexing.
-        nb::object k = PyList_Check(key.ptr())
-                           ? nb::steal(PyList_AsTuple(key.ptr()))
-                           : nb::borrow(key);
-        if (!k.is_valid()) throw nb::python_error();
+        // keeps that meaning, one element, rather than NumPy's fancy indexing.
+        // So it must give one integer per axis: as a tuple, a[[1]] would keep
+        // the trailing axes and fill a whole row.
+        nb::object k = nb::borrow(key);
+        if (PyList_Check(key.ptr())) {
+            if (static_cast<std::size_t>(PyList_GET_SIZE(key.ptr())) != N)
+                throw nb::index_error("assignment through a list needs one index per axis");
+            for (Py_ssize_t i = 0; i < PyList_GET_SIZE(key.ptr()); ++i) {
+                PyObject* it = PyList_GET_ITEM(key.ptr(), i);
+                if (it == Py_None || it == Py_Ellipsis || PySlice_Check(it))
+                    throw nb::type_error(
+                        "a list key takes integers only; use a tuple for slices, "
+                        "None or ...");
+            }
+            k = nb::steal(PyList_AsTuple(key.ptr()));
+            if (!k.is_valid()) throw nb::python_error();
+        }
         const KeyView kv = resolve_key<N>(k, extents, strides);
         T* p = v.arr.data();
         // A slice, None or ... selects several elements; the value is written

@@ -473,6 +473,20 @@ class TestSliceAssignment:
         A.asarray(a)[[1, 2]] = 5.0
         assert a[1, 2] == 5.0
 
+    @pytest.mark.parametrize("key", [[1], [0, 1, 2]])
+    def test_a_list_key_needs_one_index_per_axis(self, key):
+        """As a tuple, [1] would keep the trailing axis and fill row 1."""
+        a = arange(2, 3)
+        want = a.copy()
+        with pytest.raises(IndexError, match="one index per axis"):
+            A.asarray(a)[key] = 7.0
+        np.testing.assert_array_equal(a, want)
+
+    @pytest.mark.parametrize("key", [[slice(None), 0], [None, 0], [Ellipsis, 0]])
+    def test_a_list_key_takes_integers_only(self, key):
+        with pytest.raises(TypeError, match="integers only"):
+            A.asarray(arange(2, 3))[key] = 7.0
+
 
 class TestReshapeInfersOneExtent:
     @pytest.mark.parametrize("shape", [[-1], [3, -1], [-1, 2], [1, -1, 3], [2, 3, -1]])
