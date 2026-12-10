@@ -379,6 +379,16 @@ void register_blas(nb::module_& m) {
     m.def("trsm", [](double alpha, const MV& A, MV& B, bool upper, bool unit_diag) {
         if (A.mat.num_rows() != A.mat.num_cols() || A.mat.num_cols() != B.mat.num_rows())
             throw std::invalid_argument("trsm: A must be square with num_cols == B.num_rows");
+        // alpha == 0: X = 0, and reference BLAS sets B to zero without reading
+        // A, so a singular A is no error there. MTL5's generic path would form
+        // 0 / 0 on a zero diagonal; its ?trsm path zeroes B. Done here, before
+        // the diagonal check, so every backend agrees (CodeRabbit on #271).
+        if (static_cast<T>(alpha) == T(0)) {
+            nogil guard;
+            for (std::size_t r = 0; r < B.mat.num_rows(); ++r)
+                for (std::size_t c = 0; c < B.mat.num_cols(); ++c) B.mat(r, c) = T(0);
+            return;
+        }
         if (!unit_diag) require_nonzero_diagonal(A.mat, A.mat.num_rows(), "trsm");
         nogil guard;
         std::optional<Mat> Ac;

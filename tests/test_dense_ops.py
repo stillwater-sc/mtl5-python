@@ -478,6 +478,14 @@ class TestZeroDiagonal:
         mtl5.trsm(1.0, mtl5.matrix(SINGULAR_UPPER.astype(dtype)), mtl5.matrix(B), unit_diag=True)
         np.testing.assert_allclose(B, [[-1.0, -1.0], [1.0, 1.0]])
 
+    @pytest.mark.parametrize("A", [np.zeros((2, 2)), SINGULAR_UPPER, np.eye(2)])
+    def test_trsm_with_alpha_zero_zeroes_b_without_reading_a(self, A):
+        """Reference BLAS: alpha = 0 gives X = 0 and A is not referenced, so a
+        singular A is no error (CodeRabbit on #271)."""
+        B = np.ones((2, 3))
+        mtl5.trsm(0.0, M(A), M(B))
+        np.testing.assert_array_equal(B, np.zeros((2, 3)))
+
     @pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
     def test_qr_solve(self, dtype):
         f = mtl5.qr(np.array([[1.0, 0.0], [2.0, 0.0]], dtype=dtype))
