@@ -2631,6 +2631,37 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.15 (2026-12-10)
+
+### Bug Fixes
+
+- **sparse**: Check Cholesky/LDLT refactor against the first factor's pattern
+  ([#276](https://github.com/stillwater-sc/mtl5-python/pull/276),
+  [`831f30f`](https://github.com/stillwater-sc/mtl5-python/commit/831f30f3d46c04cc9ebcb1879b6380da3e9e77f7))
+
+- **sparse**: Name the factor's pattern in the refactor error, make the singular refactor fixture
+  singular ([#276](https://github.com/stillwater-sc/mtl5-python/pull/276),
+  [`831f30f`](https://github.com/stillwater-sc/mtl5-python/commit/831f30f3d46c04cc9ebcb1879b6380da3e9e77f7))
+
+- **sparse**: Take L's structural pattern from the elimination tree, not the numeric factor
+  ([#276](https://github.com/stillwater-sc/mtl5-python/pull/276),
+  [`831f30f`](https://github.com/stillwater-sc/mtl5-python/commit/831f30f3d46c04cc9ebcb1879b6380da3e9e77f7))
+
+- **sparse**: Validate CSR arrays, COO/ELL rmatvec and indexing, check pivot_perturb, read the lower
+  triangle in Cholesky/LDLT ([#276](https://github.com/stillwater-sc/mtl5-python/pull/276),
+  [`831f30f`](https://github.com/stillwater-sc/mtl5-python/commit/831f30f3d46c04cc9ebcb1879b6380da3e9e77f7))
+
+- **sparse**: Validate CSR arrays, COO/ELL rmatvec and indexing, check pivot_perturb, read the lower
+  triangle in Cholesky/LDLT (#274) ([#276](https://github.com/stillwater-sc/mtl5-python/pull/276),
+  [`831f30f`](https://github.com/stillwater-sc/mtl5-python/commit/831f30f3d46c04cc9ebcb1879b6380da3e9e77f7))
+
+### Documentation
+
+- Session log for #270 and #271 (#268, #269)
+  ([#272](https://github.com/stillwater-sc/mtl5-python/pull/272),
+  [`0aa6b18`](https://github.com/stillwater-sc/mtl5-python/commit/0aa6b189d001105f439c74beffb68e91abe2e2ad))
+
+
 ## v5.28.14 (2026-12-10)
 
 ### Bug Fixes
