@@ -230,7 +230,8 @@ void register_eigen(nb::module_& m) {
     }, "A"_a, "tol"_a = 1e-10, "full_matrices"_a = true,
        "Singular value decomposition, returned as (U, s, V) with s the vector "
        "of singular values (NumPy's convention, not MTL5's diagonal matrix), "
-       "A = U diag(s) V^T. With full_matrices=True (the default, as in NumPy) U "
+       "A = U[:, :k] diag(s) V[:, :k]^T for k = min(m, n), in both modes. "
+       "With full_matrices=True (the default, as in NumPy) U "
        "is m x m and V n x n. With full_matrices=False, the thin SVD, U is m x k "
        "and V n x k for k = min(m, n): for a tall A that avoids forming the "
        "m x m U. Note V, not NumPy's Vh. A tol below the element type's "

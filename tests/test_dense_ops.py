@@ -588,6 +588,18 @@ class TestThinSVD:
         np.testing.assert_allclose(U.T @ U, np.eye(k), atol=tol)
         np.testing.assert_allclose(s, np.linalg.svd(A.astype(float), compute_uv=False), rtol=tol)
 
+    @pytest.mark.parametrize("full", [True, False])
+    @pytest.mark.parametrize("shape", [(9, 5), (5, 9)])
+    def test_the_documented_reconstruction_holds_in_both_modes(self, full, shape):
+        """The docstring's A = U[:, :k] diag(s) V[:, :k]^T. A plain U diag(s)
+        V^T does not even have matching shapes for full rectangular factors
+        (CodeRabbit on #271)."""
+        A = np.random.default_rng(25).standard_normal(shape)
+        k = min(shape)
+        U, s, Vm = mtl5.svd(M(A), full_matrices=full)
+        assert rel_err(U[:, :k] @ np.diag(s) @ Vm[:, :k].T, A) < 1e-10
+        assert "U[:, :k] diag(s) V[:, :k]^T" in mtl5.svd.__doc__
+
     def test_the_default_is_still_full(self):
         U, _, Vm = mtl5.svd(M(np.random.default_rng(18).standard_normal((9, 5))))
         assert U.shape == (9, 9) and Vm.shape == (5, 5)
