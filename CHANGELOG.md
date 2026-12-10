@@ -15,6 +15,13 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **One wording for a singular matrix in `solve` and `lu`** (#268). `solve`
+  said `Singular matrix (pivot 2 is zero)`, numbering the pivot from 1, while
+  `lu`, `inv`, `ldlt` and `cholesky` name the row from 0. `solve` now says
+  `solve: singular matrix, or a NaN in it (zero or NaN pivot at row 1)`, the
+  wording of `lu`, for real, complex and Universal types. Still a
+  `RuntimeError`.
+
 - **`mtl5.io` raises `OSError` for a path it cannot open** (#248, #251).
   `mm_read` and `mm_read_dense` raise what `open()` would, with `errno` and
   `filename` set: `FileNotFoundError` for a missing file, `IsADirectoryError`
@@ -174,6 +181,22 @@ against, and semantic-release manages only the **patch** component.
   #183 reached main first, were cancelled before their release job.
 
 ### Added
+
+- **Negative indices on the dense vectors and matrices** (#268). `v[-1]`,
+  `m[-1, 0]` and assignment through them work for every element type, real,
+  complex and Universal: they took `size_t`, so a negative index was a
+  `TypeError`. An out-of-range index is an `IndexError` that names the axis
+  and its size, and a `bool` index is a `TypeError`. The rule is the tensor's
+  (#248), now shared in `python/src/mtl5_index.hpp`.
+- **`NDArray` indexing with `None` and `...`** (#268), as NumPy's basic
+  indexing: `None` adds an axis of extent 1, and `...` stands for the axes the
+  rest of the key leaves out. The result is a view. Its rank must stay within
+  1-4; a key that indexes every axis with an integer still gives a scalar,
+  where NumPy gives a 0-d array.
+  - **`NDArray.__setitem__`** takes the same keys as indexing, and writes a
+    scalar to every element selected (`a[1:3] = 0.0`, `a[..., 0] = 1.0`). A
+    list of integers keeps its old meaning, one element.
+  - **`NDArray.reshape`** infers one extent given as `-1`.
 
 - **How close MTL5 is to tuned libraries: `mtl5.bench.analyze.vendor_gap` and
   `sweep_gap`**, and the notebook "How close is MTL5 to tuned libraries?".
@@ -964,6 +987,26 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **Dense containers and NDArray: wrong values and unhelpful errors** (#268,
+  from the QA sweep in #263).
+  - **`det` of a matrix with a NaN** returned 0.0. `lu_factor` stops at a NaN
+    pivot as it does at a zero one, and `det` read both as singular. It now
+    returns NaN when the failing pivot is NaN, as NumPy does, and 0.0 when it
+    is zero.
+  - **`view.hermitian`** accepted a NaN imaginary part on the diagonal:
+    `abs(im) > 0` is false for NaN.
+  - **`NDArray` with a bool key:** `a[True]` returned entry 1, because
+    `True` has `__index__`. NumPy reads a bool key as a mask, so `bool` and
+    `numpy.bool` keys now raise `TypeError`, as tensor indices do (#254).
+  - **`NDArray[...]`** raised `RuntimeError: std::bad_cast`, and
+    `NDArray[None]` nanobind's "incompatible function arguments". Both are now
+    supported (see Added).
+  - **`NDArray.reshape` copied where NumPy returns a view:** the contiguity
+    check compared the stride of an extent-1 axis, which is never used, so
+    `a[:, None].reshape(...)` and `a[0:1].ravel()` copied. `is_c_contiguous`
+    and `is_f_contiguous` now follow NumPy's flags. A reshape that does copy
+    copies once, not twice.
 
 - **The application scripts print what is true** (#259, from the QA sweep
   in #257).

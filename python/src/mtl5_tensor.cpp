@@ -23,6 +23,7 @@
 // `raise_index` / `lower_index` for the rank-1 pair, matching the
 // `raise_first` / `lower_second` naming upstream already uses for rank 2.
 
+#include "mtl5_index.hpp"
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/array.h>
@@ -64,71 +65,14 @@ std::size_t flat(const std::array<std::size_t, R>& idx) {
     return f;
 }
 
-/// NumPy's bool scalar type, or null while NumPy is not imported (then no
-/// NumPy bool can exist). Looked up in sys.modules, so indexing never imports
-/// NumPy, and kept once found: numpy.bool_ cannot be subclassed, so a pointer
-/// comparison identifies it. That replaces a type-name string comparison on
-/// every axis of every t[i, j] (#254). Only a type is kept: a stub or a mock in
-/// sys.modules['numpy'] whose bool_ is anything else is not cached, so it
-/// cannot stand in for the real numpy.bool_ once NumPy is imported (#260).
-PyObject* numpy_bool_type() {
-    static PyObject* cached = nullptr;
-    if (cached) return cached;
-    // A strong reference: the attribute lookup can run Python code (a module
-    // __getattr__) that drops numpy from sys.modules, and with it the module.
-    PyObject* found = PyDict_GetItemString(PyImport_GetModuleDict(), "numpy");  // borrowed
-    if (!found) return nullptr;
-    nb::object np = nb::borrow(found);
-    PyObject* tp = PyObject_GetAttrString(np.ptr(), "bool_");  // new reference
-    if (!tp) {
-        PyErr_Clear();
-        return nullptr;
-    }
-    if (!PyType_Check(tp)) {
-        Py_DECREF(tp);
-        return nullptr;
-    }
-    cached = tp;  // kept for the life of the process
-    return cached;
-}
-
-/// One index into an axis of D components. A negative index counts from the
-/// end, as in NumPy (-1 is the last). Taken as a Python object, not size_t, so a
-/// negative or out-of-range one is an IndexError rather than nanobind's
-/// "incompatible function arguments" TypeError (#248).
+/// One index into an axis of D components (see mtl5py::py_index, shared with
+/// the dense containers since #268). A negative index counts from the end, as
+/// in NumPy (-1 is the last); a negative or out-of-range one is an IndexError
+/// rather than nanobind's "incompatible function arguments" TypeError (#248),
+/// and a bool or numpy.bool is a TypeError (#254).
 std::size_t axis_index(nb::handle h, std::size_t D) {
-    // NumPy's bool scalar has __index__ (with a DeprecationWarning), so it is
-    // refused by type as Python's bool is: t[np.bool_(True)] would write
-    // component 1. Its type is numpy.bool since NumPy 2, numpy.bool_ before,
-    // and both names refer to the one type.
-    nb::object i;
-    if (PyLong_CheckExact(h.ptr())) {
-        i = nb::borrow(h);  // the common case: a plain int needs no checks
-    } else {
-        if (PyBool_Check(h.ptr()))
-            throw nb::type_error("tensor indices must be integers, not bool");
-        PyObject* np_bool = numpy_bool_type();
-        if (np_bool && reinterpret_cast<PyObject*>(Py_TYPE(h.ptr())) == np_bool)
-            throw nb::type_error("tensor indices must be integers, not numpy.bool");
-        i = nb::steal(PyNumber_Index(h.ptr()));
-    }
-    if (!i.is_valid()) {
-        PyErr_Clear();
-        throw nb::type_error(("tensor indices must be integers, not " +
-                              std::string(nb::type_name(h.type()).c_str())).c_str());
-    }
-    int overflow = 0;
-    const long long v = PyLong_AsLongLongAndOverflow(i.ptr(), &overflow);
-    const auto d = static_cast<long long>(D);
-    // An index beyond long long is named without its value: str() of a huge
-    // int raises ValueError past 4300 digits, which would replace the
-    // IndexError.
-    if (overflow != 0)
-        throw nb::index_error(("index out of range for dimension " + std::to_string(D)).c_str());
-    if (v < -d || v >= d)
-        throw nb::index_error(("index " + std::to_string(v) + " out of range for dimension " +
-                               std::to_string(D)).c_str());
-    return static_cast<std::size_t>(v < 0 ? v + d : v);
+    return mtl5py::py_index(h, D, "tensor indices must be integers",
+                            [D] { return "dimension " + std::to_string(D); });
 }
 
 /// A multi-index: a tuple of R integers, or for rank 1 a bare integer too.

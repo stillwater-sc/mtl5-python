@@ -131,7 +131,7 @@ void register_views_for(nb::module_& m) {
         // rather than returning.
         for (std::size_t i = 0; i < n; ++i) {
             const double im = imag_of<T>(A.mat(i, i));
-            if (std::abs(im) > 0.0)
+            if (!(im == 0.0))  // also a NaN imaginary part (#268)
                 throw nb::value_error(
                     ("hermitian: A[" + std::to_string(i) + ", " + std::to_string(i) +
                      "] has a non-zero imaginary part, so mirroring the upper "

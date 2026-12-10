@@ -34,6 +34,7 @@
 //   for, the binding refuses Hermitian-but-not-symmetric input rather than
 //   passing it through. See the guard in register_complex_ldlt.
 
+#include "mtl5_index.hpp"
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/complex.h>
@@ -97,11 +98,7 @@ struct ComplexLU {
 
     explicit ComplexLU(mtl::mat::dense2D<T> A) : LU(std::move(A)), n(LU.num_rows()) {
         int info = mtl::lu_factor(LU, pivot);
-        if (info != 0)
-            // MTL5 refuses a pivot that is zero or NaN; a NaN one (posit's
-            // NaR, a NaN entry) is not a sign of singularity (#225).
-            throw std::runtime_error("lu: singular matrix, or a NaN in it (zero or NaN pivot "
-                                     "at row " + std::to_string(info - 1) + ")");
+        if (info != 0) throw_singular("lu", info);
     }
 };
 
@@ -115,13 +112,12 @@ void register_complex_vector(nb::module_& m) {
 
     nb::class_<VV>(m, name.c_str())
         .def("__len__", [](const VV& vv) { return vv.vec.size(); })
-        .def("__getitem__", [](const VV& vv, std::size_t i) -> T {
-            if (i >= vv.vec.size()) throw nb::index_error();
-            return vv.vec[i];
+        // A Python index, so -1 is the last entry (#268): see mtl5_index.hpp.
+        .def("__getitem__", [](const VV& vv, nb::handle i) -> T {
+            return vv.vec[mtl5py::vector_index(i, vv.vec.size())];
         })
-        .def("__setitem__", [](VV& vv, std::size_t i, T val) {
-            if (i >= vv.vec.size()) throw nb::index_error();
-            vv.vec[i] = val;
+        .def("__setitem__", [](VV& vv, nb::handle i, T val) {
+            vv.vec[mtl5py::vector_index(i, vv.vec.size())] = val;
         })
         .def_prop_ro("dtype", [](const VV&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const VV& vv) { return vv.device_name; })
@@ -200,17 +196,13 @@ void register_complex_matrix(nb::module_& m) {
         .def_prop_ro("dtype", [](const MV&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const MV& mv) { return mv.device_name; })
         .def_prop_ro("is_view", [](const MV& mv) { return mv.is_view(); })
-        .def("__getitem__", [](const MV& mv,
-                               std::pair<std::size_t, std::size_t> idx) -> T {
-            if (idx.first >= mv.mat.num_rows() || idx.second >= mv.mat.num_cols())
-                throw nb::index_error();
-            return mv.mat(idx.first, idx.second);
+        .def("__getitem__", [](const MV& mv, nb::handle key) -> T {
+            const auto [i, j] = mtl5py::matrix_index(key, mv.mat.num_rows(), mv.mat.num_cols());
+            return mv.mat(i, j);
         })
-        .def("__setitem__", [](MV& mv,
-                               std::pair<std::size_t, std::size_t> idx, T val) {
-            if (idx.first >= mv.mat.num_rows() || idx.second >= mv.mat.num_cols())
-                throw nb::index_error();
-            mv.mat(idx.first, idx.second) = val;
+        .def("__setitem__", [](MV& mv, nb::handle key, T val) {
+            const auto [i, j] = mtl5py::matrix_index(key, mv.mat.num_rows(), mv.mat.num_cols());
+            mv.mat(i, j) = val;
         })
         .def("to_numpy", [](nb::handle self) {
             MV& mv = nb::cast<MV&>(self);
@@ -579,8 +571,7 @@ void register_complex_ops(nb::module_& m) {
             std::vector<std::size_t> pivot;
             int info = mtl::lu_factor(A, pivot);
             if (info != 0)
-                throw std::runtime_error("Singular matrix (pivot " +
-                                         std::to_string(info) + " is zero)");
+                throw_singular("solve", info);
             mtl::lu_solve(A, pivot, x, owned_copy(b_vv));
         }
         return VV(std::move(x));

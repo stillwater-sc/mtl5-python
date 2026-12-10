@@ -1,3 +1,4 @@
+#include "mtl5_index.hpp"
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/string.h>
@@ -50,6 +51,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <cstdlib>
 #include <thread>
@@ -80,13 +82,12 @@ void register_native_vector(nb::module_& m) {
 
     nb::class_<VV>(m, name.c_str())
         .def("__len__", [](const VV& vv) { return vv.vec.size(); })
-        .def("__getitem__", [](const VV& vv, std::size_t i) -> T {
-            if (i >= vv.vec.size()) throw nb::index_error();
-            return vv.vec[i];
+        // A Python index, so -1 is the last entry (#268): see mtl5_index.hpp.
+        .def("__getitem__", [](const VV& vv, nb::handle i) -> T {
+            return vv.vec[mtl5py::vector_index(i, vv.vec.size())];
         })
-        .def("__setitem__", [](VV& vv, std::size_t i, T val) {
-            if (i >= vv.vec.size()) throw nb::index_error();
-            vv.vec[i] = val;
+        .def("__setitem__", [](VV& vv, nb::handle i, T val) {
+            vv.vec[mtl5py::vector_index(i, vv.vec.size())] = val;
         })
         .def_prop_ro("dtype", [](const VV&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const VV& vv) { return vv.device_name; })
@@ -159,17 +160,13 @@ nb::class_<MatrixView<T>> register_native_matrix(nb::module_& m) {
         .def_prop_ro("dtype", [](const MV&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const MV& mv) { return mv.device_name; })
         .def_prop_ro("is_view", [](const MV& mv) { return mv.is_view(); })
-        .def("__getitem__", [](const MV& mv,
-                               std::pair<std::size_t, std::size_t> idx) -> T {
-            if (idx.first >= mv.mat.num_rows() || idx.second >= mv.mat.num_cols())
-                throw nb::index_error();
-            return mv.mat(idx.first, idx.second);
+        .def("__getitem__", [](const MV& mv, nb::handle key) -> T {
+            const auto [i, j] = mtl5py::matrix_index(key, mv.mat.num_rows(), mv.mat.num_cols());
+            return mv.mat(i, j);
         })
-        .def("__setitem__", [](MV& mv,
-                               std::pair<std::size_t, std::size_t> idx, T val) {
-            if (idx.first >= mv.mat.num_rows() || idx.second >= mv.mat.num_cols())
-                throw nb::index_error();
-            mv.mat(idx.first, idx.second) = val;
+        .def("__setitem__", [](MV& mv, nb::handle key, T val) {
+            const auto [i, j] = mtl5py::matrix_index(key, mv.mat.num_rows(), mv.mat.num_cols());
+            mv.mat(i, j) = val;
         })
         .def("to_numpy", [](nb::handle self) {
             // Use nb::handle for keep-alive — see VectorView::to_numpy comment.
@@ -471,7 +468,7 @@ void register_native_solve(nb::module_& m) {
             std::vector<std::size_t> pivot;
             int info = mtl::lu_factor(A, pivot);
             if (info != 0)
-                throw std::runtime_error("Singular matrix (pivot " + std::to_string(info) + " is zero)");
+                throw_singular("solve", info);
 
             auto x = mtl::vec::dense_vector<T>(n);
             mtl::lu_solve(A, pivot, x, b);
@@ -510,7 +507,7 @@ void register_native_solve(nb::module_& m) {
             std::vector<std::size_t> pivot;
             int info = mtl::lu_factor(A, pivot);
             if (info != 0)
-                throw std::runtime_error("Singular matrix (pivot " + std::to_string(info) + " is zero)");
+                throw_singular("solve", info);
 
             mtl::lu_solve(A, pivot, x, b);
         }
@@ -536,11 +533,7 @@ struct LUFactor {
             for (std::size_t c = 0; c < n; ++c)
                 LU(r, c) = A(r, c);
         int info = mtl::lu_factor(LU, pivot);
-        if (info != 0)
-            // MTL5 refuses a pivot that is zero or NaN; a NaN one (posit's
-            // NaR, a NaN entry) is not a sign of singularity (#225).
-            throw std::runtime_error("lu: singular matrix, or a NaN in it (zero or NaN pivot "
-                                     "at row " + std::to_string(info - 1) + ")");
+        if (info != 0) throw_singular("lu", info);
     }
 };
 
@@ -670,8 +663,14 @@ void register_native_dense_ops(nb::module_& m) {
         std::size_t n = LU.num_rows();
         std::vector<std::size_t> pivot;
         int info = mtl::lu_factor(LU, pivot);
-        if (info != 0)
-            return 0.0;
+        if (info != 0) {
+            // lu_factor stops at a zero pivot and at a NaN one alike. NumPy
+            // (LAPACK getrf) stops only at an exact zero, and gives 0.0 there;
+            // past a NaN pivot it carries on, and the product is NaN. So the
+            // failing pivot decides: NaN gives NaN, zero gives 0.0 (#268).
+            const double p = static_cast<double>(LU(info - 1, info - 1));
+            return p != p ? std::numeric_limits<double>::quiet_NaN() : 0.0;
+        }
         double d = 1.0;
         std::size_t swaps = 0;
         for (std::size_t i = 0; i < n; ++i) {
@@ -918,13 +917,11 @@ void register_universal_vector(nb::module_& m) {
 
     nb::class_<Vec>(m, name.c_str())
         .def("__len__", &Vec::size)
-        .def("__getitem__", [](const Vec& v, std::size_t i) -> double {
-            if (i >= v.size()) throw nb::index_error();
-            return static_cast<double>(v[i]);
+        .def("__getitem__", [](const Vec& v, nb::handle i) -> double {
+            return static_cast<double>(v[mtl5py::vector_index(i, v.size())]);
         })
-        .def("__setitem__", [](Vec& v, std::size_t i, double val) {
-            if (i >= v.size()) throw nb::index_error();
-            v[i] = static_cast<T>(val);
+        .def("__setitem__", [](Vec& v, nb::handle i, double val) {
+            v[mtl5py::vector_index(i, v.size())] = static_cast<T>(val);
         })
         .def_prop_ro("dtype", [](const Vec&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const Vec&) { return "cpu"; })
@@ -979,17 +976,13 @@ void register_universal_matrix(nb::module_& m) {
         })
         .def_prop_ro("dtype", [](const Mat&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const Mat&) { return "cpu"; })
-        .def("__getitem__", [](const Mat& M,
-                               std::pair<std::size_t, std::size_t> idx) -> double {
-            if (idx.first >= M.num_rows() || idx.second >= M.num_cols())
-                throw nb::index_error();
-            return static_cast<double>(M(idx.first, idx.second));
+        .def("__getitem__", [](const Mat& M, nb::handle key) -> double {
+            const auto [i, j] = mtl5py::matrix_index(key, M.num_rows(), M.num_cols());
+            return static_cast<double>(M(i, j));
         })
-        .def("__setitem__", [](Mat& M,
-                               std::pair<std::size_t, std::size_t> idx, double val) {
-            if (idx.first >= M.num_rows() || idx.second >= M.num_cols())
-                throw nb::index_error();
-            M(idx.first, idx.second) = static_cast<T>(val);
+        .def("__setitem__", [](Mat& M, nb::handle key, double val) {
+            const auto [i, j] = mtl5py::matrix_index(key, M.num_rows(), M.num_cols());
+            M(i, j) = static_cast<T>(val);
         })
         .def("to_numpy", [](const Mat& M) {
             std::size_t shape[2] = { M.num_rows(), M.num_cols() };
@@ -1226,7 +1219,7 @@ void register_universal_solve(nb::module_& m) {
             std::vector<std::size_t> pivot;
             int info = mtl::lu_factor(A, pivot);
             if (info != 0)
-                throw std::runtime_error("Singular matrix (pivot " + std::to_string(info) + " is zero)");
+                throw_singular("solve", info);
 
             mtl::lu_solve(A, pivot, x, b);
         }
