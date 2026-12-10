@@ -29,10 +29,10 @@ against, and semantic-release manages only the **patch** component.
     doubled upper triangle on an 8 x 8 matrix, `amd`, `rcm` and `nd` each gave
     a third answer.
 - **`SparseCholesky.refactor` and `SparseLDLT.refactor` raise `ValueError`**
-  for a matrix with an entry outside the factor's pattern (#274), as the LU
-  refactors do. They raised `RuntimeError("column count underestimated")`. An
-  entry that falls inside the factor's fill is accepted, as before, and
-  factored correctly.
+  for a matrix with an entry outside the first factor's pattern, fill
+  included (#274), as the LU refactors do. An entry inside the fill is
+  accepted, as before, and factored correctly. See Fixed for the wrong
+  answers this prevents.
 
 - **`qr` and `lq` return the reduced factors by default** (#269), as NumPy's
   `qr` does. `mtl5.qr(A)` on an m x n matrix gives an m x n `.Q` with
@@ -1045,6 +1045,13 @@ against, and semantic-release manages only the **patch** component.
     `TypeError` and `C[5, 0]` an `IndexError` with no message. Negative indices
     now count from the end, in `insert` too, bools are refused, and the
     `IndexError` names the index and the axis.
+  - **`cholesky` and `ldlt` `.refactor(A2)` with a changed pattern** solved
+    wrongly when the new pattern happened to fit the column counts of L,
+    which is all MTL5's numeric phase checks: 89 of 2446 accepted random
+    pattern changes (n = 3..8) returned a wrong x with no error. A larger
+    change raised `RuntimeError("column count underestimated")`. The refactor
+    now checks every entry against the first factor's pattern and raises
+    `ValueError` naming the entry; `supernodal_ldlt` already checked.
   - **`pivot_perturb`** of `splu`, `klu` and `supernodal_lu` is checked: NaN
     and negative values were accepted, and a float32 factor with
     `pivot_perturb=1e300` (inf once cast) returned `[0, 0]`. It now raises

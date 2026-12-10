@@ -738,6 +738,60 @@ class TestRefactorWithAChangedPattern:
         b = np.array([1.0, 2.0, 3.0])
         np.testing.assert_allclose(fac.solve(b).to_numpy(), np.linalg.solve(B, b), rtol=1e-13)
 
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_moved_entry_with_the_same_column_counts_is_refused(self, kind):
+        """(1, 0) moved to (2, 0) keeps every column count of L, which is all
+        MTL5's numeric phase checks; the pattern check catches it."""
+        A = np.array([[4.0, 1.0, 0.0], [1.0, 4.0, 1.0], [0.0, 1.0, 4.0]])
+        B = np.array([[4.0, 0.0, 1.0], [0.0, 4.0, 1.0], [1.0, 1.0, 4.0]])
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering="natural")
+        with pytest.raises(ValueError, match="pattern"):
+            fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ["natural", "amd"])
+    def test_random_pattern_changes_raise_or_solve(self, kind, ordering):
+        """Cholesky and LDL^T accepted some pattern changes that fit L's column
+        counts and solved them wrongly: 89 of 2446 accepted random cases."""
+        rng = np.random.default_rng(0)
+
+        def spd(n):
+            M = np.zeros((n, n))
+            for i in range(n):
+                for j in range(i):
+                    if rng.random() < 0.3:
+                        M[i, j] = M[j, i] = rng.uniform(-1, 1)
+            return M + np.diag(np.abs(M).sum(1) + 1.0)
+
+        accepted = 0
+        for _ in range(400):
+            n = int(rng.integers(3, 9))
+            A, B = spd(n), spd(n)
+            b = rng.standard_normal(n)
+            fac = getattr(ms, kind)(sp.csr_matrix(A), ordering=ordering)
+            try:
+                fac.refactor(ms.from_scipy(sp.csr_matrix(B)))
+            except ValueError:
+                continue
+            accepted += 1
+            np.testing.assert_allclose(
+                fac.solve(b).to_numpy(), np.linalg.solve(B, b), rtol=1e-9, atol=1e-12
+            )
+        assert accepted > 0, "the search must exercise accepted refactors"
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
+    def test_a_sparser_refactor_does_not_shrink_the_pattern(self, kind, system):
+        """The pattern checked is the first factor's, so refactoring onto a
+        sparser matrix and back to the original works."""
+        A, xt, b = system
+        D = sp.diags(A.diagonal(), format="csr")
+        fac = getattr(ms, kind)(A)
+        fac.refactor(ms.from_scipy(D))
+        np.testing.assert_allclose(fac.solve(b).to_numpy(), b / A.diagonal(), rtol=1e-13)
+        fac.refactor(ms.from_scipy(A))
+        x = fac.solve(b).to_numpy()
+        assert np.linalg.norm(x - xt) / np.linalg.norm(xt) < 1e-11
+
     @pytest.mark.parametrize(
         "kind, breaks",
         [

@@ -359,25 +359,58 @@ T checked_perturb(double p, const char* who) {
     return static_cast<T>(p);
 }
 
-/// Run a Cholesky or LDL^T numeric factorization against a stored symbolic
-/// analysis. An entry of A outside the factor's pattern (L's, fill included)
-/// makes a column of L longer than the analysis predicted, which MTL5 reports
-/// as "column count underestimated", a RuntimeError; the LU refactors raise
-/// ValueError for the same mistake, naming the pattern. Give these the same
-/// type and an actionable message (#274). An entry inside the fill fits, and
-/// is factored correctly.
-template <typename F>
-auto numeric_on_pattern(const char* who, F&& f) -> decltype(f()) {
-    try {
-        return f();
-    } catch (const std::runtime_error& e) {
-        if (std::string(e.what()).find("column count underestimated") == std::string::npos)
-            throw;
-        throw std::invalid_argument(
-            std::string(who) + ": A has an entry outside the factor's sparsity "
-            "pattern (L's, fill included); factor it afresh (" + e.what() + ")");
+/// The sparsity pattern of L from a Cholesky or LDL^T factorization's first
+/// factor (fill included), kept so that refactor() can refuse a matrix that
+/// does not fit it (#274).
+///
+/// MTL5's up-looking numeric phase computes each row of L by a reach in the
+/// stored elimination tree and checks only the column counts. A matrix with a
+/// different pattern that happened to fit those counts was factored silently
+/// and solved wrongly (89 of 2446 accepted random pattern changes, n = 3..8).
+/// An entry inside L's pattern, fill included, is factored correctly: the
+/// stored tree's reach is then a superset of the true one, and the extra
+/// entries come out zero.
+///
+/// The pattern is the FIRST factor's: a refactor onto a sparser matrix can
+/// give a sparser L, and checking against that would refuse the original
+/// matrix on the next refactor.
+struct FactorPattern {
+    std::vector<std::size_t> col_ptr, row_ind;  // L's pattern, CSC, permuted indices
+
+    template <typename CSC>
+    static FactorPattern of(const CSC& L) {
+        FactorPattern p;
+        p.col_ptr.assign(L.col_ptr.begin(), L.col_ptr.end());
+        p.row_ind.assign(L.row_ind.begin(), L.row_ind.end());
+        return p;
     }
-}
+
+    /// Raise ValueError if the symmetric matrix A (see lower_symmetric) has a
+    /// strictly lower entry, in the permuted order pinv, outside the pattern.
+    /// O(nnz(A) + nnz(L)): a stamp per row of L, one column at a time.
+    template <typename T>
+    void check(const mtl::mat::compressed2D<T>& A, const std::vector<std::size_t>& pinv,
+               const char* who) const {
+        const std::size_t n = A.num_rows();
+        const auto& st = A.ref_major();
+        const auto& ix = A.ref_minor();
+        std::vector<std::size_t> stamp(n, std::numeric_limits<std::size_t>::max());
+        for (std::size_t j = 0; j < n; ++j) {
+            // Row j of the symmetric A is its column j: the entries (i, j).
+            const std::size_t c = pinv[j];
+            for (std::size_t k = col_ptr[c]; k < col_ptr[c + 1]; ++k) stamp[row_ind[k]] = j;
+            for (std::size_t k = st[j]; k < st[j + 1]; ++k) {
+                const std::size_t i = ix[k];
+                const std::size_t r = pinv[i];
+                if (r > c && stamp[r] != j)
+                    throw std::invalid_argument(
+                        std::string(who) + ": A has an entry at (" + std::to_string(i) + ", " +
+                        std::to_string(j) + ") outside the factor's sparsity pattern (L's, "
+                        "fill included); factor it afresh");
+            }
+        }
+    }
+};
 
 /// Shared condest body: MTL5's klu_condest-style estimate, without the GIL.
 template <typename Fac, typename SMat>
@@ -811,6 +844,7 @@ struct SparseCholesky {
     fact::cholesky_numeric<T> num;
     std::string ordering;
     std::size_t n;
+    FactorPattern pattern;  // the first factor's L; see FactorPattern
     const fact::cholesky_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
@@ -822,6 +856,7 @@ struct SparseLDLT {
     fact::ldlt_numeric<T> num;
     std::string ordering;
     std::size_t n;
+    FactorPattern pattern;  // the first factor's L; see FactorPattern
     const fact::ldlt_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
@@ -880,6 +915,7 @@ void register_cholesky(nb::module_& m) {
                 num = fact::sparse_cholesky_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
+            self->pattern = FactorPattern::of(self->num.factor());
         }, "A"_a, "ordering"_a = "amd",
            "Cholesky factorization A = L L^T of a symmetric positive definite "
            "matrix. Only the lower triangle of A is read, as LAPACK's ?potrf "
@@ -919,8 +955,8 @@ void register_cholesky(nb::module_& m) {
             // Only the lower triangle of A is read (#274): see lower_symmetric.
             const SMat A = lower_symmetric(A_in);
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
-            auto fresh = numeric_on_pattern(
-                "SparseCholesky.refactor", [&] { return fact::sparse_cholesky_numeric(A, s.sym); });
+            s.pattern.check(A, s.sym.pinv, "SparseCholesky.refactor");
+            auto fresh = fact::sparse_cholesky_numeric(A, s.sym);
             s.num = std::move(fresh);
         }, "A"_a,
            "Recompute L for a matrix with the SAME sparsity pattern, reusing the "
@@ -953,6 +989,7 @@ void register_ldlt(nb::module_& m) {
                 num = fact::sparse_ldlt_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
+            self->pattern = FactorPattern::of(self->num.factorL());
         }, "A"_a, "ordering"_a = "amd",
            "LDL^T factorization of a symmetric matrix. Only the lower triangle "
            "of A is read: the strictly upper entries are ignored, so A may store "
@@ -998,8 +1035,8 @@ void register_ldlt(nb::module_& m) {
             // Only the lower triangle of A is read (#274): see lower_symmetric.
             const SMat A = lower_symmetric(A_in);
             std::unique_lock lock(s.mtx);  // exclusive: replaces s.num
-            auto fresh = numeric_on_pattern(
-                "SparseLDLT.refactor", [&] { return fact::sparse_ldlt_numeric(A, s.sym); });
+            s.pattern.check(A, s.sym.pinv, "SparseLDLT.refactor");
+            auto fresh = fact::sparse_ldlt_numeric(A, s.sym);
             s.num = std::move(fresh);
         }, "A"_a,
            "Recompute L and D for a matrix with the SAME sparsity pattern, "
