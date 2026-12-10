@@ -500,6 +500,21 @@ class TestReshapeInfersOneExtent:
         with pytest.raises(ValueError, match=msg):
             A.asarray(arange(2, 3)).reshape(shape)
 
+    @pytest.mark.parametrize(
+        ("size", "shape"),
+        [
+            ([4], [2**62 + 1, 4, -1]),
+            ([0], [2**62, 4]),
+            ([0], [2**32, 2**32, 0]),
+            ([0], [2**62, 4, 0]),
+        ],
+    )
+    def test_a_shape_whose_size_overflows_is_refused(self, size, shape):
+        """A product that wraps in size_t could match the size and give a view
+        reaching past the buffer: [2**62 + 1, 4, -1] on 4 elements inferred 1."""
+        with pytest.raises(ValueError, match="does not fit in size_t"):
+            A.zeros(size).reshape(shape)
+
     def test_an_empty_array(self):
         r = A.zeros([0, 3]).reshape([3, -1])
         assert r.shape == [3, 0]

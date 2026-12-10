@@ -156,6 +156,13 @@ bool is_c_contiguous(const ma::ndarray<T, N>& a) {
     return is_packed(a, true);
 }
 
+/// a * b for two extents, or a ValueError when it does not fit in size_t.
+inline std::size_t checked_extent_product(std::size_t a, std::size_t b) {
+    if (b != 0 && a > static_cast<std::size_t>(-1) / b)
+        throw nb::value_error("reshape: the shape's size does not fit in size_t");
+    return a * b;
+}
+
 /// Visit every element in logical (C) order, passing its memory offset.
 template <typename T, std::size_t N, typename F>
 void each_offset(const ma::ndarray<T, N>& a, F&& f) {
@@ -475,7 +482,7 @@ void register_ndarray(nb::module_& m) {
                 throw nb::value_error("negative dimensions not allowed");
             } else {
                 want[i] = static_cast<std::size_t>(req[i]);
-                known *= want[i];
+                known = checked_extent_product(known, want[i]);
             }
         }
         if (unknown_at != req.size()) {
@@ -485,6 +492,13 @@ void register_ndarray(nb::module_& m) {
                      " into the requested shape").c_str());
             want[unknown_at] = v.arr.size() / known;
         }
+        // The size check below multiplies the extents unchecked (shape's
+        // total_size), so a product that wraps could match the size and give a
+        // view whose extents reach past the buffer: an empty array reshaped
+        // to [2**62, 4]. The nonzero extents must multiply without overflow.
+        std::size_t nonzero = 1;
+        for (std::size_t e : want)
+            if (e != 0) nonzero = checked_extent_product(nonzero, e);
         auto build = [&](auto tag) -> nb::object {
             constexpr std::size_t M = decltype(tag)::value;
             const auto sh = shape_from<M>(want);
