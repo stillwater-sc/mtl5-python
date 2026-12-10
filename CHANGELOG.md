@@ -2543,6 +2543,27 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.13 (2026-12-10)
+
+### Bug Fixes
+
+- **dense**: Det of NaN, negative indices, NDArray None/... keys, one singular wording
+  ([#270](https://github.com/stillwater-sc/mtl5-python/pull/270),
+  [`31035ac`](https://github.com/stillwater-sc/mtl5-python/commit/31035aca057c93ade2d4501660c5d678300abb2e))
+
+- **dense**: Det of NaN, negative indices, NDArray None/... keys, one singular wording (#268)
+  ([#270](https://github.com/stillwater-sc/mtl5-python/pull/270),
+  [`31035ac`](https://github.com/stillwater-sc/mtl5-python/commit/31035aca057c93ade2d4501660c5d678300abb2e))
+
+- **ndarray**: A list key in assignment still names one element
+  ([#270](https://github.com/stillwater-sc/mtl5-python/pull/270),
+  [`31035ac`](https://github.com/stillwater-sc/mtl5-python/commit/31035aca057c93ade2d4501660c5d678300abb2e))
+
+- **ndarray**: Refuse a reshape whose size overflows size_t
+  ([#270](https://github.com/stillwater-sc/mtl5-python/pull/270),
+  [`31035ac`](https://github.com/stillwater-sc/mtl5-python/commit/31035aca057c93ade2d4501660c5d678300abb2e))
+
+
 ## v5.28.12 (2026-12-09)
 
 ### Bug Fixes
