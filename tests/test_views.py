@@ -159,6 +159,13 @@ class TestHermitianIsNotAdjoint:
         with pytest.raises(ValueError, match="imaginary part"):
             v.hermitian(mtl5.matrix(bad))
 
+    @pytest.mark.parametrize("im", [np.nan, np.inf, -np.inf])
+    def test_a_nan_or_infinite_imaginary_diagonal_is_refused(self, im):
+        """`abs(im) > 0` is false for NaN, so a NaN imaginary part passed (#268)."""
+        bad = np.array([[complex(1.0, im), 2 + 1j], [2 - 1j, 3 + 0j]])
+        with pytest.raises(ValueError, match=r"A\[0, 0\] has a non-zero imaginary part"):
+            v.hermitian(mtl5.matrix(bad))
+
     def test_the_message_names_the_offending_entry(self):
         bad = np.array([[1 + 0j, 2 + 0j], [2 + 0j, 3 + 5j]])
         with pytest.raises(ValueError, match=r"A\[1, 1\]"):

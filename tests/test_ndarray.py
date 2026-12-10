@@ -350,6 +350,210 @@ class TestSlicing:
             x[9]
 
 
+class TestNoneAndEllipsis:
+    """`None` adds an axis of extent 1 and `...` stands for the axes the rest of
+    the key leaves out (#268). `None` was nanobind's TypeError, and `...` a
+    RuntimeError: std::bad_cast."""
+
+    KEYS = [
+        (None,),
+        (Ellipsis,),
+        (slice(None), None),
+        (None, Ellipsis, None),
+        (Ellipsis, 0),
+        (0, Ellipsis),
+        (1, None, Ellipsis),
+        (Ellipsis, slice(1, 3), None),
+        (None, 0, slice(None, None, 2)),
+    ]
+
+    @pytest.mark.parametrize("key", KEYS, ids=[repr(k) for k in KEYS])
+    def test_matches_numpy(self, key):
+        a = arange(2, 4)
+        r = A.asarray(a)[key]
+        want = a[key]
+        assert r.shape == list(want.shape)
+        np.testing.assert_array_equal(r.to_numpy(), want)
+
+    def test_the_result_is_a_view(self):
+        a = arange(2, 3)
+        r = A.asarray(a)[None, ...]
+        assert r.is_view
+        r[0, 1, 2] = -5.0
+        assert a[1, 2] == -5.0
+
+    def test_a_bare_ellipsis_is_the_whole_array(self):
+        a = arange(2, 3, 4)
+        np.testing.assert_array_equal(A.asarray(a)[...].to_numpy(), a)
+
+    def test_ellipsis_with_every_axis_indexed_gives_a_scalar(self):
+        """NumPy gives a 0-d array; there is no rank-0 NDArray, so a scalar."""
+        a = arange(2, 3)
+        assert A.asarray(a)[1, ..., 2] == a[1, 2]
+
+    def test_two_ellipses_are_refused(self):
+        with pytest.raises(IndexError, match="single ellipsis"):
+            A.asarray(arange(2, 3))[..., ...]
+
+    def test_too_many_indices_with_an_ellipsis(self):
+        with pytest.raises(IndexError, match="too many indices"):
+            A.asarray(arange(2, 3))[0, ..., 0, 0]
+
+    def test_rank_5_is_refused(self):
+        with pytest.raises(IndexError, match="ranks 1 through 4"):
+            A.asarray(arange(2, 2, 2, 2))[None]
+
+    def test_none_counts_toward_the_rank_limit_only(self):
+        a = arange(2, 2, 2, 2)
+        np.testing.assert_array_equal(A.asarray(a)[0, None].to_numpy(), a[0, None])
+
+
+class TestBoolKeys:
+    """NumPy reads a bool key as a mask; `a[True]` returned entry 1 here (#268).
+    Refused, as tensor indexing refuses it (#254)."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [True, False, np.bool_(True), (0, True), (Ellipsis, np.bool_(False))],
+        ids=["True", "False", "np.True_", "(0, True)", "(..., np.False_)"],
+    )
+    @pytest.mark.parametrize("shape", [(3,), (2, 3)], ids=["1d", "2d"])
+    def test_refused(self, key, shape):
+        x = A.asarray(arange(*shape))
+        if isinstance(key, tuple) and len(shape) == 1 and key[0] == 0:
+            pytest.skip("too many indices for a 1-d array")
+        with pytest.raises(TypeError, match="not (numpy\\.)?bool"):
+            x[key]
+        with pytest.raises(TypeError, match="not (numpy\\.)?bool"):
+            x[key] = 1.0
+
+    def test_a_float_is_refused(self):
+        with pytest.raises(TypeError, match="not float"):
+            A.asarray(arange(3))[1.0]
+
+
+class TestSliceAssignment:
+    """__setitem__ took only a list of integers; it now takes the same keys as
+    __getitem__, and writes a scalar to every element selected (#268)."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            slice(1, 3),
+            (slice(None), 2),
+            (Ellipsis, 0),
+            (None, 1),
+            Ellipsis,
+            (1, slice(None, None, 2)),
+        ],
+        ids=["1:3", "(:, 2)", "(..., 0)", "(None, 1)", "...", "(1, ::2)"],
+    )
+    def test_matches_numpy(self, key):
+        a = arange(3, 4)
+        want = a.copy()
+        A.asarray(a)[key] = -1.0
+        want[key] = -1.0
+        np.testing.assert_array_equal(a, want)
+
+    def test_through_a_strided_view(self):
+        a = arange(4, 4)
+        want = a.copy()
+        A.asarray(a).T[1:3, ::2] = 7.0
+        want.T[1:3, ::2] = 7.0
+        np.testing.assert_array_equal(a, want)
+
+    def test_an_empty_selection_writes_nothing(self):
+        a = arange(2, 3)
+        want = a.copy()
+        A.asarray(a)[1:1] = 99.0
+        np.testing.assert_array_equal(a, want)
+
+    def test_a_list_key_keeps_its_meaning(self):
+        a = arange(2, 3)
+        A.asarray(a)[[1, 2]] = 5.0
+        assert a[1, 2] == 5.0
+
+
+class TestReshapeInfersOneExtent:
+    @pytest.mark.parametrize("shape", [[-1], [3, -1], [-1, 2], [1, -1, 3], [2, 3, -1]])
+    def test_matches_numpy(self, shape):
+        a = arange(2, 3)
+        r = A.asarray(a).reshape(shape)
+        want = a.reshape(shape)
+        assert r.shape == list(want.shape)
+        np.testing.assert_array_equal(r.to_numpy(), want)
+
+    def test_on_a_non_contiguous_array(self):
+        a = arange(2, 3)
+        np.testing.assert_array_equal(A.asarray(a).T.reshape([-1]).to_numpy(), a.T.reshape(-1))
+
+    @pytest.mark.parametrize(
+        ("shape", "msg"),
+        [
+            ([-1, -1], "one unknown dimension"),
+            ([4, -1], "cannot reshape"),
+            ([0, -1], "cannot reshape"),
+            ([-2, 3], "negative dimensions"),
+        ],
+    )
+    def test_refused(self, shape, msg):
+        with pytest.raises(ValueError, match=msg):
+            A.asarray(arange(2, 3)).reshape(shape)
+
+    def test_an_empty_array(self):
+        r = A.zeros([0, 3]).reshape([3, -1])
+        assert r.shape == [3, 0]
+
+
+class TestContiguityIgnoresExtentOneAxes:
+    """NumPy ignores the stride of an extent-1 axis; comparing it made a reshape
+    of a[:, None] or a[0:1] copy where NumPy returns a view (#268)."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [(slice(None), None), (slice(0, 1),), (None,), (slice(None), slice(1, 2))],
+        ids=["a[:, None]", "a[0:1]", "a[None]", "a[:, 1:2]"],
+    )
+    def test_flags_match_numpy(self, key):
+        a = arange(2, 3) if key != (slice(None), slice(1, 2)) else arange(4, 1)
+        x = A.asarray(a)[key]
+        want = a[key]
+        assert x.is_c_contiguous == want.flags.c_contiguous
+        assert x.is_f_contiguous == want.flags.f_contiguous
+
+    def test_reshape_of_an_extent_one_slice_is_a_view(self):
+        a = arange(2, 3)
+        r = A.asarray(a)[:, None].reshape([6])
+        r[[4]] = -3.0
+        assert a[1, 1] == -3.0, "the reshape must alias, as NumPy's does"
+
+    def test_ravel_of_an_extent_one_slice_is_a_view(self):
+        a = arange(3, 4)
+        r = A.asarray(a)[1:2].ravel()
+        r[[0]] = -4.0
+        assert a[1, 0] == -4.0
+
+    def test_an_empty_array_is_contiguous(self):
+        a = np.zeros((0, 3))
+        x = A.asarray(a)
+        assert x.is_c_contiguous and x.is_f_contiguous
+        assert a.flags.c_contiguous and a.flags.f_contiguous
+
+
+class TestEmptyArrays:
+    @pytest.mark.parametrize("shape", [[0, 3], [3, 0], [2, 0, 4]])
+    def test_slicing_and_reshape(self, shape):
+        z = A.zeros(shape)
+        want = np.zeros(shape)
+        assert z[...].shape == list(want[...].shape)
+        assert z[None].shape == list(want[None].shape)
+        assert z[:, 0:0].shape == list(want[:, 0:0].shape)
+        assert z.reshape([-1]).shape == [0]
+        assert z.sum() == 0.0
+        z[...] = 1.0  # nothing to write
+        assert z.size == 0
+
+
 class TestReductions:
     def test_whole_array(self, dtype):
         np_dt, _ = dtype

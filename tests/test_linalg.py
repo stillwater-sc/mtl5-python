@@ -96,6 +96,66 @@ class TestDet:
         with pytest.raises(ValueError):
             mtl5.det(mtl5.matrix(np.ones((3, 4))))
 
+    @pytest.mark.parametrize(
+        "A",
+        [
+            [[np.nan, 1.0], [1.0, 2.0]],
+            [[1.0, 2.0], [3.0, np.nan]],
+            [[1.0, np.nan], [2.0, 3.0]],
+            # an exact zero pivot comes first: NumPy (LAPACK) stops there, 0.0
+            [[0.0, 0.0], [0.0, np.nan]],
+        ],
+    )
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_det_of_a_matrix_with_a_nan_agrees_with_numpy(self, A, dtype):
+        """lu_factor stops at a NaN pivot as at a zero one, and det returned 0.0
+        for both, where NumPy gives NaN (#268)."""
+        A = np.array(A, dtype=dtype)
+        with np.errstate(invalid="ignore"):
+            want = np.linalg.det(A)
+        np.testing.assert_equal(mtl5.det(A), want)
+        np.testing.assert_equal(mtl5.det(mtl5.matrix(A)), want)
+
+    def test_the_nan_cases_are_nan(self):
+        """So the test above cannot pass by giving 0.0 where NumPy does."""
+        assert np.isnan(mtl5.det(np.array([[np.nan, 1.0], [1.0, 2.0]])))
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_det_of_a_singular_matrix_is_still_zero(self, dtype):
+        A = np.array([[1.0, 2.0], [2.0, 4.0]], dtype=dtype)
+        assert mtl5.det(A) == 0.0
+        assert mtl5.det(mtl5.matrix(A)) == 0.0
+
+
+class TestSingularMessages:
+    """lu and inv named the 0-based row of the failing pivot; solve named its
+    1-based number ("pivot 2 is zero"), so one matrix got two indices (#268)."""
+
+    SINGULAR = np.array([[1.0, 2.0], [2.0, 4.0]])
+    ROW = r"singular matrix, or a NaN in it \(zero or NaN pivot at row 1\)"
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
+    def test_solve_and_lu_name_the_same_row(self, dtype):
+        A = self.SINGULAR.astype(dtype)
+        b = np.ones(2, dtype=dtype)
+        with pytest.raises(RuntimeError, match="solve: " + self.ROW):
+            mtl5.solve(mtl5.matrix(A), mtl5.vector(b))
+        with pytest.raises(RuntimeError, match="lu: " + self.ROW):
+            mtl5.lu(mtl5.matrix(A))
+        with pytest.raises(RuntimeError, match="inv: singular matrix.*at row 1"):
+            mtl5.inv(mtl5.matrix(A))
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32])
+    def test_solve_on_ndarrays_names_the_row(self, dtype):
+        with pytest.raises(RuntimeError, match="solve: " + self.ROW):
+            mtl5.solve(self.SINGULAR.astype(dtype), np.ones(2, dtype=dtype))
+
+    def test_solve_on_a_universal_type_names_the_row(self):
+        A = mtl5.matrix_posit32(self.SINGULAR)
+        b = mtl5.vector_posit32(np.ones(2))
+        with pytest.raises(RuntimeError, match="solve: " + self.ROW):
+            mtl5.solve(A, b)
+
 
 class TestInv:
     def test_inv_identity(self):

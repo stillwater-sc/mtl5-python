@@ -41,6 +41,7 @@
 // call `keep_view_alive` on exactly the aliasing paths. See its comment below --
 // that split is the reason the port to nanobind 3 was not a one-line rename.
 
+#include "mtl5_index.hpp"
 #include "mtl5_types.hpp"
 
 #include <nanobind/stl/string.h>
@@ -128,11 +129,31 @@ std::vector<std::size_t> shape_vec(const ma::ndarray<T, N>& a) {
     return out;
 }
 
+/// Whether the elements are packed without gaps in C order (`c_order`) or F
+/// order, by NumPy's rule: the stride of an extent-1 axis is never used, so it
+/// does not count, and an empty array is contiguous (#268). Comparing every
+/// stride, as before, copied an array whose only odd stride sat on an extent-1
+/// axis, such as a[:, None] or a[0:1].
+template <typename T, std::size_t N>
+bool is_packed(const ma::ndarray<T, N>& a, bool c_order) {
+    const auto& sh = a.get_shape();
+    const auto& st = a.get_strides();
+    for (std::size_t d = 0; d < N; ++d)
+        if (sh[d] == 0) return true;
+    std::size_t expected = 1;
+    for (std::size_t k = 0; k < N; ++k) {
+        const std::size_t d = c_order ? N - 1 - k : k;
+        if (sh[d] != 1 && st[d] != expected) return false;
+        expected *= sh[d];
+    }
+    return true;
+}
+
 /// Contiguity in the array's OWN order. `ndarray::is_contiguous()` answers the
 /// weaker "in either order", which is what makes its reshape unsound.
 template <typename T, std::size_t N>
 bool is_c_contiguous(const ma::ndarray<T, N>& a) {
-    return a.get_strides() == ma::c_order_strides(a.get_shape());
+    return is_packed(a, true);
 }
 
 /// Visit every element in logical (C) order, passing its memory offset.
@@ -164,55 +185,106 @@ ma::ndarray<T, N> dense_copy(const ma::ndarray<T, N>& a) {
     return out;
 }
 
-/// One axis of an index expression: either a dropped integer or a kept range.
-struct AxisSpec {
-    bool keep;
-    std::size_t start;
-    std::size_t count;
-    std::size_t step;
+/// The view an index expression selects: a base offset, plus the extent and
+/// stride of each axis of the result. A rank of 0 means every axis was indexed
+/// by an integer, and the result is a scalar.
+struct KeyView {
+    std::size_t base = 0;
+    std::size_t rank = 0;
+    std::array<std::size_t, 4> shape{};
+    std::array<std::size_t, 4> strides{};
 };
 
-/// Resolve a Python index tuple against `extents`. Missing trailing entries
-/// mean "the whole axis", as in NumPy.
+/// Resolve a Python index against an array of the given extents and strides,
+/// as NumPy does for basic indexing. Each entry of a tuple key (or the key
+/// itself) is one of:
+///   - an integer: picks one position and drops the axis; negative counts from
+///     the end. bool and numpy.bool are refused, as tensor indexing refuses
+///     them (#254): NumPy reads them as a mask, not as 0 and 1;
+///   - a slice: keeps the axis (positive steps only: MTL5 strides are
+///     unsigned);
+///   - None: adds an axis of extent 1 to the result (#268);
+///   - `...`: as many full slices as the other entries leave axes (#268).
+/// Axes the key does not reach are kept whole. The result's rank must be at
+/// most 4, the highest rank instantiated.
 template <std::size_t N>
-std::array<AxisSpec, N> resolve_key(nb::handle key,
-                                    const std::array<std::size_t, N>& extents) {
-    std::vector<nb::object> items;
-    if (nb::isinstance<nb::tuple>(key)) {
-        for (nb::handle h : nb::cast<nb::tuple>(key)) items.push_back(nb::borrow(h));
+KeyView resolve_key(nb::handle key, const std::array<std::size_t, N>& extents,
+                    const std::array<std::size_t, N>& strides) {
+    std::vector<nb::handle> items;
+    if (PyTuple_Check(key.ptr())) {
+        for (nb::handle h : nb::borrow<nb::tuple>(key)) items.push_back(h);
     } else {
-        items.push_back(nb::borrow(key));
+        items.push_back(key);
     }
-    if (items.size() > N)
-        throw nb::index_error("too many indices for array");
 
-    std::array<AxisSpec, N> out{};
-    for (std::size_t d = 0; d < N; ++d) {
-        if (d >= items.size()) {                      // implicit trailing ':'
-            out[d] = {true, 0, extents[d], 1};
-            continue;
-        }
-        nb::handle it = items[d];
-        if (nb::isinstance<nb::slice>(it)) {
-            auto [start, stop, step, count] =
-                nb::cast<nb::slice>(it).compute(extents[d]);
+    std::size_t consuming = 0, ellipses = 0;
+    for (nb::handle h : items) {
+        if (h.ptr() == Py_Ellipsis) ++ellipses;
+        else if (!h.is_none()) ++consuming;
+    }
+    if (ellipses > 1)
+        throw nb::index_error("an index can only have a single ellipsis ('...')");
+    if (consuming > N)
+        throw nb::index_error(("too many indices for array: array is " + std::to_string(N) +
+                               "-dimensional, but " + std::to_string(consuming) +
+                               " were indexed").c_str());
+
+    KeyView out;
+    auto keep = [&](std::size_t extent, std::size_t stride) {
+        if (out.rank == 4)
+            throw nb::index_error(
+                "the index would give an array of rank 5 or more; NDArray supports "
+                "ranks 1 through 4");
+        out.shape[out.rank] = extent;
+        out.strides[out.rank] = stride;
+        ++out.rank;
+    };
+    std::size_t d = 0;  // the next axis of the source array
+    for (nb::handle it : items) {
+        if (it.ptr() == Py_Ellipsis) {
+            for (std::size_t k = 0; k < N - consuming; ++k, ++d) keep(extents[d], strides[d]);
+        } else if (it.is_none()) {
+            keep(1, 0);  // stride 0, as NumPy gives a new axis
+        } else if (PySlice_Check(it.ptr())) {
+            auto [start, stop, step, count] = nb::borrow<nb::slice>(it).compute(extents[d]);
             if (step <= 0)
                 throw nb::value_error(
                     "negative or zero slice steps are not supported -- MTL5 "
                     "strides are unsigned; use .copy() and slice in NumPy");
-            out[d] = {true, static_cast<std::size_t>(start),
-                      static_cast<std::size_t>(count),
-                      static_cast<std::size_t>(step)};
+            out.base += static_cast<std::size_t>(start) * strides[d];
+            keep(static_cast<std::size_t>(count), strides[d] * static_cast<std::size_t>(step));
+            ++d;
         } else {
-            Py_ssize_t i = nb::cast<Py_ssize_t>(it);
-            if (i < 0) i += static_cast<Py_ssize_t>(extents[d]);
-            if (i < 0 || static_cast<std::size_t>(i) >= extents[d])
-                throw nb::index_error(
-                    ("index out of range for axis " + std::to_string(d)).c_str());
-            out[d] = {false, static_cast<std::size_t>(i), 1, 1};
+            const std::size_t ext = extents[d];
+            const std::size_t i = mtl5py::py_index(
+                it, ext, "array indices must be integers, slices, None or ...",
+                [d, ext] {
+                    return "axis " + std::to_string(d) + " with size " + std::to_string(ext);
+                });
+            out.base += i * strides[d];
+            ++d;
         }
     }
+    for (; d < N; ++d) keep(extents[d], strides[d]);  // implicit trailing ':'
     return out;
+}
+
+/// Visit the memory offset of every element of a runtime-rank view, in logical
+/// (C) order.
+template <typename F>
+void each_key_offset(const KeyView& kv, F&& f) {
+    std::size_t total = 1;
+    for (std::size_t d = 0; d < kv.rank; ++d) total *= kv.shape[d];
+    std::array<std::size_t, 4> idx{};
+    for (std::size_t k = 0; k < total; ++k) {
+        std::size_t off = kv.base;
+        for (std::size_t d = 0; d < kv.rank; ++d) off += idx[d] * kv.strides[d];
+        f(off);
+        for (std::size_t d = kv.rank; d-- > 0;) {
+            if (++idx[d] < kv.shape[d]) break;
+            idx[d] = 0;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +309,7 @@ void register_ndarray(nb::module_& m) {
         .def_prop_ro("is_view", [](const NV& v) { return v.is_view(); })
         .def_prop_ro("is_c_contiguous", [](const NV& v) { return is_c_contiguous(v.arr); })
         .def_prop_ro("is_f_contiguous", [](const NV& v) {
-            return v.arr.get_strides() == ma::f_order_strides(v.arr.get_shape());
+            return is_packed(v.arr, false);
         })
         .def("__len__", [](const NV& v) { return v.arr.extent(0); })
 
@@ -322,70 +394,97 @@ void register_ndarray(nb::module_& m) {
                     nb::keep_alive<0, 1>(), "Reverse the axes. Returns a view.");
 
     // -- element / slice access ---------------------------------------------
-    // Signed, so that a negative index means the same thing it does in
-    // __getitem__ (which normalises through resolve_key).
-    cls.def("__setitem__", [](NV& v, const std::vector<Py_ssize_t>& idx, T val) {
-        if (idx.size() != N)
-            throw nb::index_error("assignment needs one index per axis");
-        std::size_t off = 0;
+    // Both resolve the key through resolve_key, so they accept the same keys.
+    cls.def("__setitem__", [](NV& v, nb::handle key, T val) {
+        std::array<std::size_t, N> extents{}, strides{};
         for (std::size_t d = 0; d < N; ++d) {
-            Py_ssize_t i = idx[d];
-            if (i < 0) i += static_cast<Py_ssize_t>(v.arr.extent(d));
-            if (i < 0 || static_cast<std::size_t>(i) >= v.arr.extent(d))
-                throw nb::index_error(
-                    ("index out of range for axis " + std::to_string(d)).c_str());
-            off += static_cast<std::size_t>(i) * v.arr.get_strides()[d];
+            extents[d] = v.arr.extent(d);
+            strides[d] = v.arr.get_strides()[d];
         }
-        v.arr.data()[off] = val;
-    });
+        // A list of integers was the only key before #268 (a[[i, j]] = x); it
+        // keeps that meaning, rather than NumPy's fancy indexing.
+        nb::object k = PyList_Check(key.ptr())
+                           ? nb::steal(PyList_AsTuple(key.ptr()))
+                           : nb::borrow(key);
+        if (!k.is_valid()) throw nb::python_error();
+        const KeyView kv = resolve_key<N>(k, extents, strides);
+        T* p = v.arr.data();
+        // A slice, None or ... selects several elements; the value is written
+        // to each, as NumPy broadcasts a scalar.
+        each_key_offset(kv, [&](std::size_t off) { p[off] = val; });
+    }, "key"_a.none(), "value"_a,  // .none(): nanobind refuses None otherwise
+       "Assign a scalar to the element or elements the key selects. The key is "
+       "the same as for indexing: integers, slices, None and ...");
 
     cls.def("__getitem__", [](nb::handle self, nb::handle key) -> nb::object {
         NV& v = nb::cast<NV&>(self);
-        std::array<std::size_t, N> extents{};
-        for (std::size_t d = 0; d < N; ++d) extents[d] = v.arr.extent(d);
-        const auto spec = resolve_key<N>(key, extents);
-
-        std::size_t base = 0, kept = 0;
+        std::array<std::size_t, N> extents{}, strides{};
         for (std::size_t d = 0; d < N; ++d) {
-            base += spec[d].start * v.arr.get_strides()[d];
-            if (spec[d].keep) ++kept;
+            extents[d] = v.arr.extent(d);
+            strides[d] = v.arr.get_strides()[d];
         }
-        T* ptr = const_cast<T*>(v.arr.data()) + base;
+        const KeyView kv = resolve_key<N>(key, extents, strides);
+        T* ptr = const_cast<T*>(v.arr.data()) + kv.base;
 
-        // Every axis indexed by an integer: a scalar, as in NumPy.
-        if (kept == 0) return nb::cast(*ptr);
+        // Every axis indexed by an integer: a scalar, as in NumPy. NumPy gives
+        // a 0-d array for a[0, ...]; there is no rank-0 NDArray, so that is a
+        // scalar here too.
+        if (kv.rank == 0) return nb::cast(*ptr);
 
-        // Otherwise a view whose rank is `kept` -- known only at runtime, so
-        // dispatch over the instantiated ranks.
+        // Otherwise a view whose rank is known only at runtime, so dispatch
+        // over the instantiated ranks.
         auto build = [&](auto tag) -> nb::object {
             constexpr std::size_t M = decltype(tag)::value;
             ma::shape<M> sh;
             std::array<std::size_t, M> st{};
-            std::size_t j = 0;
-            for (std::size_t d = 0; d < N; ++d) {
-                if (!spec[d].keep) continue;
-                sh[j] = spec[d].count;
-                st[j] = v.arr.get_strides()[d] * spec[d].step;
-                ++j;
+            for (std::size_t j = 0; j < M; ++j) {
+                sh[j] = kv.shape[j];
+                st[j] = kv.strides[j];
             }
             NDArrayView<T, M> out(ma::ndarray<T, M>(ptr, sh, st), v.owner);
             nb::object o = nb::cast(std::move(out));
             keep_view_alive(o, self);
             return o;
         };
-        switch (kept) {
+        switch (kv.rank) {
             case 1: return build(std::integral_constant<std::size_t, 1>{});
             case 2: return build(std::integral_constant<std::size_t, 2>{});
             case 3: return build(std::integral_constant<std::size_t, 3>{});
             default: return build(std::integral_constant<std::size_t, 4>{});
         }
-    }, "Index with ints and slices. An int drops its axis, a slice keeps it, "
-       "and the result is a view -- never a copy. Negative steps are not "
-       "supported (MTL5 strides are unsigned).");
+    }, "key"_a.none(),
+       "Index with integers, slices, None and ... (NumPy's basic indexing). An "
+       "integer drops its axis, a slice keeps it, None adds an axis of extent 1, "
+       "and ... stands for the axes the rest of the key leaves out. The result "
+       "is a view, never a copy, or a scalar when every axis is indexed by an "
+       "integer. Negative steps are not supported (MTL5 strides are unsigned), "
+       "and bool keys are refused: NumPy reads them as masks.");
 
     // -- reshape / ravel / flatten -------------------------------------------
-    cls.def("reshape", [](nb::handle self, const std::vector<std::size_t>& want) -> nb::object {
+    cls.def("reshape", [](nb::handle self, const std::vector<Py_ssize_t>& req) -> nb::object {
         NV& v = nb::cast<NV&>(self);
+        // One extent may be -1, inferred from the size, as in NumPy (#268).
+        std::vector<std::size_t> want(req.size());
+        std::size_t known = 1, unknown_at = req.size();
+        for (std::size_t i = 0; i < req.size(); ++i) {
+            if (req[i] == -1) {
+                if (unknown_at != req.size())
+                    throw nb::value_error("can only specify one unknown dimension");
+                unknown_at = i;
+            } else if (req[i] < 0) {
+                throw nb::value_error("negative dimensions not allowed");
+            } else {
+                want[i] = static_cast<std::size_t>(req[i]);
+                known *= want[i];
+            }
+        }
+        if (unknown_at != req.size()) {
+            if (known == 0 || v.arr.size() % known != 0)
+                throw nb::value_error(
+                    ("cannot reshape an array of size " + std::to_string(v.arr.size()) +
+                     " into the requested shape").c_str());
+            want[unknown_at] = v.arr.size() / known;
+        }
         auto build = [&](auto tag) -> nb::object {
             constexpr std::size_t M = decltype(tag)::value;
             const auto sh = shape_from<M>(want);
@@ -400,12 +499,18 @@ void register_ndarray(nb::module_& m) {
                 keep_view_alive(o, self);
                 return o;
             }
-            // Not contiguous in its own order: pack into logical order first.
-            // This is where ndarray::reshape would have returned raw memory
-            // order instead -- see the file header.
-            auto packed = dense_copy(v.arr);
+            // Not contiguous in its own order: copy into logical order, once,
+            // straight into the result (#268). This is where ndarray::reshape
+            // would have returned raw memory order instead -- see the file
+            // header.
             NDArrayView<T, M> out{ma::ndarray<T, M>(sh)};
-            std::copy_n(packed.data(), packed.size(), out.arr.data());
+            {
+                nogil guard;
+                const T* src = v.arr.data();
+                T* dst = out.arr.data();
+                std::size_t k = 0;
+                each_offset(v.arr, [&](std::size_t off) { dst[k++] = src[off]; });
+            }
             return nb::cast(std::move(out));
         };
         switch (want.size()) {
@@ -416,8 +521,9 @@ void register_ndarray(nb::module_& m) {
             default: throw nb::value_error("reshape supports ranks 1 through 4");
         }
     }, "shape"_a,
-       "Reshape to any rank in 1..4. A view when the array is C-contiguous, a "
-       "copy otherwise -- as NumPy does, and never an error.");
+       "Reshape to any rank in 1..4; one extent may be -1, inferred from the "
+       "size. A view when the array is C-contiguous, a copy otherwise -- as "
+       "NumPy does.");
 
     // `ravel` and `flatten` split NumPy's two behaviours: ravel returns a view
     // when it can, flatten always copies. Both walk in logical order.

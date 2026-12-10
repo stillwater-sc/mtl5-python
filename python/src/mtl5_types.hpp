@@ -130,6 +130,17 @@ using qd_cascade = sw::universal::qd_cascade;
 using c64  = std::complex<float>;
 using c128 = std::complex<double>;
 
+/// The error for a zero or NaN LU pivot, in one wording for lu and solve, real
+/// and complex alike. `info` is lu_factor's 1-based pivot number; the message
+/// names the 0-based row, as inv, ldlt and cholesky do (#268). MTL5 refuses a
+/// NaN pivot as it does a zero one, and a NaN (posit's NaR, a NaN entry) is
+/// not a sign of singularity, hence "or a NaN in it" (#225).
+[[noreturn]] inline void throw_singular(const char* fn, int info) {
+    throw std::runtime_error(std::string(fn) +
+                             ": singular matrix, or a NaN in it (zero or NaN pivot at row " +
+                             std::to_string(info - 1) + ")");
+}
+
 template <typename T> struct is_complex : std::false_type {};
 template <typename T> struct is_complex<std::complex<T>> : std::true_type {};
 template <typename T> inline constexpr bool is_complex_v = is_complex<T>::value;

@@ -196,6 +196,35 @@ class TestNorms:
             mtl5.norm(mtl5.vector(np.array([1j])), 3)
 
 
+class TestEmpty:
+    """The sweep in #263 asked whether the complex norms read an empty range.
+    They do not; these pin the empty results (#268)."""
+
+    @pytest.mark.parametrize("ord_", [1, 2, -1])
+    def test_vector_norms_are_zero(self, cdtype, ord_):
+        np_dt, _, _ = cdtype
+        assert mtl5.norm(mtl5.vector(np.zeros(0, dtype=np_dt)), ord_) == 0.0
+
+    def test_dot_is_zero(self, cdtype):
+        np_dt, _, _ = cdtype
+        e = mtl5.vector(np.zeros(0, dtype=np_dt))
+        assert mtl5.dot(e, e) == 0
+        assert mtl5.dot_real(e, e) == 0
+
+    def test_elementwise_parts_are_empty(self, cdtype):
+        np_dt, _, _ = cdtype
+        e = mtl5.vector(np.zeros(0, dtype=np_dt))
+        assert len(mtl5.conj(e)) == 0
+        assert len(e.real) == 0 and len(e.imag) == 0
+
+    def test_an_empty_matrix(self, cdtype):
+        np_dt, _, _ = cdtype
+        M = mtl5.matrix(np.zeros((0, 0), dtype=np_dt))
+        assert mtl5.frobenius_norm(M) == 0.0
+        assert mtl5.adjoint(M).shape == (0, 0)
+        assert mtl5.conj(M).shape == (0, 0)
+
+
 class TestTransposeVersusAdjoint:
     """MTL5's `trans` does not conjugate. For real elements .T and .H agree, so
     the difference only shows up here — pin it."""
