@@ -34,6 +34,67 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
+
+/// The symmetric matrix that A's lower triangle defines: L + L^T - diag(A),
+/// with L = tril(A). The strictly upper entries of A are not read.
+///
+/// The symmetric factorizations (Cholesky, LDL^T, supernodal LDL^T) take their
+/// pattern from P A P^T and their values from its lower triangle, so on their
+/// own they read a mix of A's two triangles that depends on the fill-reducing
+/// ordering P, and they raise on a matrix that stores only one triangle (#274).
+/// Factoring this matrix instead gives them LAPACK's ?potrf convention: the
+/// lower triangle is the matrix, whatever the ordering.
+///
+/// Each row of the result is sorted: row r holds A's row r up to the diagonal,
+/// then A's column r below the diagonal, in row order.
+template <typename T>
+mtl::mat::compressed2D<T> lower_symmetric(const mtl::mat::compressed2D<T>& A) {
+    using SMat = mtl::mat::compressed2D<T>;
+    using size_type = typename SMat::size_type;
+    const std::size_t n = A.num_rows();
+    const auto& st = A.ref_major();
+    const auto& ix = A.ref_minor();
+    const auto& v  = A.ref_data();
+    // lower[r]: entries of row r with column <= r. upper[r]: entries (i, r)
+    // with i > r, which become (r, i).
+    std::vector<size_type> lower(n, 0), upper(n, 0);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t k = st[i]; k < st[i + 1]; ++k) {
+            const std::size_t j = ix[k];
+            if (j <= i) ++lower[i];
+            if (j < i) ++upper[j];
+        }
+    std::vector<size_type> starts(n + 1, 0);
+    for (std::size_t r = 0; r < n; ++r) starts[r + 1] = starts[r] + lower[r] + upper[r];
+    const std::size_t nnz = starts[n];
+    std::vector<size_type> idx(nnz);
+    std::vector<T> val(nnz);
+    std::vector<size_type> next(n);  // where row r's next mirrored entry goes
+    for (std::size_t r = 0; r < n; ++r) next[r] = starts[r] + lower[r];
+    for (std::size_t i = 0; i < n; ++i) {
+        size_type at = starts[i];
+        for (std::size_t k = st[i]; k < st[i + 1]; ++k) {
+            const std::size_t j = ix[k];
+            if (j > i) continue;
+            idx[at] = static_cast<size_type>(j);
+            val[at] = v[k];
+            ++at;
+            if (j < i) {
+                idx[next[j]] = static_cast<size_type>(i);
+                val[next[j]] = v[k];
+                ++next[j];
+            }
+        }
+    }
+    return SMat(n, n, nnz, starts.data(), idx.data(), val.data());
+}
+
+/// Whether a factorization wrapper reads only A's lower triangle: it declares
+/// `static constexpr bool lower_triangle = true`. iterative_refine then
+/// computes its residuals with lower_symmetric(A), the matrix it factored.
+template <typename Wrap>
+inline constexpr bool reads_lower_triangle = requires { requires Wrap::lower_triangle; };
 
 /// Shared lock on a direct factorization's `mtx` (see FactorLock in
 /// mtl5_sparse_direct.cpp), so a concurrent refactor() cannot replace the
@@ -172,9 +233,15 @@ sparse_refine_through(const mtl::mat::compressed2D<double>& A, const Wrap& M,
         throw std::invalid_argument("iterative_refine: patience must be >= 1");
     if (rel_tol && !(*rel_tol >= 0.0))
         throw std::invalid_argument("iterative_refine: rel_tol must be >= 0 (or None)");
+    // The symmetric factorizations factor the matrix A's lower triangle
+    // defines, so the residuals must use it too (#274).
+    std::optional<mtl::mat::compressed2D<double>> sym;
+    if constexpr (reads_lower_triangle<Wrap>) sym.emplace(lower_symmetric(A));
+    const mtl::mat::compressed2D<double>& Ar = sym ? *sym : A;
+
     const double* bp = b_np.data();
     // A NaN or inf in A or b gave an all-NaN x reported with rel_residual 0.
-    if (!all_finite(bp, n) || !all_finite(A.ref_data().data(), A.nnz()))
+    if (!all_finite(bp, n) || !all_finite(Ar.ref_data().data(), Ar.nnz()))
         throw std::invalid_argument("iterative_refine: A and b must be finite");
 
     mtl::sparse::refine_options opt;
@@ -191,13 +258,13 @@ sparse_refine_through(const mtl::mat::compressed2D<double>& A, const Wrap& M,
         auto lock = factor_read_lock(M);
         mtl::vec::dense_vector<double> b(n), x(n, 0.0);
         for (std::size_t i = 0; i < n; ++i) b[i] = bp[i];
-        res = mtl::sparse::iterative_refine(A, M.factor(), b, x, opt);
+        res = mtl::sparse::iterative_refine(Ar, M.factor(), b, x, opt);
         for (std::size_t i = 0; i < n; ++i)
             if (!std::isfinite(x[i]))
                 throw std::runtime_error(
                     "iterative_refine: the solution is not finite; the "
                     "factorization overflowed or broke down");
-        bwd = sparse_backward_error(A, x, b);
+        bwd = sparse_backward_error(Ar, x, b);
         for (std::size_t i = 0; i < n; ++i) buf[i] = x[i];
     } catch (...) {
         delete[] buf;   // no capsule owns it yet

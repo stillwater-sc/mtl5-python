@@ -256,3 +256,60 @@ def test_an_unsorted_build_stays_near_linear(accumulate):
     small, large = build(10**4), build(10**5)
     ratio = _best_time(large) / _best_time(small)
     assert ratio < 40, f"a 10x larger unsorted build took {ratio:.1f}x as long"
+
+
+@pytest.mark.parametrize("dtype, np_dt", [("f32", np.float32), ("f64", np.float64)])
+class TestEveryOperationInBothPrecisions:
+    """SparseVector_f32 runs the same code as _f64 with a different element
+    type; until #274 it was tested in a few lines only."""
+
+    def test_insert_read_and_negative_indices(self, dtype, np_dt):
+        v = ms.sparse_vector(6, dtype=dtype)
+        v.insert(4, 1.25)
+        v[-5] = 2.5
+        assert v.items() == [(1, 2.5), (4, 1.25)]
+        assert v[-2] == 1.25 and v[0] == 0.0
+        assert -5 in v and 0 not in v
+        with pytest.raises(IndexError, match="index 6 out of range"):
+            v[6]
+        with pytest.raises(IndexError, match="index -7 out of range"):
+            v.insert(-7, 1.0)
+
+    def test_add_and_accumulate(self, dtype, np_dt):
+        v = ms.sparse_vector(
+            8, [1, 3, 1], np.array([1.0, 2.0, 0.5], dtype=np_dt), dtype=dtype, accumulate=True
+        )
+        assert v.items() == [(1, 1.5), (3, 2.0)]
+        v.add(-1, 4.0)
+        v.accumulate(np.array([3, 7]), np.array([1.0, 1.0], dtype=np_dt))
+        assert v.items() == [(1, 1.5), (3, 3.0), (7, 5.0)]
+
+    def test_values_keep_the_element_type(self, dtype, np_dt):
+        v = ms.sparse_vector(4, [0, 2], [0.1, 0.2], dtype=dtype)
+        assert v.values.dtype == np_dt
+        assert v.to_numpy().dtype == np_dt
+        np.testing.assert_array_equal(v.values, np.array([0.1, 0.2], dtype=np_dt))
+        np.testing.assert_array_equal(v.indices, [0, 2])
+
+    def test_crop_and_clear(self, dtype, np_dt):
+        v = ms.sparse_vector(5, [0, 2, 4], [1.0, 1e-3, -2.0], dtype=dtype)
+        v.crop(1e-2)
+        assert v.indices.tolist() == [0, 4]
+        v.clear()
+        assert (v.size, v.nnz) == (5, 0)
+
+    def test_dot(self, dtype, np_dt):
+        n = 300
+        idx = np.arange(0, n, 7)
+        val = np.linspace(-1.0, 1.0, idx.size).astype(np_dt)
+        v = ms.sparse_vector(n, idx, val, dtype=dtype)
+        x = np.random.default_rng(3).standard_normal(n).astype(np_dt)
+        ref = float(val.astype(np.float64) @ x[idx].astype(np.float64))
+        rtol = 1e-5 if dtype == "f32" else 1e-14
+        assert v.dot(x) == pytest.approx(ref, rel=rtol)
+
+    def test_a_bad_batch_changes_nothing(self, dtype, np_dt):
+        v = ms.sparse_vector(5, [0], [1.0], dtype=dtype)
+        with pytest.raises(IndexError, match="index 5"):
+            v.accumulate(np.array([1, 5]), np.array([1.0, 1.0], dtype=np_dt))
+        assert v.items() == [(0, 1.0)]

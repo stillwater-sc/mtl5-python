@@ -788,6 +788,12 @@ def cholesky(A, ordering: str = "amd"):
     does no pivoting. Raises RuntimeError if A turns out not to be positive
     definite. For a symmetric matrix that may be indefinite, use `ldlt`.
 
+    Only the lower triangle of A is read, as LAPACK's `?potrf` does with
+    `uplo='L'`: the entries above the diagonal are ignored, so A may store the
+    lower triangle alone (`scipy.sparse.tril(S)`). An unsymmetric A is not an
+    error: it is factored as the symmetric matrix its lower triangle defines.
+    `.refactor(A2)` reads A2 the same way.
+
     The returned object exposes `.solve(b)` and `.refactor(A2)`.
     """
     mat = _coerce_matrix(A)
@@ -801,6 +807,9 @@ def ldlt(A, ordering: str = "amd"):
     Does not require positive definiteness, so it handles symmetric indefinite
     matrices — inspect `.diagonal()` for the inertia. It does not pivot, so a
     zero pivot raises RuntimeError.
+
+    Only the lower triangle of A is read, as in `cholesky`: the entries above
+    the diagonal are ignored, so A may store the lower triangle alone.
 
     The returned object exposes `.solve(b)` and `.refactor(A2)`.
     """
@@ -852,6 +861,9 @@ def supernodal_lu(
 
 def supernodal_ldlt(A, ordering: str = "amd", accumulator: str | None = None):
     """Supernodal LDL^T of a symmetric matrix, using dense block updates.
+
+    Only the lower triangle of A is read, as in `cholesky`: the entries above
+    the diagonal are ignored, so A may store the lower triangle alone.
 
     The returned object exposes `.solve(b)` and `.refactor(A2)`.
 

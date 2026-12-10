@@ -48,6 +48,7 @@
 // emulated, which is the truth for that build.
 #include <mtl/simd/batch.hpp>
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstring>
@@ -1312,19 +1313,87 @@ void register_sparse_matrix(nb::module_& m) {
             if (indices.shape(0) != data.shape(0))
                 throw std::invalid_argument("indices and data must have the same length");
 
-            std::size_t nnz = data.shape(0);
+            const std::size_t nnz = data.shape(0);
+            const int64_t* ip = indptr.data();
+            const int64_t* ix = indices.data();
+            const T* dp = data.data();
 
-            // Convert int64 indices/indptr to size_type (the existing constructor copies)
+            // Every kernel walks indptr and indexes x and y by the column
+            // indices unchecked, so arrays that do not describe an nrows x
+            // ncols matrix read and write out of bounds (#274). scipy checks
+            // the same things in check_format().
+            if (ip[0] != 0)
+                throw std::invalid_argument("csr_matrix: indptr[0] must be 0, got " +
+                                            std::to_string(ip[0]));
+            for (std::size_t i = 0; i < nrows; ++i)
+                if (ip[i + 1] < ip[i])
+                    throw std::invalid_argument(
+                        "csr_matrix: indptr must be non-decreasing, but indptr[" +
+                        std::to_string(i + 1) + "] = " + std::to_string(ip[i + 1]) +
+                        " < indptr[" + std::to_string(i) + "] = " + std::to_string(ip[i]));
+            if (static_cast<uint64_t>(ip[nrows]) != nnz)
+                throw std::invalid_argument("csr_matrix: indptr[-1] = " +
+                                            std::to_string(ip[nrows]) +
+                                            " must equal the number of entries, " +
+                                            std::to_string(nnz));
+            for (std::size_t k = 0; k < nnz; ++k)
+                if (ix[k] < 0 || static_cast<uint64_t>(ix[k]) >= ncols)
+                    throw std::invalid_argument("csr_matrix: column index " +
+                                                std::to_string(ix[k]) + " at position " +
+                                                std::to_string(k) + " is out of range for " +
+                                                std::to_string(ncols) + " columns");
+
+            // MTL5's compressed2D keeps each row sorted by column with no
+            // repeats: element access is a binary search within the row, and
+            // the direct solvers' symbolic analysis assumes it. scipy allows
+            // unsorted and duplicate column indices (has_canonical_format),
+            // so put such a row in canonical form here, summing duplicates as
+            // scipy's sum_duplicates() does.
             std::vector<size_type> starts(nrows + 1);
-            for (std::size_t i = 0; i <= nrows; ++i)
-                starts[i] = static_cast<size_type>(indptr.data()[i]);
-            std::vector<size_type> idx(nnz);
-            for (std::size_t i = 0; i < nnz; ++i)
-                idx[i] = static_cast<size_type>(indices.data()[i]);
+            std::vector<size_type> idx;
+            std::vector<T> val;
+            idx.reserve(nnz);
+            val.reserve(nnz);
+            std::vector<std::pair<size_type, T>> row;
+            starts[0] = 0;
+            for (std::size_t i = 0; i < nrows; ++i) {
+                const auto b = static_cast<std::size_t>(ip[i]);
+                const auto e = static_cast<std::size_t>(ip[i + 1]);
+                bool canonical = true;
+                for (std::size_t k = b + 1; k < e; ++k)
+                    if (ix[k] <= ix[k - 1]) { canonical = false; break; }
+                if (canonical) {
+                    for (std::size_t k = b; k < e; ++k) {
+                        idx.push_back(static_cast<size_type>(ix[k]));
+                        val.push_back(dp[k]);
+                    }
+                } else {
+                    row.clear();
+                    for (std::size_t k = b; k < e; ++k)
+                        row.emplace_back(static_cast<size_type>(ix[k]), dp[k]);
+                    // Stable, so repeats are summed in their input order.
+                    std::stable_sort(row.begin(), row.end(),
+                                     [](const auto& a, const auto& c) { return a.first < c.first; });
+                    for (const auto& [c, v] : row) {
+                        if (idx.size() > starts[i] && idx.back() == c)
+                            val.back() += v;
+                        else {
+                            idx.push_back(c);
+                            val.push_back(v);
+                        }
+                    }
+                }
+                starts[i + 1] = static_cast<size_type>(idx.size());
+            }
 
-            new (self) SMat(nrows, ncols, nnz, starts.data(), idx.data(), data.data());
+            new (self) SMat(nrows, ncols, idx.size(), starts.data(), idx.data(), val.data());
         }, "nrows"_a, "ncols"_a, "indptr"_a, "indices"_a, "data"_a,
-           "Construct a CSR sparse matrix from scipy-style arrays")
+           "Construct a CSR sparse matrix from scipy-style arrays. Raises "
+           "ValueError unless indptr starts at 0, never decreases and ends at "
+           "len(data), and every column index is in [0, ncols). A row with "
+           "unsorted or repeated column indices is sorted, and its repeats "
+           "summed, as scipy's sum_duplicates() does, so nnz can be smaller "
+           "than len(data).")
         .def_prop_ro("num_rows", &SMat::num_rows)
         .def_prop_ro("num_cols", &SMat::num_cols)
         .def_prop_ro("nnz", &SMat::nnz)

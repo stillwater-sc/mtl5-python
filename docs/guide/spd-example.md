@@ -23,7 +23,8 @@ symmetric positive definite (SPD), provided they are nonsingular:
 For SPD matrices, `mtl5.sparse` has two factorizations that exploit the
 symmetry and need no pivoting. `cholesky` raises `RuntimeError` on a matrix
 that turns out not to be positive definite. `supernodal_ldlt` also accepts a
-symmetric indefinite matrix, and raises only on a zero pivot.
+symmetric indefinite matrix, and raises only on a zero pivot. Both read only
+the lower triangle of A, so A may store that triangle alone.
 
 - `ms.cholesky(A)`, $A = LL^T$, an up-looking (column-at-a-time,
   non-supernodal) factorization;
