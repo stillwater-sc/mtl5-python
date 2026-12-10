@@ -29,7 +29,7 @@ against, and semantic-release manages only the **patch** component.
     doubled upper triangle on an 8 x 8 matrix, `amd`, `rcm` and `nd` each gave
     a third answer.
 - **`SparseCholesky.refactor` and `SparseLDLT.refactor` raise `ValueError`**
-  for a matrix with an entry outside the first factor's pattern, fill
+  for a matrix with an entry outside L's structural pattern, fill
   included (#274), as the LU refactors do. An entry inside the fill is
   accepted, as before, and factored correctly. See Fixed for the wrong
   answers this prevents.
@@ -1050,7 +1050,8 @@ against, and semantic-release manages only the **patch** component.
     which is all MTL5's numeric phase checks: 89 of 2446 accepted random
     pattern changes (n = 3..8) returned a wrong x with no error. A larger
     change raised `RuntimeError("column count underestimated")`. The refactor
-    now checks every entry against the first factor's pattern and raises
+    now checks every entry against L's structural pattern, computed from
+    the elimination tree, and raises
     `ValueError` naming the entry; `supernodal_ldlt` already checked.
   - **`pivot_perturb`** of `splu`, `klu` and `supernodal_lu` is checked: NaN
     and negative values were accepted, and a float32 factor with

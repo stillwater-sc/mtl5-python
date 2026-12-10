@@ -780,8 +780,21 @@ class TestRefactorWithAChangedPattern:
         assert accepted > 0, "the search must exercise accepted refactors"
 
     @pytest.mark.parametrize("kind", SYMMETRIC)
+    @pytest.mark.parametrize("ordering", ["natural", "amd"])
+    def test_an_entry_that_cancels_in_l_still_refactors(self, kind, ordering):
+        """L(2, 1) of this matrix cancels to exactly 0 and MTL5's numeric phase
+        drops it, so a pattern read from the numeric factor refused a refactor
+        with the same matrix (PR #276 review). The pattern is structural."""
+        A = np.array([[4.0, 2.0, 2.0], [2.0, 5.0, 1.0], [2.0, 1.0, 5.0]])
+        fac = getattr(ms, kind)(sp.csr_matrix(A), ordering=ordering)
+        b = np.array([1.0, 2.0, 3.0])
+        for M in (A, 2.0 * A, A + np.diag([1.0, 2.0, 3.0])):
+            fac.refactor(ms.from_scipy(sp.csr_matrix(M)))
+            np.testing.assert_allclose(fac.solve(b).to_numpy(), np.linalg.solve(M, b), rtol=1e-13)
+
+    @pytest.mark.parametrize("kind", SYMMETRIC)
     def test_a_sparser_refactor_does_not_shrink_the_pattern(self, kind, system):
-        """The pattern checked is the first factor's, so refactoring onto a
+        """The pattern checked is the analysis's, so refactoring onto a
         sparser matrix and back to the original works."""
         A, xt, b = system
         D = sp.diags(A.diagonal(), format="csr")

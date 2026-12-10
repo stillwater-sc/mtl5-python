@@ -359,29 +359,59 @@ T checked_perturb(double p, const char* who) {
     return static_cast<T>(p);
 }
 
-/// The sparsity pattern of L from a Cholesky or LDL^T factorization's first
-/// factor (fill included), kept so that refactor() can refuse a matrix that
-/// does not fit it (#274).
+/// The structural sparsity pattern of L for a Cholesky or LDL^T analysis
+/// (fill included), kept so that refactor() can refuse a matrix that does not
+/// fit it (#274).
 ///
 /// MTL5's up-looking numeric phase computes each row of L by a reach in the
 /// stored elimination tree and checks only the column counts. A matrix with a
 /// different pattern that happened to fit those counts was factored silently
 /// and solved wrongly (89 of 2446 accepted random pattern changes, n = 3..8).
-/// An entry inside L's pattern, fill included, is factored correctly: the
-/// stored tree's reach is then a superset of the true one, and the extra
-/// entries come out zero.
+/// An entry inside L's structural pattern is factored correctly: the stored
+/// tree's reach is then a superset of the true one, and the extra entries
+/// come out zero.
 ///
-/// The pattern is the FIRST factor's: a refactor onto a sparser matrix can
-/// give a sparser L, and checking against that would refuse the original
-/// matrix on the next refactor.
+/// The pattern is computed from A's pattern and the elimination tree, not
+/// read from a numeric factor: the numeric phase drops entries that cancel to
+/// exactly zero (L(2, 1) of [[4,2,2],[2,5,1],[2,1,5]]), and a pattern missing
+/// them would refuse a refactor with the same A. It is also fixed at the
+/// analysis, so a refactor onto a sparser matrix does not shrink it.
 struct FactorPattern {
     std::vector<std::size_t> col_ptr, row_ind;  // L's pattern, CSC, permuted indices
 
-    template <typename CSC>
-    static FactorPattern of(const CSC& L) {
+    /// Row k of L is the reach, in the elimination tree, of the columns of
+    /// row k of P A P^T below the diagonal (Davis's cs_ereach), stopping at k.
+    /// A is symmetric (lower_symmetric), perm/pinv and parent are the
+    /// analysis's, in permuted indices. O(nnz(L)).
+    template <typename T>
+    static FactorPattern structural(const mtl::mat::compressed2D<T>& A,
+                                    const std::vector<std::size_t>& perm,
+                                    const std::vector<std::size_t>& pinv,
+                                    const std::vector<std::size_t>& parent) {
+        const std::size_t n = A.num_rows();
+        const auto& st = A.ref_major();
+        const auto& ix = A.ref_minor();
+        std::vector<std::size_t> stamp(n, std::numeric_limits<std::size_t>::max());
+        std::vector<std::pair<std::size_t, std::size_t>> entries;  // (column, row)
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t i = perm[k];  // row k of P A P^T is A's row perm[k]
+            stamp[k] = k;
+            for (std::size_t q = st[i]; q < st[i + 1]; ++q) {
+                std::size_t c = pinv[ix[q]];
+                while (c < k && stamp[c] != k) {
+                    stamp[c] = k;
+                    entries.emplace_back(c, k);
+                    c = parent[c];
+                }
+            }
+        }
         FactorPattern p;
-        p.col_ptr.assign(L.col_ptr.begin(), L.col_ptr.end());
-        p.row_ind.assign(L.row_ind.begin(), L.row_ind.end());
+        p.col_ptr.assign(n + 1, 0);
+        for (const auto& e : entries) ++p.col_ptr[e.first + 1];
+        for (std::size_t c = 0; c < n; ++c) p.col_ptr[c + 1] += p.col_ptr[c];
+        p.row_ind.resize(entries.size());
+        std::vector<std::size_t> next(p.col_ptr.begin(), p.col_ptr.end() - 1);
+        for (const auto& e : entries) p.row_ind[next[e.first]++] = e.second;
         return p;
     }
 
@@ -844,7 +874,7 @@ struct SparseCholesky {
     fact::cholesky_numeric<T> num;
     std::string ordering;
     std::size_t n;
-    FactorPattern pattern;  // the first factor's L; see FactorPattern
+    FactorPattern pattern;  // L's structural pattern; see FactorPattern
     const fact::cholesky_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
@@ -856,7 +886,7 @@ struct SparseLDLT {
     fact::ldlt_numeric<T> num;
     std::string ordering;
     std::size_t n;
-    FactorPattern pattern;  // the first factor's L; see FactorPattern
+    FactorPattern pattern;  // L's structural pattern; see FactorPattern
     const fact::ldlt_numeric<T>& factor() const { return num; }
     mutable std::shared_mutex mtx;  // guards num; see FactorLock
 };
@@ -915,7 +945,8 @@ void register_cholesky(nb::module_& m) {
                 num = fact::sparse_cholesky_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
-            self->pattern = FactorPattern::of(self->num.factor());
+            self->pattern = FactorPattern::structural(A, self->sym.perm, self->sym.pinv,
+                                                      self->sym.parent);
         }, "A"_a, "ordering"_a = "amd",
            "Cholesky factorization A = L L^T of a symmetric positive definite "
            "matrix. Only the lower triangle of A is read, as LAPACK's ?potrf "
@@ -989,7 +1020,8 @@ void register_ldlt(nb::module_& m) {
                 num = fact::sparse_ldlt_numeric(A, sym);
             }
             new (self) Wrap{std::move(sym), std::move(num), ordering, A.num_rows()};
-            self->pattern = FactorPattern::of(self->num.factorL());
+            self->pattern = FactorPattern::structural(A, self->sym.perm, self->sym.pinv,
+                                                      self->sym.parent);
         }, "A"_a, "ordering"_a = "amd",
            "LDL^T factorization of a symmetric matrix. Only the lower triangle "
            "of A is read: the strictly upper entries are ignored, so A may store "
