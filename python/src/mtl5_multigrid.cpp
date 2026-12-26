@@ -226,8 +226,8 @@ Multigrid build_1d(const SMat& A, int n_levels, const std::string& smoother,
     // passed (#286).
     if (A.num_rows() >= 4 && A.num_rows() % 2 == 0)
         throw std::invalid_argument(
-            "multigrid_1d: A must have an odd number of rows (2^k - 1 to coarsen "
-            "k - 1 times), got " + std::to_string(A.num_rows()));
+            "multigrid_1d: A must have an odd number of rows (2^k - 1 coarsens "
+            "k - 2 times, down to 3), got " + std::to_string(A.num_rows()));
 
     Multigrid M;
     M.smoother = smoother; M.omega = omega;
@@ -398,8 +398,8 @@ void register_multigrid(nb::module_& m) {
           "Coarsens with standard 1-D full-weighting restriction and linear "
           "interpolation, forming each coarse operator as the Galerkin product "
           "R A P. Each coarsening maps 2 m + 1 rows onto m, so A must have an "
-          "odd number of rows (at least 4), and 2^k - 1 rows to coarsen k - 1 "
-          "times: an even A raises ValueError. Coarsening stops early at a level "
+          "odd number of rows (at least 4): an even A raises ValueError. 2^k - 1 "
+          "rows coarsen k - 2 times, down to 3 (15 gives 15, 7, 3). Coarsening stops early at a level "
           "with fewer than 4 rows or an even number of them, so n_levels is an "
           "upper bound -- check `level_sizes`. The coarsest level is solved "
           "directly, by a sparse LU factored here, once (`coarse_solve` is "

@@ -536,12 +536,15 @@ class TestSizes:
 
     def test_no_smoothing_at_all_is_a_coarse_grid_correction_only(self):
         """nu_pre = nu_post = 0: each cycle is restrict, solve, prolongate. The
-        coarse solve is exact, so a second cycle changes nothing."""
+        coarse solve is exact, so the correction removes the restricted
+        residual, R r = 0, and a second cycle changes nothing. (Not that it
+        reduces ||r||: for b = 1 it leaves (1, -1, 1, ...), of the same norm.)"""
         n = 63
         A = poisson1d(n)
         b = np.ones(n)
         M = g.multigrid_1d(ms.from_scipy(A), n_levels=2, nu_pre=0, nu_post=0)
         x1 = M.vcycle(mtl5.vector(np.zeros(n)), mtl5.vector(b)).to_numpy()
         x2 = M.vcycle(mtl5.vector(x1), mtl5.vector(b)).to_numpy()
-        assert residual(A, x1, b) < residual(A, np.zeros(n), b)
+        R = ms.to_scipy(g.make_restriction_1d(n))
+        assert np.linalg.norm(R @ (b - A @ x1)) <= 1e-12 * np.linalg.norm(b)
         np.testing.assert_allclose(x2, x1, rtol=1e-12, atol=1e-12)
