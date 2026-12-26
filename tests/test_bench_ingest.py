@@ -1019,7 +1019,8 @@ def test_the_sidecar_exempt_manifest(tmp_path):
 
 @pytest.mark.skipif(
     not os.environ.get("MTL5_BENCH_DATA"),
-    reason="set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data",
+    reason="local only: set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data "
+    "(no CI job fetches it; see README, Development)",
 )
 def test_full_mtl5_checkout():
     root = Path(os.environ["MTL5_BENCH_DATA"])

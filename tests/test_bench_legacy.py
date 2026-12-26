@@ -641,7 +641,8 @@ class TestGitTime:
 
 @pytest.mark.skipif(
     not os.environ.get("MTL5_BENCH_DATA"),
-    reason="set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data",
+    reason="local only: set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data "
+    "(no CI job fetches it; see README, Development)",
 )
 def test_every_mtl5_csv_has_a_format():
     root = Path(os.environ["MTL5_BENCH_DATA"])
