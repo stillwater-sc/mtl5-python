@@ -238,10 +238,10 @@ def _split(logs: Sequence, s: float, k: float, min_effect: float, lo: int, hi: i
     """
     sums = [math.fsum(p) for p in logs]
     counts = [len(p) for p in logs]
-    _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts)
+    _split_sums(logs, sums, counts, s, k, min_effect, lo, hi, cuts)
 
 
-def _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
+def _split_sums(logs, sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
     total = math.fsum(sums[lo:hi])
     n_total = sum(counts[lo:hi])
     best = None
@@ -257,20 +257,24 @@ def _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
             best = (c, rank, step, scale)
     if best is None:
         return
-    c, rank, step, scale = best
-    # total - left leaves a rounding residual where the two sides are equal,
-    # which summing each side did not: a flat history then had a step of
-    # about 1e-16, and at min_effect=0 a change point (CodeRabbit on #292).
-    # A step within a few ulps of the means' size is no step.
-    left_mean = math.fsum(sums[lo:c]) / sum(counts[lo:c])
-    tol = 8 * sys.float_info.epsilon * max(abs(left_mean), abs(left_mean + step), 1e-300)
-    if abs(step) <= tol:
+    c, _, _, scale = best
+    # The running sums rank the cuts; the chosen one's step is taken again
+    # from the values, with exactly rounded sums. total - left accumulates a
+    # rounding residual that grows with the run count, so a flat history had
+    # a step of about 1e-16 and, at min_effect=0, a change point (CodeRabbit
+    # on #292). Each mean below is within one ulp of the exact mean, so a
+    # step within 4 ulps of them is no step, for any flat history.
+    nl = sum(counts[lo:c])
+    left_mean = math.fsum(x for p in logs[lo:c] for x in p) / nl
+    right_mean = math.fsum(x for p in logs[c:hi] for x in p) / (n_total - nl)
+    step = right_mean - left_mean
+    if abs(step) <= 4 * sys.float_info.epsilon * max(abs(left_mean), abs(right_mean)):
         return
-    t = math.inf if s == 0 else rank / s
+    t = math.inf if s == 0 else abs(step) / scale / s
     if t >= k and abs(step) >= math.log1p(min_effect):
         cuts.append(c)
-        _split_sums(sums, counts, s, k, min_effect, lo, c, cuts)
-        _split_sums(sums, counts, s, k, min_effect, c, hi, cuts)
+        _split_sums(logs, sums, counts, s, k, min_effect, lo, c, cuts)
+        _split_sums(logs, sums, counts, s, k, min_effect, c, hi, cuts)
 
 
 def change_points(df, *, k: float = 4.0, min_effect: float = 0.02):

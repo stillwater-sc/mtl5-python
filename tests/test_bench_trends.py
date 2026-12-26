@@ -617,6 +617,12 @@ class TestSplit:
         cuts = []
         trends._split(flat, 0.0, 4.0, 0.0, 0, 3, cuts)
         assert cuts == []
+        # A residual that grows with the run count: twelve commits of 0.3,
+        # where a tolerance of a few ulps of the mean still cut at 11 and 10.
+        counts = [35, 9, 24, 39, 31, 38, 5, 39, 1, 31, 17, 36]
+        cuts = []
+        trends._split([[0.3] * n for n in counts], 0.0, 4.0, 0.0, 0, len(counts), cuts)
+        assert cuts == []
         tiny = [[0.0], [0.0], [1e-9], [1e-9]]
         trends._split(tiny, 0.0, 4.0, 0.0, 0, 4, cuts)
         assert cuts == [2]
