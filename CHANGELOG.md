@@ -2666,6 +2666,29 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.18 (2026-12-26)
+
+### Bug Fixes
+
+- **mixed**: Quote the overload signatures in the matmul wrappers' docstrings
+  ([#289](https://github.com/stillwater-sc/mtl5-python/pull/289),
+  [`cf6efe3`](https://github.com/stillwater-sc/mtl5-python/commit/cf6efe3a83b8550fbf2add3cd47af4a831c8e87e))
+
+- **mixed, multigrid**: Contiguous integer matmul, exact coarse solve, odd sizes; drop dead
+  overloads ([#289](https://github.com/stillwater-sc/mtl5-python/pull/289),
+  [`cf6efe3`](https://github.com/stillwater-sc/mtl5-python/commit/cf6efe3a83b8550fbf2add3cd47af4a831c8e87e))
+
+- **multigrid**: State k - 2 coarsenings for 2^k - 1 rows; test R r = 0, not a smaller residual
+  ([#289](https://github.com/stillwater-sc/mtl5-python/pull/289),
+  [`cf6efe3`](https://github.com/stillwater-sc/mtl5-python/commit/cf6efe3a83b8550fbf2add3cd47af4a831c8e87e))
+
+### Documentation
+
+- Session log for #285 (#287), triage of #279
+  ([#288](https://github.com/stillwater-sc/mtl5-python/pull/288),
+  [`8ef581d`](https://github.com/stillwater-sc/mtl5-python/commit/8ef581d1163cbfec54909baecd00b9aac4964ef2))
+
+
 ## v5.28.17 (2026-12-26)
 
 ### Bug Fixes
