@@ -2688,6 +2688,27 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.20 (2026-12-26)
+
+### Bug Fixes
+
+- **bench**: A named directory or fingerprint selects its machine; count machines before the thread
+  filter ([#295](https://github.com/stillwater-sc/mtl5-python/pull/295),
+  [`fde41b3`](https://github.com/stillwater-sc/mtl5-python/commit/fde41b332c00f4c65ebbc4a5609b4820af56e2ce))
+
+- **bench**: No step from a rounding residual, no git log for a timestamped legacy file; drop the
+  timing test ([#295](https://github.com/stillwater-sc/mtl5-python/pull/295),
+  [`fde41b3`](https://github.com/stillwater-sc/mtl5-python/commit/fde41b332c00f4c65ebbc4a5609b4820af56e2ce))
+
+- **bench**: Refuse mismatched vendor_gap pairs and ambiguous labels, re-home stale duplicates, CLI
+  ingest errors, linear _split ([#295](https://github.com/stillwater-sc/mtl5-python/pull/295),
+  [`fde41b3`](https://github.com/stillwater-sc/mtl5-python/commit/fde41b332c00f4c65ebbc4a5609b4820af56e2ce))
+
+- **bench**: Take the chosen cut's step from exactly rounded sums
+  ([#295](https://github.com/stillwater-sc/mtl5-python/pull/295),
+  [`fde41b3`](https://github.com/stillwater-sc/mtl5-python/commit/fde41b332c00f4c65ebbc4a5609b4820af56e2ce))
+
+
 ## v5.28.19 (2026-12-26)
 
 ### Bug Fixes
