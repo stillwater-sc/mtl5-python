@@ -196,7 +196,34 @@ def _runs(
 
 
 def _one_run(con, machine, *, label, threads, run_id, tiers):
+    """The latest matching run, from one machine.
+
+    ``machine`` naming a directory or a fingerprint selects within it: the
+    label matches of other machines are left out, and a directory keeps its
+    latest run even across a hardware change. A bare label that two machines
+    share is refused, since its latest run could switch boxes between two
+    ingests (#292); the machines are counted before the thread filter, which
+    could hide all but one (CodeRabbit on #295). A machine is its
+    fingerprint, as in :func:`_gap_runs` (#224).
+    """
     runs = _runs(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
+    if run_id is None and machine is not None and not runs.empty:
+        every = _runs(con, machine, label=label, tiers=tiers)
+        if machine in set(every["machine_dir"].dropna()):
+            runs = runs[runs["machine_dir"] == machine]
+        elif machine in set(every["machine_fingerprint"].dropna()):
+            runs = runs[runs["machine_fingerprint"] == machine]
+        else:
+            origins = _origins(every["machine_fingerprint"], every["machine_dir"])
+            if len(set(origins)) > 1:
+                seen = {}
+                for o, fp, d in zip(origins, every["machine_fingerprint"], every["machine_dir"]):
+                    seen.setdefault(o, (fp, d))
+                listing = "; ".join(f"{fp} (directory {d!r})" for fp, d in seen.values())
+                raise LookupError(
+                    f"machine {machine!r} names {len(seen)} machines: {listing}. Give one's "
+                    "fingerprint or directory as the machine, or a run_id"
+                )
     if runs.empty:
         what = [f"machine={machine!r}"]
         if label is not None:
@@ -209,20 +236,6 @@ def _one_run(con, machine, *, label, threads, run_id, tiers):
             f"no {'/'.join(tiers)} mtl5-bench run with {', '.join(what)}; "
             f"machines: {', '.join(_machines(con, tiers)) or 'none'}"
         )
-    if run_id is None:
-        # A label two boxes share matched both, and the latest run of either
-        # was taken, so a card or roofline could switch machines between two
-        # ingests (#292). A machine is its fingerprint, as in _gap_runs (#224).
-        origins = _origins(runs["machine_fingerprint"], runs["machine_dir"])
-        if len(set(origins)) > 1:
-            seen = {}
-            for o, fp, d in zip(origins, runs["machine_fingerprint"], runs["machine_dir"]):
-                seen.setdefault(o, (fp, d))
-            listing = "; ".join(f"{fp} (directory {d!r})" for fp, d in seen.values())
-            raise LookupError(
-                f"machine {machine!r} names {len(seen)} machines: {listing}. Give one's "
-                "fingerprint or directory as the machine, or a run_id"
-            )
     return runs.iloc[[0]].reset_index(drop=True)
 
 
@@ -254,7 +267,8 @@ def capability(
     (``fma_peak_*``, ``hw_fma_peak_*``, ``build_fma_peak_*``), the memory
     bandwidths, the last-level cache. Each probe is a column.
 
-    ``machine`` is a label, a machine directory or a fingerprint. A label two
+    ``machine`` is a label, a machine directory or a fingerprint. A
+    directory or a fingerprint selects that machine alone; a bare label two
     machines share (two fingerprints) raises ``LookupError`` unless
     ``run_id`` picks the run.
     """
@@ -296,7 +310,8 @@ def roofline(
     roofline bound for it and the percentage reached, plus the run's peaks and
     bandwidth as columns, so the frame holds the ceilings too.
 
-    ``machine`` is a label, a machine directory or a fingerprint. A label two
+    ``machine`` is a label, a machine directory or a fingerprint. A
+    directory or a fingerprint selects that machine alone; a bare label two
     machines share (two fingerprints) raises ``LookupError`` unless
     ``run_id`` picks the run.
     """

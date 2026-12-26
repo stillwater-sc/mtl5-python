@@ -19,6 +19,7 @@ To re-pin after an intended change to an analysis:
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 from pathlib import Path
@@ -797,35 +798,82 @@ def test_cli_needs_a_machine(db):
 class TestOneMachinePerLabel:
     """#292: capability and roofline matched a label on every machine that
     carried it and took the latest run of either, so the card could describe
-    one box and the next ingest another. A machine is its fingerprint (#224)."""
+    one box and the next ingest another. A machine is its fingerprint (#224).
+    A directory or a fingerprint selects one machine; a bare shared label is
+    refused (CodeRabbit on #295)."""
+
+    SRC = ("i7-12700k", "mtl5_bench", "20261112T004852Z")
 
     @staticmethod
-    def _second_box(tmp_path: Path):
+    def _label(session: Path, label: str, runs=("native-t1", "native-t8"), **sidecar):
+        for run in runs:
+            _edit_sysinfo(session / f"{run}.json.sysinfo", machine=label, **sidecar)
+            doc = json.loads((session / f"{run}.json").read_text())
+            doc["machine"] = label
+            (session / f"{run}.json").write_text(json.dumps(doc))
+
+    def _two_boxes(self, tmp_path: Path, *, a_runs=("native-t1", "native-t8"), b_runs=None):
+        """Box A in i7-12700k/, box B (another host) in box-b/, both labelled
+        lab-box; each keeps only the runs given."""
         root = _copy_fixture(tmp_path)
-        src = root / "i7-12700k" / "mtl5_bench" / "20261112T004852Z"
-        dst = root / "box-b" / "mtl5_bench" / "20261201T000000Z"
-        shutil.copytree(src, dst)
-        for side in dst.glob("*.sysinfo"):
-            _edit_sysinfo(side, preflight_host="other-host")
+        a = root.joinpath(*self.SRC)
+        b = root / "box-b" / "mtl5_bench" / "20261201T000000Z"
+        shutil.copytree(a, b)
+        b_runs = a_runs if b_runs is None else b_runs
+        for session, keep in ((a, a_runs), (b, b_runs)):
+            for run in ("native-t1", "native-t8"):
+                if run not in keep:
+                    for f in session.glob(f"{run}.json*"):
+                        f.unlink()
+        self._label(a, "lab-box", a_runs)
+        self._label(b, "lab-box", b_runs, preflight_host="other-host")
         con, report = ingest(root, time_from_git=False)
         assert not [o for o in report.outcomes if o.status == "rejected"]
         return con
 
     @pytest.mark.parametrize("kind", ["capability", "roofline"])
     def test_a_shared_label_is_refused(self, tmp_path, kind):
-        con = self._second_box(tmp_path)
-        with pytest.raises(LookupError, match=r"machine 'i7-12700k' names 2 machines: .*box-b"):
-            getattr(analyze, kind)(con, "i7-12700k", threads=1)
+        con = self._two_boxes(tmp_path)
+        with pytest.raises(LookupError, match=r"machine 'lab-box' names 2 machines: .*box-b"):
+            getattr(analyze, kind)(con, "lab-box", threads=1)
 
-    def test_a_directory_names_one_machine(self, tmp_path):
-        con = self._second_box(tmp_path)
-        card = analyze.capability(con, "box-b", threads=1)
-        assert card.at[0, "machine_dir"] == "box-b"
+    def test_the_thread_filter_does_not_hide_the_other_machine(self, tmp_path):
+        """Box A ran only one thread and box B only eight: at threads=1 the
+        label still names two machines."""
+        con = self._two_boxes(tmp_path, a_runs=("native-t1",), b_runs=("native-t8",))
+        with pytest.raises(LookupError, match="names 2 machines"):
+            analyze.roofline(con, "lab-box", threads=1)
+
+    @pytest.mark.parametrize("directory", ["i7-12700k", "box-b"])
+    def test_a_directory_selects_its_machine(self, tmp_path, directory):
+        con = self._two_boxes(tmp_path)
+        card = analyze.capability(con, directory, threads=1)
+        assert card.at[0, "machine_dir"] == directory
+
+    def test_a_fingerprint_selects_its_machine(self, tmp_path):
+        con = self._two_boxes(tmp_path)
+        fp = con.execute(
+            "SELECT machine_fingerprint FROM current_runs WHERE machine_dir = 'i7-12700k'"
+        ).fetchone()[0]
+        assert analyze.capability(con, fp, threads=1).at[0, "machine_dir"] == "i7-12700k"
+
+    def test_a_directory_keeps_its_latest_run_across_a_hardware_change(self, tmp_path):
+        """One directory whose host changed between sessions: two
+        fingerprints, still one directory the user named outright."""
+        root = _copy_fixture(tmp_path)
+        a = root.joinpath(*self.SRC)
+        later = root / "i7-12700k" / "mtl5_bench" / "20261201T000000Z"
+        shutil.copytree(a, later)
+        for side in later.glob("*.sysinfo"):
+            _edit_sysinfo(side, preflight_host="replaced-host")
+        con, _ = ingest(root, time_from_git=False)
+        card = analyze.capability(con, "i7-12700k", threads=1)
+        assert str(card.at[0, "run_timestamp"]).startswith("2026-12-01")
 
     def test_a_run_id_picks_the_run(self, tmp_path):
-        con = self._second_box(tmp_path)
+        con = self._two_boxes(tmp_path)
         rid = con.execute(
-            "SELECT run_id FROM current_runs WHERE machine_dir = 'i7-12700k' AND threads = 1"
+            "SELECT run_id FROM current_runs WHERE machine_dir = 'box-b' AND threads = 1"
         ).fetchone()[0]
-        card = analyze.capability(con, "i7-12700k", run_id=rid)
+        card = analyze.capability(con, "lab-box", run_id=rid)
         assert card.at[0, "run_id"] == rid

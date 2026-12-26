@@ -610,6 +610,25 @@ class TestSplit:
         trends._split(logs, 0.0, 4.0, 0.02, 0, 4, cuts)
         assert cuts == [2]
 
+    def test_eight_times_the_points_is_not_sixty_four_times_the_cost(self):
+        """#292 asked for linear cost in the commit count. A wall-clock ratio
+        with little headroom flaps on a loaded runner, so this one compares
+        8x the points against a 24x bound: linear is about 8x, the quadratic
+        scan 64x. Best of five each, interleaved."""
+        import random
+        import time
+
+        rng = random.Random(1)
+        small = [[rng.gauss(0, 0.01)] for _ in range(1000)]
+        large = [[rng.gauss(0, 0.01)] for _ in range(8000)]
+        best = {1000: math.inf, 8000: math.inf}
+        for _ in range(5):
+            for logs in (small, large):
+                t = time.perf_counter()
+                trends._split(logs, 0.01, 4.0, 0.02, 0, len(logs), [])
+                best[len(logs)] = min(best[len(logs)], time.perf_counter() - t)
+        assert best[8000] < 24 * best[1000]
+
     def test_a_flat_history_has_no_step_even_at_min_effect_zero(self):
         """The running sums leave a residual of about 1e-16 where both sides
         are equal; it must not count as a step (CodeRabbit on #292)."""
