@@ -177,3 +177,170 @@ class TestSolverErrors:
     def test_invalid_matrix_type(self):
         with pytest.raises(TypeError):
             msp.cg(np.eye(3), np.ones(3))  # dense numpy not allowed
+
+
+class TestEntryValidation:
+    """The Krylov entry points check b, M and the solver parameters themselves
+    (#285). Before, a complex b lost its imaginary part, any 2-D b was raveled,
+    a negative maxiter or a NaN rtol was accepted, idr_s(s=-1) ran with s
+    wrapped to a huge size_t, and bicgstab_ell(ell=-1) crashed."""
+
+    @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+    def test_complex_b_is_refused(self, spd_poisson_1d, dtype):
+        b = (np.ones(30) + 1j * np.ones(30)).astype(dtype)
+        with pytest.raises(TypeError, match="complex"):
+            msp.cg(spd_poisson_1d, b)
+
+    def test_a_column_b_is_accepted_as_scipy_does(self, spd_poisson_1d):
+        b = np.arange(30.0)
+        x_col, info = msp.cg(spd_poisson_1d, b.reshape(30, 1))
+        assert info == 0
+        assert x_col.shape == (30,)
+        npt.assert_array_equal(x_col, msp.cg(spd_poisson_1d, b)[0])
+
+    @pytest.mark.parametrize("shape", [(15, 2), (1, 30), (30, 1, 1), ()])
+    def test_other_shapes_of_b_are_refused(self, spd_poisson_1d, shape):
+        with pytest.raises(ValueError, match="shape"):
+            msp.cg(spd_poisson_1d, np.ones(shape))
+
+    def test_m_of_the_other_dtype_is_a_readable_type_error(self, spd_poisson_1d):
+        A32 = spd_poisson_1d.astype(np.float32)
+        with pytest.raises(TypeError, match="float64 preconditioner"):
+            msp.cg(A32, np.ones(30, np.float32), M=msp.diagonal(spd_poisson_1d))
+        with pytest.raises(TypeError, match="float32 preconditioner"):
+            msp.cg(spd_poisson_1d, np.ones(30), M=msp.diagonal(A32))
+
+    def test_float64_b_with_a_float32_a_is_solved_in_float32(self, spd_poisson_1d):
+        """By design: the solver keeps A's precision and rounds b to it."""
+        A32 = spd_poisson_1d.astype(np.float32)
+        b = np.full(30, 1.0 / 3.0)
+        x, info = msp.cg(A32, b)
+        assert info == 0
+        assert x.dtype == np.float32
+        npt.assert_array_equal(x, msp.cg(A32, b.astype(np.float32))[0])
+
+    @pytest.mark.parametrize("rtol", [-1.0, np.nan, np.inf, -np.inf])
+    def test_bad_rtol_is_refused(self, spd_poisson_1d, rtol):
+        with pytest.raises(ValueError, match="rtol"):
+            msp.cg(spd_poisson_1d, np.ones(30), rtol=rtol)
+
+    def test_rtol_zero_runs_to_maxiter(self, spd_poisson_1d):
+        _, info = msp.cg(spd_poisson_1d, np.ones(30), rtol=0.0, maxiter=5)
+        assert info == 1
+
+    @pytest.mark.parametrize("maxiter", [-1, -5])
+    def test_negative_maxiter_is_refused(self, spd_poisson_1d, maxiter):
+        with pytest.raises(ValueError, match="maxiter"):
+            msp.cg(spd_poisson_1d, np.ones(30), maxiter=maxiter)
+
+    def test_maxiter_zero_returns_x0(self, spd_poisson_1d):
+        x, info, report = msp.cg(spd_poisson_1d, np.ones(30), maxiter=0, full_output=True)
+        assert info == 1
+        assert report.iterations == 0
+        npt.assert_array_equal(x, np.zeros(30))
+
+    def test_a_float_maxiter_is_a_plain_type_error(self, spd_poisson_1d):
+        with pytest.raises(TypeError, match="integer"):
+            msp.cg(spd_poisson_1d, np.ones(30), maxiter=2.5)
+
+    @pytest.mark.parametrize(
+        ("solver", "kw"),
+        [
+            ("gmres", "restart"),
+            ("bicgstab_ell", "ell"),
+            ("idr_s", "s"),
+        ],
+    )
+    @pytest.mark.parametrize("value", [0, -1])
+    def test_solver_parameters_below_one_are_refused(
+        self, nonsymmetric_diag_dom, solver, kw, value
+    ):
+        with pytest.raises(ValueError, match=f"{kw} must be at least 1"):
+            msp.iterative_solve(nonsymmetric_diag_dom, np.ones(25), solver=solver, **{kw: value})
+
+    def test_a_parameter_is_checked_only_for_its_solver(self, spd_poisson_1d):
+        """iterative_solve documents restart, ell and s as ignored by the
+        solvers that do not read them."""
+        _, info = msp.iterative_solve(
+            spd_poisson_1d, np.ones(30), solver="cg", restart=0, ell=0, s=0
+        )
+        assert info == 0
+
+    @pytest.mark.parametrize("solver", msp.solvers())
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_non_finite_b_gives_info_6(self, nonsymmetric_diag_dom, solver, bad):
+        b = np.ones(25)
+        b[3] = bad
+        x, info = msp.iterative_solve(nonsymmetric_diag_dom, b, solver=solver)
+        assert info == 6
+        npt.assert_array_equal(x, np.zeros(25))
+
+    @pytest.mark.parametrize("solver", msp.solvers())
+    def test_zero_b_converges_at_once(self, nonsymmetric_diag_dom, solver):
+        x, info, report = msp.iterative_solve(
+            nonsymmetric_diag_dom, np.zeros(25), solver=solver, full_output=True
+        )
+        assert info == 0
+        assert report.iterations == 0
+        npt.assert_array_equal(x, np.zeros(25))
+
+
+class TestPreconditionerSolveInput:
+    """PCBase.solve / adjoint_solve take any 1-D array of the right length: a
+    non-contiguous or read-only one is copied, and one of the other float
+    dtype converted to the preconditioner's, as the solvers convert b."""
+
+    @pytest.fixture
+    def pc(self, spd_poisson_1d):
+        return msp.ilu0(spd_poisson_1d)
+
+    @pytest.mark.parametrize("method", ["solve", "adjoint_solve"])
+    def test_non_contiguous(self, pc, method):
+        r = np.arange(60.0)[::2]
+        expected = getattr(pc, method)(np.ascontiguousarray(r)).to_numpy()
+        npt.assert_array_equal(getattr(pc, method)(r).to_numpy(), expected)
+
+    @pytest.mark.parametrize("method", ["solve", "adjoint_solve"])
+    def test_read_only(self, pc, method):
+        r = np.arange(30.0)
+        expected = getattr(pc, method)(r).to_numpy()
+        r.flags.writeable = False
+        npt.assert_array_equal(getattr(pc, method)(r).to_numpy(), expected)
+
+    @pytest.mark.parametrize("method", ["solve", "adjoint_solve"])
+    def test_other_float_dtype(self, spd_poisson_1d, pc, method):
+        r = np.arange(30.0)
+        expected = getattr(pc, method)(r).to_numpy()
+        got = getattr(pc, method)(r.astype(np.float32)).to_numpy()
+        assert got.dtype == np.float64
+        npt.assert_array_equal(got, expected)  # arange is exact in float32
+        pc32 = msp.ilu0(spd_poisson_1d.astype(np.float32))
+        assert getattr(pc32, method)(r).to_numpy().dtype == np.float32
+
+    def test_wrong_length(self, pc):
+        with pytest.raises(ValueError, match="dimension"):
+            pc.solve(np.ones(29))
+
+
+class TestPreconditionerOutlivesItsMatrix:
+    """Only SSOR keeps a reference to A, so only SSOR holds a copy of it; every
+    other kind is built from the caller's matrix and keeps nothing of it but
+    its own factors (#285). A preconditioner built from a temporary must still
+    work once that temporary is gone."""
+
+    @pytest.mark.parametrize(
+        "factory", ["identity", "diagonal", "ilu0", "ic0", "ildl", "ssor", "ilut", "block_diagonal"]
+    )
+    def test_built_from_a_temporary(self, spd_poisson_1d, factory):
+        import gc
+
+        def build():
+            A = msp.from_scipy(spd_poisson_1d.copy())
+            args = (5,) if factory == "block_diagonal" else ()
+            return getattr(msp, factory)(A, *args)
+
+        M = build()
+        gc.collect()
+        x, info = msp.cg(spd_poisson_1d, np.ones(30), M=M)
+        assert info == 0
+        npt.assert_allclose(spd_poisson_1d @ x, np.ones(30), rtol=1e-8)

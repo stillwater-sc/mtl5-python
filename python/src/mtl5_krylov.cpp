@@ -123,13 +123,23 @@ template <typename PCType> inline constexpr bool adjoint_is_solve = false;
 template <typename M, typename Acc>
 inline constexpr bool adjoint_is_solve<pc::ssor<M, Acc>> = true;
 
+/// Kinds that keep a reference to the matrix they were built from and read it
+/// on every apply. pc::ssor does: its symmetric_sor smoother stores
+/// `const Matrix&`. Every other kind bound here copies what it needs out of A
+/// (a diagonal, dense blocks, or incomplete factors) in its constructor.
+template <typename PCType> inline constexpr bool keeps_matrix_reference = false;
+template <typename M, typename Acc>
+inline constexpr bool keeps_matrix_reference<pc::ssor<M, Acc>> = true;
+
 template <typename PCType, typename T>
 struct PCImpl : PCBase<T> {
-    // A is copied and the preconditioner built from that copy, because some of
-    // them keep a reference to it -- pc::ssor stores `const Matrix& A_` and
-    // consults it on every apply. The Python matrix a caller passes is often a
+    // A kind that keeps a reference to A (keeps_matrix_reference) is built from
+    // a copy held here, because the Python matrix a caller passes is often a
     // temporary (mtl5.sparse coerces scipy input), so borrowing would dangle.
-    // Declared first so it outlives pc_.
+    // The other kinds are built from the caller's A and A_ stays empty: copying
+    // the whole matrix for them, the identity included, doubled the memory of
+    // every solve (#285). Declared first so it outlives pc_.
+    static constexpr bool stores_A = keeps_matrix_reference<PCType>;
     SMat<T> A_;
     PCType pc_;
     std::size_t n;          // named for sparse_refine_through, which reads M.n
@@ -138,8 +148,10 @@ struct PCImpl : PCBase<T> {
 
     template <typename... Args>
     PCImpl(const SMat<T>& A, bool sym, const char* kind, Args&&... args)
-        : A_(A), pc_(A_, std::forward<Args>(args)...), n(A.num_rows()),
-          sym_(sym), kind_(kind) {}
+        : A_(stores_A ? SMat<T>(A) : SMat<T>()),
+          pc_(stores_A ? static_cast<const SMat<T>&>(A_) : A,
+              std::forward<Args>(args)...),
+          n(A.num_rows()), sym_(sym), kind_(kind) {}
 
     void apply(Vec<T>& x, const Vec<T>& b) const override { pc_.solve(x, b); }
     void apply_adjoint(Vec<T>& x, const Vec<T>& b) const override {
@@ -455,6 +467,24 @@ void register_solvers(nb::module_& m) {
             throw std::invalid_argument(
                 solver + ": preconditioner size " + std::to_string(M.size()) +
                 " does not match A (" + std::to_string(A.num_rows()) + ")");
+        // MTL5 takes ell and s as std::size_t, so a negative int wrapped to a
+        // huge one: bicgstab_ell(ell=-1) crashed and idr_s(s=-1) ran (#285).
+        // Each is checked only for the solver that reads it.
+        if (!(std::isfinite(rtol) && rtol >= 0.0))
+            throw std::invalid_argument(
+                solver + ": rtol must be finite and >= 0, got " + std::to_string(rtol));
+        if (maxiter < 0)
+            throw std::invalid_argument(
+                solver + ": maxiter must be >= 0, got " + std::to_string(maxiter));
+        if (which == Solver::gmres && restart < 1)
+            throw std::invalid_argument(
+                solver + ": restart must be at least 1, got " + std::to_string(restart));
+        if (which == Solver::bicgstab_ell && ell < 1)
+            throw std::invalid_argument(
+                solver + ": ell must be at least 1, got " + std::to_string(ell));
+        if (which == Solver::idr_s && s < 1)
+            throw std::invalid_argument(
+                solver + ": s must be at least 1, got " + std::to_string(s));
         if constexpr (std::is_same_v<T, double>)
             require_exact_adjoint(which, &M, nullptr, solver);
         else
