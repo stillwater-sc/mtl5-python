@@ -207,6 +207,10 @@ if HAS_PANDAS:
                 self._data[key] = value._data
                 return
             if not is_list_like(value):
+                # float() keeps the real part of a NumPy complex scalar
+                # (complex128, clongdouble) with only a warning.
+                if isinstance(value, (complex, np.complexfloating)):
+                    _refuse_complex()
                 value = np.nan if pd.isna(value) else float(value)
             arr = _as_float64(value)
             if arr.ndim == 0:
@@ -236,6 +240,8 @@ if HAS_PANDAS:
 
             if fill_value is None or pd.isna(fill_value):
                 fill_value = np.nan
+            elif isinstance(fill_value, (complex, np.complexfloating)):
+                _refuse_complex()
             else:
                 fill_value = _quantize(np.array([float(fill_value)]))[0]
             result = pd_take(self._data, indices, allow_fill=allow_fill, fill_value=fill_value)

@@ -422,10 +422,28 @@ class TestComplexInputIsRefused:
             a[0:1] = np.array([3 + 4j])
         np.testing.assert_array_equal(a.astype(float), [1.0, 2.0])
 
-    def test_setitem_with_a_scalar(self):
+    @pytest.mark.parametrize(
+        "value",
+        [3 + 4j, np.complex64(3 + 4j), np.complex128(3 + 4j), np.clongdouble(3 + 4j)],
+        ids=["complex", "complex64", "complex128", "clongdouble"],
+    )
+    def test_setitem_with_a_scalar(self, value):
+        """float() keeps the real part of NumPy's complex scalars, with only a
+        warning; a Python complex it refuses (CodeRabbit on #294)."""
         a = mtl5.Posit16Array(np.array([1.0, 2.0]))
-        with pytest.raises(TypeError):
-            a[0] = 3 + 4j
+        with pytest.raises(TypeError, match="complex"):
+            a[0] = value
+        np.testing.assert_array_equal(a.astype(float), [1.0, 2.0])
+
+    @pytest.mark.parametrize(
+        "value",
+        [3 + 4j, np.complex128(3 + 4j), np.clongdouble(3 + 4j)],
+        ids=["complex", "complex128", "clongdouble"],
+    )
+    def test_take_fill_value(self, value):
+        a = mtl5.Posit16Array(np.array([1.0, 2.0]))
+        with pytest.raises(TypeError, match="complex"):
+            a.take([0, -1], allow_fill=True, fill_value=value)
 
     def test_arithmetic(self):
         with pytest.raises(TypeError):
