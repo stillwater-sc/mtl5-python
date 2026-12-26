@@ -815,14 +815,21 @@ for _mm_wrapper, _mm_core, _mm_sig in (
 ):
     _mm_wrapper.__name__ = _mm_wrapper.__qualname__ = _mm_sig.split("(")[0]
     _mm_wrapper.__module__ = "mtl5.mixed"
+    # Each overload's signature as an RST literal: the 2-D ndarray ones read
+    # shape=(*, *), which docutils takes for unterminated emphasis, and the
+    # -W docs build fails on it.
+    _mm_overloads = "\n".join(
+        f"``{_line}``" if _line.startswith(_mm_wrapper.__name__ + "(") else _line
+        for _line in (_mm_core.__doc__ or "").splitlines()
+    )
     _mm_wrapper.__doc__ = (
         _mm_sig + "\n\n"
         "An integer ndarray of any layout keeps its dtype: it is made contiguous, "
-        "not cast.\n\nThe overloads:\n\n" + (_mm_core.__doc__ or "")
+        "not cast.\n\nThe overloads:\n\n" + _mm_overloads
     )
 mixed.matmul = _mixed_matmul
 mixed.matmul_quad = _mixed_matmul_quad
-del _mm_wrapper, _mm_core, _mm_sig
+del _mm_wrapper, _mm_core, _mm_sig, _mm_overloads
 
 
 class IllConditionedDot(_NamedTuple):
