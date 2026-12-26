@@ -41,6 +41,7 @@ is available directly as `A.rmatvec(x)`, which uses MTL5's own transpose view.
 
 from __future__ import annotations
 
+import operator
 from typing import NamedTuple
 
 import numpy as np
@@ -333,14 +334,26 @@ def _coerce_matrix(A):
 def _coerce_vector(b, expected_dtype: np.dtype):
     """Materialize any input to a contiguous NumPy array of the expected dtype.
 
-    Accepts NumPy arrays, Python sequences, or MTL5 VectorView objects. The
-    expected_dtype is enforced even for already-MTL5 inputs so that mixing
-    e.g. SparseMatrix_f32 with DenseVector_f64 works correctly.
+    Accepts NumPy arrays, Python sequences, or MTL5 VectorView objects, of
+    shape (n,) or (n, 1), as SciPy's solvers do. The expected_dtype is the
+    matrix's, and is enforced even for already-MTL5 inputs: a float64 `b` for
+    a float32 `A` is rounded to float32, by design. The heavy operator of a
+    Krylov solve is the product with A, and the point of a float32 A is to run
+    it, and the solver around it, in float32; the dense routines, which have
+    no such reason, take a float32/float64 pair to float64 instead.
+
+    A complex `b` is refused rather than cast, which would drop its imaginary
+    part and solve a different system, as is any other shape (#285).
     """
-    if hasattr(b, "to_numpy"):
-        arr = np.ascontiguousarray(np.asarray(b.to_numpy()).ravel(), dtype=expected_dtype)
-    else:
-        arr = np.ascontiguousarray(np.asarray(b).ravel(), dtype=expected_dtype)
+    arr = np.asarray(b.to_numpy() if hasattr(b, "to_numpy") else b)
+    if np.iscomplexobj(arr):
+        raise TypeError(
+            f"b is complex ({arr.dtype}); the Krylov solvers take a real b, "
+            f"of A's element type ({np.dtype(expected_dtype).name})"
+        )
+    if not (arr.ndim == 1 or (arr.ndim == 2 and arr.shape[1] == 1)):
+        raise ValueError(f"b must have shape (n,) or (n, 1), got {arr.shape}")
+    arr = np.ascontiguousarray(arr.ravel(), dtype=expected_dtype)
     # The solvers only read b, so a read-only array (pandas 3's to_numpy()) is
     # copied rather than refused by the zero-copy view (#116).
     return _vector(arr) if arr.flags.writeable else _vector_copy(arr)
@@ -393,18 +406,27 @@ _SOLVER_DOC = """
     Parameters
     ----------
     A : MTL5 SparseMatrix or scipy.sparse matrix
+        float32 or float64. Its element type is the solver's: the solve, and
+        the returned `x`, are in A's precision.
     b : array-like
+        Real, of shape (n,) or (n, 1). It is converted to A's element type, so
+        with a float32 A a float64 b is rounded to float32. That is by design:
+        the product with A is the heavy part of each iteration, and a float32
+        A is there to run it in float32. (The dense routines take a
+        float32/float64 pair to float64 instead.) A complex b raises TypeError.
     rtol : float, optional
-        Relative residual tolerance. None (the default) picks one for the
-        element type: 1e-10 for float64, and sqrt(eps) of float32 (about
-        3.5e-4) for float32, whose solvers stall near cond(A) * eps and
+        Relative residual tolerance, finite and >= 0. None (the default) picks
+        one for the element type: 1e-10 for float64, and sqrt(eps) of float32
+        (about 3.5e-4) for float32, whose solvers stall near cond(A) * eps and
         would otherwise run to `maxiter` on systems they had solved (#223).
     maxiter : int
-        Iteration cap. `info` is 1 if it is reached without converging.
+        Iteration cap, >= 0. `info` is 1 if it is reached without converging;
+        `maxiter=0` returns x0 = 0.
     M : preconditioner, optional
         Any object from this module's preconditioner factories — `ilu0`,
         `ic0`, `diagonal`, `ssor`, `ilut`, `ildl`, `block_diagonal`,
-        `identity`. Defaults to `identity`, i.e. unpreconditioned.
+        `identity` — built for A's element type (a float64 M with a float32 A
+        raises TypeError). Defaults to `identity`, i.e. unpreconditioned.
     callback : callable, optional
         Called as `callback(k, rnorm)` each time the solver tests convergence:
         `k` is the iteration count, from 0, and `rnorm` the residual norm it
@@ -428,7 +450,8 @@ _SOLVER_DOC = """
         Solution vector.
     info : int
         0 on convergence, 1 if `maxiter` was reached, and greater than 1 on a
-        breakdown.
+        breakdown: 6 when a residual is not finite, for instance when `b`
+        holds a NaN or an infinity (`x` is then all zeros).
     report : SolveReport
         Only with `full_output=True`.
     """
@@ -474,6 +497,9 @@ def _run(name, A, b, rtol, maxiter, M, callback, device, restart=30, ell=2, s=4,
     dtype = np.float64 if mat.dtype == "f64" else np.float32
     if rtol is None:
         rtol = _DEFAULT_RTOL[dtype]
+    # Integers as integers, so a float maxiter is a plain TypeError rather than
+    # nanobind's overload dump; the ranges are checked by _krylov (#285).
+    maxiter, restart, ell, s = (operator.index(v) for v in (maxiter, restart, ell, s))
     bv = _coerce_vector(b, dtype)
     if M is None:
         M = identity(mat)
@@ -482,6 +508,12 @@ def _run(name, A, b, rtol, maxiter, M, callback, device, restart=30, ell=2, s=4,
             f"M must be an mtl5.sparse preconditioner (one of {preconditioners()}), "
             f"got {type(M).__name__}. A scipy LinearOperator cannot be used here — "
             "it would have to be applied from Python once per iteration."
+        )
+    elif not isinstance(M, Preconditioner_f64 if dtype is np.float64 else Preconditioner_f32):
+        m_dtype = "float64" if isinstance(M, Preconditioner_f64) else "float32"
+        raise TypeError(
+            f"M is a {m_dtype} preconditioner ({type(M).__name__}) and A is "
+            f"{np.dtype(dtype).name}; build M from A, or from a matrix of A's dtype"
         )
     x_view, info, iters, resid, norm_b, history = _krylov(
         name, mat, M, bv, rtol, maxiter, restart, ell, s, callback
@@ -513,7 +545,8 @@ def iterative_solve(
     The named wrappers below — `cg`, `gmres`, and the rest — are thin calls
     onto this. Use this form when the solver is chosen at runtime.
 
-    `restart` applies to gmres, `ell` to bicgstab_ell and `s` to idr_s; each is
+    `restart` applies to gmres, `ell` to bicgstab_ell and `s` to idr_s; each
+    must be an integer of at least 1 for the solver that reads it, and is
     ignored by the others.
     """
     if solver not in solvers():
