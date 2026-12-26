@@ -517,6 +517,26 @@ void register_native_solve(nb::module_& m) {
 }
 
 // ===========================================================================
+// decode_to_double — the to_numpy copy of a container's n contiguous elements
+// ===========================================================================
+// The elements are copied as they are with the GIL held, and only that private
+// copy is converted with it released. Converting the container's own storage
+// without the GIL raced with __setitem__ from another thread, which takes the
+// GIL to write: undefined behaviour, not just a mixed snapshot (CodeRabbit on
+// #294). The copy is a plain element copy, cheap beside the conversion (1e7
+// posit32: tens of ms against about 1.8 s), and the result is a consistent
+// snapshot. The caller owns the returned buffer (delete[]).
+template <typename T>
+double* decode_to_double(const T* src, std::size_t n) {
+    std::vector<T> snapshot(src, src + n);
+    double* buf = new double[n];
+    nogil guard;
+    for (std::size_t i = 0; i < n; ++i)
+        buf[i] = static_cast<double>(snapshot[i]);
+    return buf;
+}
+
+// ===========================================================================
 // LUFactor<T> — wraps an LU factorization (LU matrix + pivot vector)
 // Returned by mtl5.lu(A); supports .solve(b) for repeated solves.
 // ===========================================================================
@@ -928,15 +948,10 @@ void register_universal_vector(nb::module_& m) {
         .def_prop_ro("device", [](const Vec&) { return "cpu"; })
         .def("to_numpy", [](const Vec& v) {
             std::size_t shape[1] = { v.size() };
-            double* buf = new double[v.size()];
-            {
-                // Released for the copy, as DenseMatrix.to_numpy does: decoding
-                // 1e7 posit32 takes about 1.8 s, which held every other Python
-                // thread up (#291).
-                nogil guard;
-                for (std::size_t i = 0; i < v.size(); ++i)
-                    buf[i] = static_cast<double>(v[i]);
-            }
+            // Decoding 1e7 posit32 takes about 1.8 s, which held every other
+            // Python thread up (#291), so it runs without the GIL, on a copy
+            // taken with it held (see decode_to_double).
+            double* buf = decode_to_double(v.data(), v.size());
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
         }, "Return a NumPy float64 array (values converted from native precision)")
@@ -993,13 +1008,8 @@ void register_universal_matrix(nb::module_& m) {
         })
         .def("to_numpy", [](const Mat& M) {
             std::size_t shape[2] = { M.num_rows(), M.num_cols() };
-            double* buf = new double[M.num_rows() * M.num_cols()];
-            {
-                nogil guard;
-                for (std::size_t r = 0; r < M.num_rows(); ++r)
-                    for (std::size_t c = 0; c < M.num_cols(); ++c)
-                        buf[r * M.num_cols() + c] = static_cast<double>(M(r, c));
-            }
+            // Row-major storage, as _to_bits relies on.
+            double* buf = decode_to_double(M.data(), M.num_rows() * M.num_cols());
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<2>>(buf, 2, shape, owner);
         }, "Return a NumPy float64 array (values converted from native precision)")
