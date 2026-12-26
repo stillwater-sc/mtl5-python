@@ -170,10 +170,13 @@ _FACTORY_NOTE = (
 
 
 def _first_is_universal(seq) -> bool:
-    """Whether the first scalar of a (nested) list or tuple is a
-    ``universal_dtypes`` scalar. Only the first is looked at."""
+    """Whether the first scalar of a list or tuple, nested at most two deep
+    (a matrix's rows), is a ``universal_dtypes`` scalar. Only the first is
+    looked at. The depth bound also ends a cyclic list (``a.append(a)``)."""
     first = seq
-    while isinstance(first, (list, tuple)):
+    for _ in range(2):
+        if not isinstance(first, (list, tuple)):
+            break
         if not first:
             return False
         first = first[0]

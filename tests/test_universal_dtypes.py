@@ -294,6 +294,13 @@ class TestEdgeShapesAndInputs:
         with pytest.raises(TypeError, match=r"mtl5\.matrix\(\) takes an array, not a tuple"):
             mtl5.matrix(([ud.posit32(1.0)], [ud.posit32(2.0)]))
 
+    def test_a_cyclic_list_does_not_hang(self):
+        """The scalar check descends at most two levels (CodeRabbit on #291)."""
+        a = []
+        a.append(a)
+        with pytest.raises(TypeError, match="incompatible function arguments"):
+            mtl5.vector(a)
+
     def test_the_named_fix_is_bit_exact(self):
         a = _sampled_patterns("posit32", n=64, seed=3)
         back = mtl5.vector(np.asarray(list(a))).to_universal()
