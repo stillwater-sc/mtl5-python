@@ -1057,6 +1057,73 @@ against, and semantic-release manages only the **patch** component.
 
 ### Fixed
 
+- **`bench_blas.py`'s `vs f64` column** (#293, from the QA sweep in #281).
+  - **A row with no `f64` reference read `baseline`:** any row whose ratio
+    was missing (`f64` not in `--dtypes`, or too slow at that size) got the
+    label. Meanwhile the real reference row, at its 1.0 ratio to itself,
+    printed `1.0x`. Now the reference reads `baseline` and a row with no
+    reference reads `n/a`.
+  - **The lower-bound footnote** prints only when a row shows the `>` mark.
+  - **`print_table` had no test.** Tests now cover the labels, the mark, the
+    accumulator columns and the unavailable rows.
+  - **Not changed, by the user's decision:**
+    - `test_benchmark_regression.py`'s order-of-magnitude bands and their
+      skips.
+    - The `MTL5_BENCH_DATA` tests stay local-only. Their skip reasons and
+      the README's Development section now say so.
+
+- **`mtl5.bench` analysis and ingest** (#292, from the QA sweep in #281).
+  - **`vendor_gap` paired runs of different problem class or machine state:**
+    a session with `class` or `state_class` differing at one thread count
+    gave complete gap rows. It now raises `ValueError`. No real session does
+    this (68 in MTL5's data). Across thread counts `state_class` differs by
+    the benchmark's CPUs, so that is not compared.
+  - **`capability` / `roofline` could switch machines:** a label two boxes
+    share matched both, and the latest run of either was taken. A bare
+    shared label now raises `LookupError`, while a directory or a
+    fingerprint selects its machine. The machines are counted before the
+    thread filter.
+  - **A duplicate of an edited or removed file kept a stale status,** and its
+    run kept the edited file's path. That directory then held two runs of one
+    label, which `vendor_gap` refuses. The duplicate now takes the run.
+  - **A mistyped entry gave an empty frame:** `trend` and `cross_machine`
+    now raise `LookupError` listing entries that exist, as an unknown machine
+    already did.
+  - **`tracking_trends` said nothing about what it left out:** the counts are
+    in `attrs["dropped"]`.
+  - **`mtl5-bench ingest` printed tracebacks** for expected errors (a missing
+    root, an old schema, another root's database). Each is now one line with
+    exit code 1.
+  - **Performance:**
+    - `trends._split` is linear instead of quadratic, with the same cuts. The
+      chosen cut's step comes from exactly rounded sums, so a flat history is
+      never cut.
+    - `tracking_trends` builds each series once: identical frames, 1.5-2x
+      faster on MTL5's data.
+    - `ingest()` reads the git log only when a file needs a run time from it.
+
+- **pandas and `universal_dtypes` interop** (#291, from the QA sweep in #280).
+  - **`Posit16Array` kept the real part of complex input,** with only a
+    `ComplexWarning`, in the constructor, `__setitem__` and
+    `take(fill_value=...)`. That included NumPy's complex scalars and
+    `complex(1, nan)`, which pandas counts as missing. It now raises
+    `TypeError`, as arithmetic already did.
+  - **`DenseVector.to_numpy` held the GIL** for its element-wise conversion
+    (about 1.8 s for 1e7 posit32). It and `DenseMatrix.to_numpy`, which
+    released the GIL over the live storage and so could race a concurrent
+    `__setitem__`, now copy with the GIL held and convert the copy without
+    it.
+  - **A list of `universal_dtypes` scalars** passed to `mtl5.vector` /
+    `matrix` got nanobind's 20-overload dump. It is still refused, since
+    lists are refused for every element type, but the message now names
+    `np.asarray(...)`, which is copied bit for bit.
+  - **Documented and pinned by tests:** `cumsum`/`cumprod` round each entry
+    once from a float64 running value; inf is NaR; out-of-range values
+    saturate to maxpos.
+  - **CI:** the main test step sets `MTL5_REQUIRE_UNIVERSAL=1`, so a broken
+    `universal_dtypes` install fails the bit-exact tests instead of skipping
+    them.
+
 - **Mixed-precision follow-ups** (#286, from the QA sweep in #279).
   - **`mixed.matmul` and `mixed.matmul_quad` refused a transposed or sliced
     integer array** with nanobind's overload dump. They make it contiguous
