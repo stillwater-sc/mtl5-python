@@ -74,7 +74,8 @@ def test_notebook_runs(path: Path):
 
 @pytest.mark.skipif(
     not os.environ.get("MTL5_BENCH_DATA"),
-    reason="set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data",
+    reason="local only: set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data "
+    "(no CI job fetches it; see README, Development)",
 )
 @pytest.mark.parametrize("name", BENCH_DATA_NOTEBOOKS)
 def test_notebook_runs_on_a_full_checkout(name: str):

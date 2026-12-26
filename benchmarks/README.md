@@ -63,6 +63,12 @@ the `vs f64` ratio: the question here is "what does exactness cost me for this
 format", and measuring it against float64 would bury the answer under the
 format's own slowness.
 
+In the `vs f64` column the reference row, `f64` at its default accumulator,
+reads `baseline`, and a row with no `f64` measurement at its size (`f64` not in
+`--dtypes`, or too slow there) reads `n/a`. A `>` before a ratio marks a lower
+bound: the `f64` time is within 20x of the per-call overhead, so prefer the
+larger sizes.
+
 Which accumulators exist is read off the extension via
 `mtl5.mixed.accumulators()`, never hardcoded — a quire exists only for the
 families Universal ships an `fdp.hpp` for (native `f32`/`f64`, posit, cfloat,

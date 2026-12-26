@@ -260,3 +260,119 @@ def test_accumulator_sweep_end_to_end(bench, tmp_path):
     # The quire row must carry a ratio against it — structure, not magnitude.
     assert by_acc["quire"]["slowdown_vs_default_accumulator"] is not None
     assert by_acc["quire"]["slowdown_vs_default_accumulator"] > 0.0
+
+
+# --- print_table (#293) -----------------------------------------------------
+# No test read the table before #293. The ratios and labels are what a reader
+# takes away from a run, so each case pins the column a row prints.
+
+
+def _report(bench, *rows):
+    from dataclasses import asdict
+
+    meta = {
+        "build_info": {"blas": True, "build_isa": "AVX2"},
+        "mtl5_version": "0.0.0",
+        "system_info": {"cpu_brand": "test cpu", "cpu_simd": "AVX2"},
+        "platform": {"machine": "x86_64"},
+        "num_threads": 1,
+    }
+    return bench.Report(meta=meta, results=[asdict(bench.Result(**r)) for r in rows])
+
+
+def _ok(dtype, seconds, slow=None, acc="default", vs_def=None, dominated=False, n=32):
+    return {
+        "kernel": "dot", "dtype": dtype, "n": n, "status": "ok", "accumulator": acc,
+        "seconds_per_op": seconds, "gflops": 2 * n / seconds / 1e9,
+        "slowdown_vs_baseline": slow, "slowdown_vs_default_accumulator": vs_def,
+        "baseline_overhead_dominated": dominated,
+    }  # fmt: skip
+
+
+def _lines(bench, capsys, *rows):
+    """The printed rows of a table without an accumulator sweep, by dtype."""
+    bench.print_table(_report(bench, *rows))
+    out = capsys.readouterr().out.splitlines()
+    return {ln.split()[0]: ln for ln in out if ln.split()[:1] in (["f64"], ["f32"], ["posit32"])}
+
+
+def test_a_row_without_a_reference_is_not_the_baseline(bench, capsys):
+    """The sweep's lone posit32 row (no f64 in --dtypes) printed 'baseline'."""
+    line = _lines(bench, capsys, _ok("posit32", 1e-3))["posit32"]
+    assert line.split()[-1] == "n/a"
+    assert "baseline" not in line
+
+
+def test_the_reference_row_is_the_baseline(bench, capsys):
+    """f64 at the default accumulator is the reference; it printed '1.0x'."""
+    rows = _lines(bench, capsys, _ok("f64", 1e-6, slow=1.0), _ok("posit32", 1.2e-3, slow=1200.0))
+    assert rows["f64"].split()[-1] == "baseline"
+    assert rows["posit32"].split()[-1] == "1200.0x"
+
+
+def test_a_ratio_of_zero_is_a_ratio(bench, capsys):
+    """slow is tested against None: a falsy 0.0 is still a measurement."""
+    line = _lines(bench, capsys, _ok("f64", 1e-6, slow=1.0), _ok("f32", 1e-9, slow=0.0))["f32"]
+    assert line.split()[-1] == "0.0x"
+
+
+def test_the_lower_bound_mark_and_its_footnote(bench, capsys):
+    bench.print_table(
+        _report(
+            bench, _ok("f64", 1e-8, slow=1.0), _ok("posit32", 1e-5, slow=1000.0, dominated=True)
+        )
+    )
+    out = capsys.readouterr().out
+    import re
+
+    assert re.search(r"posit32 .* >\s+1000\.0x$", out, re.M)
+    assert "ratio is a LOWER bound" in out
+
+
+def test_no_footnote_for_the_reference_row_alone(bench, capsys):
+    """The reference row prints no mark, so its overhead flag alone must not
+    print the footnote (CodeRabbit on #296)."""
+    bench.print_table(_report(bench, _ok("f64", 1e-8, slow=1.0, dominated=True)))
+    out = capsys.readouterr().out
+    assert ">" not in out.replace("->", "")
+    assert "LOWER bound" not in out
+
+
+def test_no_footnote_without_a_mark(bench, capsys):
+    bench.print_table(_report(bench, _ok("f64", 1e-6, slow=1.0), _ok("posit32", 1e-3, slow=1000.0)))
+    assert "LOWER bound" not in capsys.readouterr().out
+
+
+def test_the_accumulator_columns(bench, capsys):
+    """A swept accumulator adds the acc and 'vs default' columns: the default
+    row is its own reference, another row its cost against it."""
+    bench.print_table(
+        _report(
+            bench,
+            _ok("f64", 1e-6, slow=1.0),
+            _ok("posit32", 1e-3, slow=1000.0),
+            _ok("posit32", 3e-3, slow=3000.0, acc="quire", vs_def=3.0),
+            _ok("f64", 2e-6, slow=2.0, acc="quire", vs_def=2.0),
+        )
+    )
+    out = capsys.readouterr().out
+    assert "vs default" in out
+    rows = [ln.split() for ln in out.splitlines() if ln.split()[:1] in (["f64"], ["posit32"])]
+    by = {(r[0], r[1]): r for r in rows}
+    assert by[("f64", "default")][-2:] == ["baseline", "reference"]
+    assert by[("posit32", "default")][-2:] == ["1000.0x", "reference"]
+    assert by[("posit32", "quire")][-2:] == ["3000.0x", "3.00x"]
+    # f64 with another accumulator is measured against the f64 default.
+    assert by[("f64", "quire")][-2:] == ["2.0x", "2.00x"]
+
+
+def test_unavailable_and_too_slow_rows(bench, capsys):
+    bench.print_table(
+        _report(
+            bench,
+            {"kernel": "dot", "dtype": "posit32", "n": 32, "status": "unavailable"},
+            {"kernel": "dot", "dtype": "f32", "n": 32, "status": "too_slow"},
+        )
+    )
+    out = capsys.readouterr().out
+    assert "not instantiated" in out and "too slow" in out

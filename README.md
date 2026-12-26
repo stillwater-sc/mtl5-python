@@ -1180,6 +1180,16 @@ pip install -e ".[dev]"
 pytest -v
 ```
 
+A few tests read data that is not in this repository and skip without it. CI
+runs none of the `MTL5_BENCH_DATA` ones (a decision, #293); run them locally
+before a change to `mtl5.bench`'s ingest or formats:
+
+- `MTL5_BENCH_DATA=<mtl5>/benchmarks/data` ingests MTL5's whole benchmark
+  tree: `test_full_mtl5_checkout`, `test_every_mtl5_csv_has_a_format`, and the
+  notebooks that read it.
+- `MTL5_SOURCE_DIR=<mtl5>` compares the examples index with MTL5's example
+  programs. CI's ecosystem job sets this one.
+
 The documentation site is built from `docs/` with Sphinx; it executes the
 notebooks, so it needs the compiled module:
 

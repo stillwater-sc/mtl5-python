@@ -553,11 +553,20 @@ def print_table(report: Report) -> None:
             acc_col = f"{r['accumulator']:>8} " if sweeping_acc else ""
             if r["status"] == "ok":
                 slow = r["slowdown_vs_baseline"]
-                mark = ""
-                if slow and r["baseline_overhead_dominated"]:
-                    mark = ">"  # ratio is a lower bound; see the footnote
-                    flagged = True
-                slow_s = f"{mark}{slow:8.1f}x" if slow else "  baseline"
+                if r["dtype"] == BASELINE and r["accumulator"] == DEFAULT_ACC:
+                    # The reference itself: its 1.0x is a definition.
+                    slow_s = "  baseline"
+                elif slow is None:
+                    # No f64 row at this size (not in --dtypes, too slow or
+                    # unavailable): nothing to compare with. It used to print
+                    # "baseline" here, and the reference row "1.0x" (#293).
+                    slow_s = "       n/a"
+                else:
+                    # Flagged only where the mark is printed, so the footnote
+                    # never explains a mark the table does not show.
+                    mark = ">" if r["baseline_overhead_dominated"] else ""
+                    flagged = flagged or bool(mark)
+                    slow_s = f"{mark}{slow:8.1f}x"
                 if sweeping_acc:
                     vs_def = r["slowdown_vs_default_accumulator"]
                     # The default row is its own reference; saying "1.0x" there
