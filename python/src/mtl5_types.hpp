@@ -285,26 +285,6 @@ struct MatrixView {
     bool is_view() const { return source.is_valid(); }
 };
 
-// ===========================================================================
-// PreconditionerWrapper — an MTL5 preconditioner plus the factor dimension, so
-// a mismatched RHS fails with a clean Python error before reaching the kernel.
-// Shared because the mixed-precision TU passes these to sparse iterative
-// refinement (any object exposing solve(x, b) satisfies that contract).
-// ===========================================================================
-template <typename PC, typename T>
-struct PreconditionerWrapper {
-    PC pc;
-    std::size_t n;
-
-    PreconditionerWrapper(const mtl::mat::compressed2D<T>& A)
-        : pc(A), n(A.num_rows()) {}
-
-    /// The object mtl::sparse::iterative_refine drives via solve(x, b).
-    /// Every wrapper that can act as a refinement factorization exposes this,
-    /// so one binding template serves preconditioners and direct factors alike.
-    const PC& factor() const { return pc; }
-};
-
 // Registered by mtl5_mixed_precision.cpp — convert(), the accumulator-policy
 // operations, and the iterative-refinement entry points.
 void register_mixed_precision(nb::module_& m);

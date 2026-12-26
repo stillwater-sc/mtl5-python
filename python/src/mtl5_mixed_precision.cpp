@@ -856,17 +856,6 @@ nb::dict refine_result_dict(const mtl::lu_refine_result& r,
     return d;
 }
 
-// ===========================================================================
-// Sparse iterative refinement through a factorization
-//
-// The binding template lives in mtl5_sparse_refine.hpp so the sparse direct
-// factorizations (registered in their own TU) can reuse it. Bound here for the
-// preconditioners; a low-precision DIRECT factor is where the mixed-precision
-// payoff actually lives.
-// ===========================================================================
-using ILU0d = PreconditionerWrapper<mtl::itl::pc::ilu_0<double>, double>;
-using IC0d  = PreconditionerWrapper<mtl::itl::pc::ic_0<double>, double>;
-
 }  // namespace
 
 // ===========================================================================
@@ -1107,11 +1096,10 @@ void register_mixed_precision(nb::module_& m) {
        "b all zero) it is the residual norm, 0. A denominator that overflows "
        "is handled by rescaling A and x, so it never reads as 0.");
 
-    // ----- Sparse iterative refinement through a factorization ---------------
-    mx.def("iterative_refine", &sparse_refine_through<ILU0d>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
-           "scaled"_a = false, "patience"_a = 3, kRefineDoc);
-    mx.def("iterative_refine", &sparse_refine_through<IC0d>,
-           "A"_a, "M"_a, "b"_a, "max_iter"_a = 20, "rel_tol"_a = nb::none(),
-           "scaled"_a = false, "patience"_a = 3);
+    // Sparse iterative refinement (iterative_refine) is registered with the
+    // factorizations it refines through: mtl5_sparse_direct.cpp for the direct
+    // factors, which carries kRefineDoc, and mtl5_krylov.cpp for ILU(0) and
+    // IC(0). The ILU0d/IC0d overloads that used to be here took
+    // PreconditionerWrapper types no longer registered, so they never matched
+    // and showed raw C++ names in help() (#286).
 }
