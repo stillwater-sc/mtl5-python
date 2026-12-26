@@ -534,4 +534,97 @@ def test_cli_trend_fails_on_a_regression(history, capsys):
 def test_cli_trend_with_no_matching_entry(history, capsys):
     args = ["trend", "nothing/here", "--machine", "i7-12700k", "--threads", "8", "--db", history]
     assert main(args) == 1
-    assert "no complete results" in capsys.readouterr().err
+    assert "no result matches the entries 'nothing/here' on 'i7-12700k'" in capsys.readouterr().err
+
+
+class TestUnmatchedEntries:
+    """#292: a mistyped entry gave an empty frame, where an unknown machine
+    raised; only the CLI turned the empty frame into an error."""
+
+    def test_trend(self, history):
+        with pytest.raises(
+            LookupError, match=r"no result matches the entries 'gemm/f128'.*entries: "
+        ):
+            analyze.trend(history, "i7-12700k", ["gemm/f128"], threads=8)
+
+    def test_trend_keeps_a_partial_match(self, history):
+        """One prefix matching nothing among several is not an error."""
+        df = analyze.trend(history, "i7-12700k", ["gemm/f128", "gemm/f64"], threads=8)
+        assert not df.empty and df["entry_id"].str.contains("gemm/f64").all()
+
+    def test_cross_machine(self, history):
+        with pytest.raises(LookupError, match="no result matches the entries 'nothing/here'"):
+            analyze.cross_machine(history, ["nothing/here"], threads=8)
+
+
+def _old_split(logs, s, k, min_effect, lo, hi, cuts):
+    """trends._split as it was before #292, rebuilding both sides per cut."""
+    best = None
+    for c in range(lo + 1, hi):
+        left = [x for p in logs[lo:c] for x in p]
+        right = [x for p in logs[c:hi] for x in p]
+        step = sum(right) / len(right) - sum(left) / len(left)
+        scale = math.sqrt(1 / len(left) + 1 / len(right))
+        rank = abs(step) / scale
+        if best is None or rank > best[1]:
+            best = (c, rank, step, scale)
+    if best is None:
+        return
+    c, rank, step, scale = best
+    if step == 0:
+        return
+    t = math.inf if s == 0 else rank / s
+    if t >= k and abs(step) >= math.log1p(min_effect):
+        cuts.append(c)
+        _old_split(logs, s, k, min_effect, lo, c, cuts)
+        _old_split(logs, s, k, min_effect, c, hi, cuts)
+
+
+class TestSplit:
+    """#292: _split rebuilt and re-summed both sides for every candidate cut,
+    quadratic in the points; it now carries running sums."""
+
+    @staticmethod
+    def _series(rng, n):
+        level, logs = 0.0, []
+        for _ in range(n):
+            if rng.random() < 0.08:
+                level += rng.choice([-1, 1]) * rng.uniform(0.02, 0.3)
+            logs.append([level + rng.gauss(0, 0.01) for _ in range(rng.randint(1, 3))])
+        return logs
+
+    def test_the_same_cuts_as_before(self):
+        import random
+
+        rng = random.Random(0)
+        for _ in range(200):
+            logs = self._series(rng, rng.randint(2, 60))
+            old, new = [], []
+            _old_split(logs, 0.01, 4.0, 0.02, 0, len(logs), old)
+            trends._split(logs, 0.01, 4.0, 0.02, 0, len(logs), new)
+            assert new == old
+
+    def test_zero_noise(self):
+        logs = [[0.0], [0.0], [0.5], [0.5]]
+        cuts = []
+        trends._split(logs, 0.0, 4.0, 0.02, 0, 4, cuts)
+        assert cuts == [2]
+
+    def test_linear_in_the_points(self):
+        """Twice the points cost about twice the time, not four times; a
+        bound of 3x leaves room for timer noise."""
+        import random
+        import time
+
+        rng = random.Random(1)
+
+        def cost(n):
+            logs = [[rng.gauss(0, 0.01)] for _ in range(n)]
+            best = math.inf
+            for _ in range(5):
+                t = time.perf_counter()
+                trends._split(logs, 0.01, 4.0, 0.02, 0, n, [])
+                best = min(best, time.perf_counter() - t)
+            return best
+
+        assert cost(8000) < 3 * cost(4000)

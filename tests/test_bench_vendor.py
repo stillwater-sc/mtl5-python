@@ -564,6 +564,52 @@ class TestVendorGapOneRunPerBuild:
         assert set(g["threads"]) == {1, 8}
 
 
+def _set_run_field(root: Path, session: str, run: str, key: str, value: str) -> None:
+    """Change a field in a run's sidecar, and in the JSON too when it holds
+    it, as the two must agree for the run to be ingested."""
+    side = root / BENCH / session / f"{run}.json.sysinfo"
+    lines = side.read_text().splitlines()
+    lines = [f"{key}={value}" if ln.startswith(f"{key}=") else ln for ln in lines]
+    side.write_text("\n".join(lines) + "\n")
+    path = root / BENCH / session / f"{run}.json"
+    doc = json.loads(path.read_text())
+    if key in doc:
+        doc[key] = value
+        path.write_text(json.dumps(doc))
+
+
+class TestVendorGapOneStatePerPair:
+    """#292: runs were paired by session and thread count only, so a session
+    whose runs differ in problem class or machine state gave complete gaps."""
+
+    def test_a_different_problem_class_is_refused(self, root):
+        _set_run_field(root, SESSIONS[1], "blas-t1", "class", "OTHERCLASS")
+        con, report = bench.ingest(root, time_from_git=False)
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        with pytest.raises(
+            ValueError,
+            match=rf"session '{BENCH}/{SESSIONS[1]}'.*problem class \(class\) at threads=1 "
+            r"\(blas: OTHERCLASS; native: medium; native-fast: medium\)",
+        ):
+            analyze.vendor_gap(con)
+
+    def test_a_different_machine_state_is_refused(self, root):
+        _set_run_field(root, SESSIONS[0], "native-t1", "governor", "powersave")
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(ValueError, match=r"machine state \(state_class\) at threads=1"):
+            analyze.vendor_gap(con)
+
+    def test_state_differing_across_thread_counts_is_not_refused(self, full_con):
+        """The latest session's t1 and t8 runs differ in bench_cpus, which is
+        part of state_class: only runs at one thread count are compared."""
+        runs = full_con.execute(
+            "SELECT DISTINCT state_class FROM current_runs WHERE path LIKE ?",
+            [f"%{LATEST}%"],
+        ).fetchall()
+        assert len(runs) == 2
+        assert set(analyze.vendor_gap(full_con)["threads"]) == {1, 8}
+
+
 class TestVendorGapMachines:
     """#224: runs were grouped by the machine label, so two boxes sharing one
     label read as one machine and their sessions pooled."""
@@ -813,3 +859,49 @@ class TestSweepGapSingleBackendOlderSweep:
         con = self._tree(tmp_path, {"20260101T000000Z": ("mkl",), "20261201T000000Z": ("native",)})
         s = analyze.sweep_gap(con, mtl5=("native",), references=("mkl",), tiers=BOTH)
         assert not s.empty and set(s["reference"]) == {"mkl"}
+
+
+class TestOneRunPerBuildKey:
+    """_one_run_per_build's key, directly (#292's regression gap): a repeat is
+    one machine, thread count, session directory and label."""
+
+    @staticmethod
+    def _runs(*rows):
+        import pandas as pd
+
+        cols = ["_origin", "threads", "_dir", "label", "path", "machine"]
+        return pd.DataFrame([(*r, f"{r[2]}/{r[3]}-{i}.json", "m") for i, r in enumerate(rows)],
+                            columns=cols)  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "other",
+        [("B", 1, "d", "native"), ("A", 8, "d", "native"), ("A", 1, "e", "native"),
+         ("A", 1, "d", "blas")],
+        ids=["another machine", "another thread count", "another session", "another label"],
+    )  # fmt: skip
+    def test_one_field_apart_is_not_a_repeat(self, other):
+        analyze._one_run_per_build(self._runs(("A", 1, "d", "native"), other))
+
+    def test_all_four_equal_is_refused(self):
+        with pytest.raises(LookupError, match="session 'd' of 'm' has 2 'native' runs"):
+            analyze._one_run_per_build(self._runs(("A", 1, "d", "native"), ("A", 1, "d", "native")))
+
+
+def test_states_without_placement(full_con):
+    """The latest session's t1 and t8 runs differ only in the CPUs they ran
+    on; without placement their states are one (#292's regression gap)."""
+    ids = [
+        r
+        for (r,) in full_con.execute(
+            "SELECT run_id FROM current_runs WHERE path LIKE ? AND label = 'native' "
+            "ORDER BY threads",
+            [f"%{LATEST}%"],
+        ).fetchall()
+    ]
+    full = dict(full_con.execute("SELECT run_id, state_class FROM current_runs").fetchall())
+    assert full[ids[0]] != full[ids[1]]
+    bare = analyze._states_without_placement(full_con, ids)
+    assert bare[0] == bare[1] and "bench_cpus" not in bare[0]
+    assert analyze._states_without_placement(full_con, ["no-such-run"]) == [
+        "governor ? | turbo ? | power ? | clocks ? | gates ?"
+    ]

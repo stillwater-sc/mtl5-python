@@ -229,13 +229,28 @@ def _split(logs: Sequence, s: float, k: float, min_effect: float, lo: int, hi: i
     Candidates are ranked by the step over its scale, ``|step| / sqrt(1/nl +
     1/nr)``: the same order as ``|t|`` when the noise is positive, and still
     an order when it is zero (identical repeats make every ``t`` infinite).
+
+    Each point's sum and count are taken once, and a pass over the candidate
+    cuts carries the left side's running sum, so a pass is linear in the
+    points. Rebuilding and re-summing both sides for every candidate was
+    quadratic: 0.17 s for 400 commits, 0.95 s for 800 (#292).
     """
+    sums = [math.fsum(p) for p in logs]
+    counts = [len(p) for p in logs]
+    _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts)
+
+
+def _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
+    total = math.fsum(sums[lo:hi])
+    n_total = sum(counts[lo:hi])
     best = None
+    left, n_left = 0.0, 0
     for c in range(lo + 1, hi):
-        left = [x for p in logs[lo:c] for x in p]
-        right = [x for p in logs[c:hi] for x in p]
-        step = sum(right) / len(right) - sum(left) / len(left)
-        scale = math.sqrt(1 / len(left) + 1 / len(right))
+        left += sums[c - 1]
+        n_left += counts[c - 1]
+        n_right = n_total - n_left
+        step = (total - left) / n_right - left / n_left
+        scale = math.sqrt(1 / n_left + 1 / n_right)
         rank = abs(step) / scale
         if best is None or rank > best[1]:
             best = (c, rank, step, scale)
@@ -247,8 +262,8 @@ def _split(logs: Sequence, s: float, k: float, min_effect: float, lo: int, hi: i
     t = math.inf if s == 0 else rank / s
     if t >= k and abs(step) >= math.log1p(min_effect):
         cuts.append(c)
-        _split(logs, s, k, min_effect, lo, c, cuts)
-        _split(logs, s, k, min_effect, c, hi, cuts)
+        _split_sums(sums, counts, s, k, min_effect, lo, c, cuts)
+        _split_sums(sums, counts, s, k, min_effect, c, hi, cuts)
 
 
 def change_points(df, *, k: float = 4.0, min_effect: float = 0.02):

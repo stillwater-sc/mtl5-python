@@ -1271,10 +1271,19 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
 
     paths = _walk(root_path, _database_files(con))
     path_set = set(paths)
-    if time_from_git:
-        git_times, git_problem = _git_add_times(root_path)
-    else:
-        git_times, git_problem = {}, "git run times are switched off"
+    git_cache: list = []
+
+    def git_info() -> tuple[dict, str | None]:
+        """The git add times and why there are none, read on first need: a
+        tree whose every run has a timestamp directory never needs them, and
+        the log of a large repository can take minutes (#292)."""
+        if not git_cache:
+            if time_from_git:
+                git_cache.append(_git_add_times(root_path))
+            else:
+                git_cache.append(({}, "git run times are switched off"))
+        return git_cache[0]
+
     exempt_list = _sidecar_exempt(root_path)
     outcomes: list[FileOutcome] = []
     file_rows: list[dict] = []
@@ -1284,7 +1293,10 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         rid for (rid,) in con.execute("SELECT report_id FROM tracking_reports").fetchall()
     }
 
+    hash_of: dict[str, str] = {}
+
     def record(o: FileOutcome, content_hash: str) -> None:
+        hash_of[o.path] = content_hash
         prev = current.get(o.path)
         unchanged = (
             prev is not None
@@ -1341,7 +1353,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         sidecar = sidecar_path.read_bytes() if (rel + _SIDECAR) in path_set else None
         # Without a timestamp directory, the commit that added the file is the
         # run time, so committing it later must re-evaluate the run.
-        git_time = None if _run_timestamp(rel) is not None else git_times.get(rel)
+        git_time = None if _run_timestamp(rel) is not None else git_info()[0].get(rel)
         stamp = git_time.isoformat().encode() if git_time is not None else b""
         # The marker byte tells an absent sidecar from an empty one.
         content_hash = _sha256(data, b"\x00" if sidecar is None else b"\x01" + sidecar, stamp)
@@ -1397,7 +1409,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
                     text,
                     git_time=git_time,
                     exempt_listed=rel in exempt_list,
-                    git_problem=git_problem,
+                    git_problem=git_info()[1],
                 ),
             )
 
@@ -1501,6 +1513,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             )
             outcomes.append(o)
 
+    moves = _rehome_duplicates(outcomes, known_runs, hash_of, file_rows)
     _write(
         con,
         file_rows,
@@ -1509,6 +1522,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         root=str(root_path),
         bind_root=row is None,
         generation=generation,
+        moves=moves,
     )
     return IngestReport(str(root_path), outcomes)
 
@@ -1538,6 +1552,49 @@ def _generation(con) -> int:
     return int(row[0]) if row else 0
 
 
+def _rehome_duplicates(outcomes, known_runs, hash_of, file_rows) -> dict[str, str]:
+    """Duplicates whose first file no longer holds their run, re-derived.
+
+    A duplicate was reported unchanged while its bytes were, though the file
+    it duplicated had been edited or removed since (#292). The run then kept
+    the edited file's path: its session was that file's directory, which now
+    held two runs of one label, and the duplicate said "same content as" a
+    file that no longer had it. The first such duplicate, in path order,
+    becomes the run's file (its recorded tier and reasons, and the run's path
+    moves to it); any other names that one. Returns run_id -> new path.
+    """
+    held = {
+        o.path: o.run_id
+        for o in outcomes
+        if o.run_id and o.status not in ("duplicate", "removed", "rejected")
+    }
+    rows = {r["path"]: r for r in file_rows}
+    moves: dict[str, str] = {}
+    for o in sorted(outcomes, key=lambda o: o.path):
+        if o.status != "duplicate" or o.run_id not in known_runs:
+            continue
+        first, tier, reasons = known_runs[o.run_id]
+        holder = moves.get(o.run_id, first)
+        if held.get(holder) == o.run_id:
+            if holder == first:
+                continue
+            new_status, new_reasons = "duplicate", [f"same content as {holder}"]
+        else:
+            moves[o.run_id] = holder = o.path
+            held[o.path] = o.run_id
+            new_status = "ingested" if tier == "complete" else "incomplete"
+            new_reasons = list(reasons)
+        o.status, o.reasons, o.new = new_status, new_reasons, True
+        row = rows.get(o.path)
+        if row is None:
+            row = {"path": o.path, "content_hash": hash_of[o.path], "kind": o.kind,
+                   "run_id": o.run_id}  # fmt: skip
+            file_rows.append(row)
+            rows[o.path] = row
+        row["status"], row["reasons"] = new_status, new_reasons
+    return moves
+
+
 def _write(
     con,
     file_rows: list[dict],
@@ -1547,6 +1604,7 @@ def _write(
     root: str,
     bind_root: bool,
     generation: int,
+    moves: dict[str, str] | None = None,
 ) -> None:
     if not file_rows and not bind_root:
         # Nothing to write, but a report of the tree is a claim about the
@@ -1590,6 +1648,11 @@ def _write(
                 [row[c] for c in run_cols]
                 + [list(row["sysinfo"].keys()), list(row["sysinfo"].values())],
             )
+        for run_id, path in (moves or {}).items():
+            # Every field the path gave the run is part of its id (the machine
+            # and timestamp directories, a CSV's name), so the path is all
+            # that moves.
+            con.execute("UPDATE runs SET path = ? WHERE run_id = ?", [path, run_id])
         _insert_columns(con, "probes", [p for r in runs for p in r.probes])
         _insert_columns(con, "results", [x for r in runs for x in r.results])
         _insert_columns(con, "samples", [x for r in runs for x in r.samples])

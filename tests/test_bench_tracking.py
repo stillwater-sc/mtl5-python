@@ -194,6 +194,27 @@ class TestTrackingTrends:
         assert not none["trend_change"].any()
 
 
+class TestTrackingTrendsDropped:
+    """#292: rows were left out without a word; the counts are in attrs."""
+
+    def test_the_runs_without_both_sessions(self, con):
+        """The report compared six runs; only native-t1 has both sessions here."""
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert f.attrs["dropped"] == {"runs_not_compared": 5, "entries_not_in_trend": 0}
+
+    def test_a_run_without_a_thread_count(self, root):
+        doc = _report(root)
+        for r in doc["runs"]:
+            if r["run"] == "native-t1":
+                r["run"] = "native"
+        (root / TRACK).write_text(json.dumps(doc))
+        con, report = bench.ingest(root, time_from_git=False)
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert f.empty
+        assert f.attrs["dropped"]["runs_not_compared"] == 6
+
+
 def _history(rows):
     """A trend frame: (run_id, commit, series_key, value) in time order."""
     return pd.DataFrame(

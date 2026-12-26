@@ -792,3 +792,40 @@ def test_cli_needs_a_database(tmp_path, capsys):
 def test_cli_needs_a_machine(db):
     with pytest.raises(SystemExit):
         main(["figure", "card", "--db", db])
+
+
+class TestOneMachinePerLabel:
+    """#292: capability and roofline matched a label on every machine that
+    carried it and took the latest run of either, so the card could describe
+    one box and the next ingest another. A machine is its fingerprint (#224)."""
+
+    @staticmethod
+    def _second_box(tmp_path: Path):
+        root = _copy_fixture(tmp_path)
+        src = root / "i7-12700k" / "mtl5_bench" / "20261112T004852Z"
+        dst = root / "box-b" / "mtl5_bench" / "20261201T000000Z"
+        shutil.copytree(src, dst)
+        for side in dst.glob("*.sysinfo"):
+            _edit_sysinfo(side, preflight_host="other-host")
+        con, report = ingest(root, time_from_git=False)
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        return con
+
+    @pytest.mark.parametrize("kind", ["capability", "roofline"])
+    def test_a_shared_label_is_refused(self, tmp_path, kind):
+        con = self._second_box(tmp_path)
+        with pytest.raises(LookupError, match=r"machine 'i7-12700k' names 2 machines: .*box-b"):
+            getattr(analyze, kind)(con, "i7-12700k", threads=1)
+
+    def test_a_directory_names_one_machine(self, tmp_path):
+        con = self._second_box(tmp_path)
+        card = analyze.capability(con, "box-b", threads=1)
+        assert card.at[0, "machine_dir"] == "box-b"
+
+    def test_a_run_id_picks_the_run(self, tmp_path):
+        con = self._second_box(tmp_path)
+        rid = con.execute(
+            "SELECT run_id FROM current_runs WHERE machine_dir = 'i7-12700k' AND threads = 1"
+        ).fetchone()[0]
+        card = analyze.capability(con, "i7-12700k", run_id=rid)
+        assert card.at[0, "run_id"] == rid

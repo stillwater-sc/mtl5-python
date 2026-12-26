@@ -890,6 +890,133 @@ def test_cli_ingest(tree, tmp_path, capsys):
     assert "trend-eligible: 2 runs" in out
 
 
+class TestCliIngestErrors:
+    """#292: ingest's expected errors reached the user as stack traces, while
+    the other subcommands print theirs; each is one line and exit code 1."""
+
+    def test_a_missing_root(self, tmp_path, capsys):
+        missing = tmp_path / "nowhere"
+        assert cli_main(["ingest", str(missing), "--db", str(tmp_path / "b.duckdb")]) == 1
+        assert capsys.readouterr().err == f"mtl5-bench: {missing} is not a directory\n"
+
+    def test_an_old_schema_version(self, tree, tmp_path, capsys):
+        db = tmp_path / "b.duckdb"
+        bench.ingest(tree, str(db), time_from_git=False)[0].close()
+        con = bench.connect(str(db))
+        con.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+        con.close()
+        assert cli_main(["ingest", str(tree), "--db", str(db)]) == 1
+        err = capsys.readouterr().err
+        assert "schema version 1" in err and "--rebuild" in err
+        assert "Traceback" not in err
+
+    def test_a_database_from_another_root(self, tree, tmp_path, capsys):
+        db = tmp_path / "b.duckdb"
+        bench.ingest(tree, str(db), time_from_git=False)[0].close()
+        other = tmp_path / "other"
+        shutil.copytree(tree, other)
+        assert cli_main(["ingest", str(other), "--db", str(db)]) == 1
+        assert "this database was ingested from" in capsys.readouterr().err
+
+    def test_another_tools_database(self, tree, tmp_path, capsys):
+        import duckdb
+
+        db = tmp_path / "theirs.duckdb"
+        c = duckdb.connect(str(db))
+        c.execute("CREATE TABLE t (x INT)")
+        c.close()
+        assert cli_main(["ingest", str(tree), "--db", str(db)]) == 1
+        assert "did not create" in capsys.readouterr().err
+
+
+class TestDuplicateOfAnEditedFile:
+    """#292: a duplicate kept reporting "same content as" a file that had been
+    edited or removed since, and the run kept that file's path, so its session
+    became the edited file's directory, which then held two runs of one label."""
+
+    COPY = "i7-12700k/copy/20261111T190041Z/native-t1.json"
+
+    def _tree(self, tree):
+        for suffix in ("", ".sysinfo"):
+            (tree / (self.COPY + suffix)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(tree / (I7_A + suffix), tree / (self.COPY + suffix))
+        return tree
+
+    def _runs_at(self, con, stamp):
+        return sorted(
+            con.execute(
+                "SELECT path FROM current_runs WHERE path LIKE ?", [f"%{stamp}%"]
+            ).fetchall()
+        )
+
+    def test_the_duplicate_takes_the_run_when_the_first_file_is_edited(self, tree, tmp_path):
+        tree = self._tree(tree)
+        db = str(tmp_path / "b.duckdb")
+        con, report = bench.ingest(tree, db, time_from_git=False)
+        con.close()
+        assert _status(report, I7_A).status == "duplicate"  # the copy sorts first
+        doc = _load(tree, self.COPY)
+        doc["results"] = doc["results"][:-1]
+        _dump(tree, self.COPY, doc)
+        con, report = bench.ingest(tree, db, time_from_git=False)
+        o = _status(report, I7_A)
+        assert (o.status, o.reasons) == ("ingested", [])
+        assert self._runs_at(con, "20261111T190041Z") == [(self.COPY,), (I7_A,)]
+        con.close()
+        # And it stays so on the next ingest, with nothing changed.
+        con, report = bench.ingest(tree, db, time_from_git=False)
+        assert _status(report, I7_A).status == "ingested"
+        assert not _status(report, I7_A).new
+        assert self._runs_at(con, "20261111T190041Z") == [(self.COPY,), (I7_A,)]
+
+    def test_the_duplicate_takes_the_run_when_the_first_file_is_removed(self, tree, tmp_path):
+        tree = self._tree(tree)
+        db = str(tmp_path / "b.duckdb")
+        bench.ingest(tree, db, time_from_git=False)[0].close()
+        for suffix in ("", ".sysinfo"):
+            (tree / (self.COPY + suffix)).unlink()
+        con, report = bench.ingest(tree, db, time_from_git=False)
+        assert _status(report, I7_A).status == "ingested"
+        assert self._runs_at(con, "20261111T190041Z") == [(I7_A,)]
+
+    def test_a_second_duplicate_names_the_new_holder(self, tree, tmp_path):
+        tree = self._tree(tree)
+        third = "i7-12700k/zzz/20261111T190041Z/native-t1.json"
+        for suffix in ("", ".sysinfo"):
+            (tree / (third + suffix)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(tree / (I7_A + suffix), tree / (third + suffix))
+        db = str(tmp_path / "b.duckdb")
+        bench.ingest(tree, db, time_from_git=False)[0].close()
+        for suffix in ("", ".sysinfo"):
+            (tree / (self.COPY + suffix)).unlink()
+        _, report = bench.ingest(tree, db, time_from_git=False)
+        assert _status(report, I7_A).status == "ingested"
+        assert _status(report, third).reasons == [f"same content as {I7_A}"]
+
+
+def test_git_is_not_read_when_no_file_needs_it(tree, monkeypatch):
+    """#292: ingest ran git log over the whole history on every call. A tree
+    whose runs all have timestamp directories never needs it."""
+    ing = sys.modules["mtl5.bench.ingest"]
+
+    def refuse(_root):
+        raise AssertionError("git log was read")
+
+    monkeypatch.setattr(ing, "_git_add_times", refuse)
+    _, report = bench.ingest(tree)
+    assert {o.status for o in report.outcomes} == {"ingested", "paired"}
+
+
+def test_the_sidecar_exempt_manifest(tmp_path):
+    from mtl5.bench.ingest import _sidecar_exempt
+
+    assert _sidecar_exempt(tmp_path) == set()
+    (tmp_path / ".sidecar-exempt").write_text(
+        "# grandfathered\n\nbenchmarks/data/m/old.csv\n  local.csv  \n"
+    )
+    assert _sidecar_exempt(tmp_path) == {"m/old.csv", "local.csv"}
+
+
 @pytest.mark.skipif(
     not os.environ.get("MTL5_BENCH_DATA"),
     reason="set MTL5_BENCH_DATA to an MTL5 checkout's benchmarks/data",
@@ -1284,6 +1411,17 @@ class TestInferredVersionDates:
         assert _inferred_version(self.SYMV, day) == 2
         assert _inferred_version(self.SYMV, day + timedelta(hours=23, minutes=59)) == 2
         assert _inferred_version(self.SYMV, day - timedelta(seconds=1)) == 1
+
+    def test_tfqmr_was_redefined_on_the_same_day(self):
+        from datetime import datetime
+
+        from mtl5.bench.ingest import _inferred_version
+
+        tfqmr = {"area": "krylov", "op": "tfqmr+ilu0", "dtype": "f64"}
+        assert _inferred_version(tfqmr, datetime(2026, 11, 7, 23, 59)) == 1
+        assert _inferred_version(tfqmr, datetime(2026, 11, 8)) == 2
+        # Only f64 was redefined.
+        assert _inferred_version({**tfqmr, "dtype": "f32"}, datetime(2026, 11, 9)) == 1
 
     def test_an_entry_never_redefined_is_version_one(self):
         from datetime import datetime

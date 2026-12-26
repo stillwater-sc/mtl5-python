@@ -417,7 +417,20 @@ def test_cli_table_compare_csv_to_a_file(db, tmp_path, capsys):
 def test_cli_compare_with_no_matching_entries(db, capsys, command):
     # figure compare said "the frame has no metric" instead of the cause.
     assert main([command, "compare", "--db", db, "--entry", "nothing/here"]) == 1
-    assert "no results match" in capsys.readouterr().err
+    assert "no result matches the entries 'nothing/here'" in capsys.readouterr().err
+
+
+def test_cli_table_spread_is_markdown_only(db, capsys):
+    """--spread adds the min-max range to a cell, which a CSV cell cannot be
+    read back as a number with: with --format csv it is left out (#292's
+    regression gap; cli.py passes spread only for md)."""
+    assert main(["table", "compare", "--db", db, "--spread", "--format", "csv"]) == 0
+    with_spread = capsys.readouterr().out
+    assert main(["table", "compare", "--db", db, "--format", "csv"]) == 0
+    assert with_spread == capsys.readouterr().out
+    assert "–" not in with_spread
+    assert main(["table", "compare", "--db", db, "--spread"]) == 0
+    assert "–" in capsys.readouterr().out
 
 
 def test_cli_writes_tables_as_utf8(db, tmp_path, monkeypatch):
