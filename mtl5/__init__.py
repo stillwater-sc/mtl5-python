@@ -794,6 +794,44 @@ _mixed_dot.__doc__ = (
 mixed.dot = _mixed_dot
 
 
+_core_mixed_matmul = mixed.matmul
+_core_mixed_matmul_quad = mixed.matmul_quad
+
+
+def _mixed_matmul(A, B, accumulator=None):
+    return _core_mixed_matmul(_contiguous(A), _contiguous(B), accumulator=accumulator)
+
+
+def _mixed_matmul_quad(A, B):
+    return _core_mixed_matmul_quad(_contiguous(A), _contiguous(B))
+
+
+# The integer ndarray overloads take C-contiguous arrays and never convert the
+# dtype (noconvert), so a transposed or sliced int8 array matched none of them
+# and got nanobind's overload dump (#286). As for dot: made contiguous, not cast.
+for _mm_wrapper, _mm_core, _mm_sig in (
+    (_mixed_matmul, _core_mixed_matmul, "matmul(A, B, accumulator=None)"),
+    (_mixed_matmul_quad, _core_mixed_matmul_quad, "matmul_quad(A, B)"),
+):
+    _mm_wrapper.__name__ = _mm_wrapper.__qualname__ = _mm_sig.split("(")[0]
+    _mm_wrapper.__module__ = "mtl5.mixed"
+    # Each overload's signature as an RST literal: the 2-D ndarray ones read
+    # shape=(*, *), which docutils takes for unterminated emphasis, and the
+    # -W docs build fails on it.
+    _mm_overloads = "\n".join(
+        f"``{_line}``" if _line.startswith(_mm_wrapper.__name__ + "(") else _line
+        for _line in (_mm_core.__doc__ or "").splitlines()
+    )
+    _mm_wrapper.__doc__ = (
+        _mm_sig + "\n\n"
+        "An integer ndarray of any layout keeps its dtype: it is made contiguous, "
+        "not cast.\n\nThe overloads:\n\n" + _mm_overloads
+    )
+mixed.matmul = _mixed_matmul
+mixed.matmul_quad = _mixed_matmul_quad
+del _mm_wrapper, _mm_core, _mm_sig, _mm_overloads
+
+
 class IllConditionedDot(_NamedTuple):
     """`mtl5.generators.gen_dot`'s result: x . y is `dot`, rounded to nearest from
     the exact value, with achieved condition number `cond` = 2 abs(x).abs(y) /

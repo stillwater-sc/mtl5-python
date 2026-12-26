@@ -21,7 +21,8 @@
 // factory and a coarse solver. Handing all five to Python would put the burden
 // of building a consistent hierarchy on the caller, so `multigrid_1d(A, ...)`
 // builds it: standard 1-D coarsening, Galerkin coarse operators, the chosen
-// smoother at every level, and a smoother-based coarse solve. The raw
+// smoother at every level, and a direct solve on the coarsest level (a sparse
+// LU factored once, at build time; see Multigrid::coarse_lu). The raw
 // constructor stays unbound until there is a caller who needs a hierarchy this
 // does not produce.
 //
@@ -43,6 +44,8 @@
 #include <mtl/itl/smoother/jacobi.hpp>
 #include <mtl/itl/smoother/sor.hpp>
 #include <mtl/operation/mult.hpp>
+#include <mtl/sparse/factorization/sparse_lu.hpp>
+#include <mtl/sparse/ordering/amd.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -171,6 +174,13 @@ struct Multigrid {
     double omega;
     int nu_pre, nu_post;
     std::size_t n;
+    /// The coarsest level, factored once by build_1d. The coarse solve used to
+    /// be a fixed 200 smoother sweeps, which solves a level of a few rows but
+    /// not the 255 rows the default n_levels=3 leaves at n = 1023: the V-cycle
+    /// then converged at 0.93 per cycle instead of about 0.1 (#286). Shared, so
+    /// copies of the hierarchy reuse one factor. Empty when the coarsest level
+    /// is singular (an LU without a usable pivot), and then the sweeps remain.
+    std::shared_ptr<const mtl::sparse::factorization::lu_numeric<double>> coarse_lu;
 
     /// Rebuilt per call: mg::multigrid holds references into the vectors above
     /// and captures the factory lambdas, so keeping one alive across calls
@@ -184,8 +194,10 @@ struct Multigrid {
         // mg::multigrid passes its own copy of each level, which lives as
         // long as the solver, so the smoother's reference to it stays valid.
         auto factory = [kind, w](const SMat& M) { return make_smoother(kind, M, w); };
-        const SmoothFn coarse_sweep = make_smoother(kind, levels.back(), w);
-        auto coarse = [coarse_sweep](Vec& x, const Vec& b) {
+        const SmoothFn coarse_sweep = coarse_lu ? SmoothFn{}
+                                                : make_smoother(kind, levels.back(), w);
+        auto coarse = [lu = coarse_lu, coarse_sweep](Vec& x, const Vec& b) {
+            if (lu) { lu->solve(x, b); return; }
             for (int i = 0; i < 200; ++i) coarse_sweep(x, b);
         };
         mg::multigrid<double> solver(levels, restrictors, prolongators,
@@ -208,6 +220,15 @@ Multigrid build_1d(const SMat& A, int n_levels, const std::string& smoother,
       { mtl::mat::inserter<SMat> ins(one); ins[0][0] << 1.0; }
       apply_smoother(smoother, one, probe_x, probe_b, 1, omega); }
 
+    // Full-weighting restriction maps 2 m + 1 fine points onto m coarse ones, so
+    // an even A cannot be coarsened at all. Said here, rather than left to
+    // make_restriction_1d's message, which names a parameter the caller never
+    // passed (#286).
+    if (A.num_rows() >= 4 && A.num_rows() % 2 == 0)
+        throw std::invalid_argument(
+            "multigrid_1d: A must have an odd number of rows (2^k - 1 coarsens "
+            "k - 2 times, down to 3), got " + std::to_string(A.num_rows()));
+
     Multigrid M;
     M.smoother = smoother; M.omega = omega;
     M.nu_pre = nu_pre; M.nu_post = nu_post; M.n = A.num_rows();
@@ -215,6 +236,7 @@ Multigrid build_1d(const SMat& A, int n_levels, const std::string& smoother,
     for (int l = 1; l < n_levels; ++l) {
         const SMat& fine = M.levels.back();
         if (fine.num_rows() < 4) break;         // no useful coarsening left
+        if (fine.num_rows() % 2 == 0) break;    // even: cannot be coarsened
         SMat R = mg::make_restriction_1d(fine.num_rows());
         SMat P = mg::make_prolongation_1d(R.num_rows());
         M.levels.push_back(galerkin(R, fine, P));
@@ -225,6 +247,19 @@ Multigrid build_1d(const SMat& A, int n_levels, const std::string& smoother,
         throw nb::value_error(
             "multigrid_1d: the matrix is too small to coarsen; needs at least "
             "4 rows");
+    {
+        namespace fact = mtl::sparse::factorization;
+        const SMat& coarsest = M.levels.back();
+        nogil guard;
+        try {
+            auto sym = fact::sparse_lu_symbolic(coarsest, mtl::sparse::ordering::amd{});
+            M.coarse_lu = std::make_shared<const fact::lu_numeric<double>>(
+                fact::sparse_lu_numeric(coarsest, sym));
+        } catch (const std::runtime_error&) {
+            // A singular coarsest level (from a singular A): keep the sweeps,
+            // which is what this did before, rather than refuse the hierarchy.
+        }
+    }
     return M;
 }
 
@@ -312,6 +347,11 @@ void register_multigrid(nb::module_& m) {
             return out;
         }, "Rows at each level, finest first")
         .def_prop_ro("smoother", [](const Multigrid& M) { return M.smoother; })
+        .def_prop_ro("coarse_solve", [](const Multigrid& M) {
+            return std::string(M.coarse_lu ? "lu" : "sweeps");
+        }, "How the coarsest level is solved: 'lu', a sparse LU factored once "
+           "when the hierarchy was built, or 'sweeps', 200 smoother sweeps, when "
+           "that level is singular")
         .def("vcycle", [](Multigrid& M, const VectorView<double>& x,
                           const VectorView<double>& b, int cycles) {
             if (x.vec.size() != M.n || b.vec.size() != M.n)
@@ -357,8 +397,14 @@ void register_multigrid(nb::module_& m) {
           "Build a geometric multigrid hierarchy for a 1-D-structured matrix.\n\n"
           "Coarsens with standard 1-D full-weighting restriction and linear "
           "interpolation, forming each coarse operator as the Galerkin product "
-          "R A P. Coarsening stops early if a level would fall below 4 rows, so "
-          "n_levels is an upper bound -- check `level_sizes`. `nu_pre` and "
-          "`nu_post` (the smoothing sweeps before and after each coarse-grid "
-          "correction) must be >= 0, and an SOR smoother needs 0 < omega < 2.");
+          "R A P. Each coarsening maps 2 m + 1 rows onto m, so A must have an "
+          "odd number of rows (at least 4): an even A raises ValueError. 2^k - 1 "
+          "rows coarsen k - 2 times, down to 3 (15 gives 15, 7, 3). Coarsening stops early at a level "
+          "with fewer than 4 rows or an even number of them, so n_levels is an "
+          "upper bound -- check `level_sizes`. The coarsest level is solved "
+          "directly, by a sparse LU factored here, once (`coarse_solve` is "
+          "'lu'); if that level is singular it falls back to 200 smoother "
+          "sweeps ('sweeps'). `nu_pre` and `nu_post` (the smoothing sweeps "
+          "before and after each coarse-grid correction) must be >= 0, and an "
+          "SOR smoother needs 0 < omega < 2.");
 }

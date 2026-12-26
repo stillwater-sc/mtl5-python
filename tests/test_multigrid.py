@@ -330,8 +330,10 @@ class TestSmootherReuse:
         for cycles in (1, 10):
             before = g._smoother_builds()
             getattr(M, method)(x0, b, cycles=cycles)
-            # The levels' smoothers and the coarse solve's: one per level.
-            assert g._smoother_builds() - before == M.n_levels
+            # One per level that smooths. The coarsest level is solved by its
+            # LU, factored when the hierarchy was built, so it builds none (#286).
+            assert M.coarse_solve == "lu"
+            assert g._smoother_builds() - before == M.n_levels - 1
 
     @pytest.mark.parametrize("kind", SMOOTHERS)
     def test_smooth_builds_one_whatever_the_sweeps(self, kind):
@@ -457,3 +459,92 @@ class TestPublicSurface:
             "Multigrid",
         ):
             assert hasattr(g, name), f"mtl5.mg.{name} missing"
+
+
+class TestCoarseSolveIsExact:
+    """The coarsest level is solved by a sparse LU factored once (#286). It used
+    to be 200 smoother sweeps, which solve a level of 3 or 7 rows but not the
+    511 or 255 rows that n_levels=2 or 3 leave at n = 1023: the V-cycle then
+    converged at 0.92-0.93 per cycle, against 0.036 with the full hierarchy."""
+
+    @staticmethod
+    def factor(n, n_levels):
+        A = poisson1d(n)
+        b = np.random.default_rng(0).standard_normal(n)
+        M = g.multigrid_1d(ms.from_scipy(A), n_levels=n_levels)
+        x = mtl5.vector(np.zeros(n))
+        prev = residual(A, np.zeros(n), b)
+        factors = []
+        for _ in range(4):
+            x = M.vcycle(x, mtl5.vector(b))
+            cur = residual(A, x.to_numpy(), b)
+            factors.append(cur / prev)
+            prev = cur
+        return M, max(factors[1:])
+
+    @pytest.mark.parametrize("n_levels", [2, 3])
+    def test_a_shallow_hierarchy_converges_like_a_deep_one(self, n_levels):
+        M, f = self.factor(1023, n_levels)
+        assert M.coarse_solve == "lu"
+        assert M.level_sizes[-1] > 200
+        assert f < 0.1, f"coarse level not solved: factor {f}"
+
+    def test_a_singular_coarsest_level_falls_back_to_sweeps(self):
+        """B (1, 2, 1) = 0 with full weighting's stencil, so the coarse row of
+        that block is exactly zero. The LU refuses it, and the hierarchy keeps
+        the sweeps, as before; they then meet the zero diagonal, as before."""
+        B = np.array([[2.0, -1, 0], [-1, 1, -1], [0, -1, 2]])
+        A = np.zeros((7, 7))
+        A[:3, :3] = B
+        A[3:, 3:] = poisson1d(4).toarray() + 2 * np.eye(4)
+        M = g.multigrid_1d(ms.from_scipy(sp.csr_matrix(A)), n_levels=2)
+        assert M.level_sizes == [7, 3]
+        assert M.coarse_solve == "sweeps"
+        with pytest.raises(RuntimeError, match="diagonal"):
+            M.vcycle(mtl5.vector(np.zeros(7)), mtl5.vector(np.ones(7)))
+
+
+class TestSizes:
+    """Full weighting maps 2 m + 1 fine rows onto m coarse ones (#286)."""
+
+    @pytest.mark.parametrize("n", [4, 6, 8, 16])
+    def test_an_even_matrix_is_refused_with_the_rule(self, n):
+        with pytest.raises(ValueError, match="odd number of rows"):
+            g.multigrid_1d(ms.from_scipy(poisson1d(n)))
+
+    @pytest.mark.parametrize(("n", "sizes"), [(13, [13, 6]), (11, [11, 5, 2]), (25, [25, 12])])
+    def test_coarsening_stops_at_an_even_level(self, n, sizes):
+        """Before, an even level below the first raised make_restriction_1d's
+        error, naming a parameter the caller never passed."""
+        assert g.multigrid_1d(ms.from_scipy(poisson1d(n)), n_levels=4).level_sizes == sizes
+
+    @pytest.mark.parametrize("n_fine", [0, 1, 2, 4, 6])
+    def test_restriction_needs_an_odd_size_of_at_least_3(self, n_fine):
+        with pytest.raises(ValueError, match="odd and at least 3"):
+            g.make_restriction_1d(n_fine)
+
+    def test_prolongation_needs_at_least_one_coarse_point(self):
+        with pytest.raises(ValueError, match="at least 1"):
+            g.make_prolongation_1d(0)
+
+    @pytest.mark.parametrize("n_coarse", [1, 2, 3])
+    def test_the_transfer_operators_chain(self, n_coarse):
+        P = g.make_prolongation_1d(n_coarse)
+        R = g.make_restriction_1d(2 * n_coarse + 1)
+        assert (P.num_rows, P.num_cols) == (2 * n_coarse + 1, n_coarse)
+        assert (R.num_rows, R.num_cols) == (n_coarse, 2 * n_coarse + 1)
+
+    def test_no_smoothing_at_all_is_a_coarse_grid_correction_only(self):
+        """nu_pre = nu_post = 0: each cycle is restrict, solve, prolongate. The
+        coarse solve is exact, so the correction removes the restricted
+        residual, R r = 0, and a second cycle changes nothing. (Not that it
+        reduces ||r||: for b = 1 it leaves (1, -1, 1, ...), of the same norm.)"""
+        n = 63
+        A = poisson1d(n)
+        b = np.ones(n)
+        M = g.multigrid_1d(ms.from_scipy(A), n_levels=2, nu_pre=0, nu_post=0)
+        x1 = M.vcycle(mtl5.vector(np.zeros(n)), mtl5.vector(b)).to_numpy()
+        x2 = M.vcycle(mtl5.vector(x1), mtl5.vector(b)).to_numpy()
+        R = ms.to_scipy(g.make_restriction_1d(n))
+        assert np.linalg.norm(R @ (b - A @ x1)) <= 1e-12 * np.linalg.norm(b)
+        np.testing.assert_allclose(x2, x1, rtol=1e-12, atol=1e-12)

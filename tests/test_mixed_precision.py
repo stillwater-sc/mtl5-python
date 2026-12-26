@@ -1148,3 +1148,124 @@ class TestQuadCapability:
         quad_isa = any(t in isa for t in ("AVX3_DL", "AVX10", "DOTPROD", "I8MM"))
         if not info["highway_simd"] or not quad_isa:
             assert info["quad_dot"] == "none"
+
+
+class TestIntegerMatmulLayouts:
+    """The integer ndarray overloads of `mixed.matmul` and `matmul_quad` take
+    C-contiguous arrays and never convert the dtype, so a transposed or sliced
+    operand matched no overload and raised nanobind's TypeError (#286). The
+    Python wrappers make it contiguous, keeping the dtype, as `mixed.dot` does."""
+
+    LAYOUTS = {
+        "transposed": lambda x: np.ascontiguousarray(x.T).T,
+        "column-sliced": lambda x: np.repeat(x, 2, axis=1)[:, ::2],
+        "fortran": np.asfortranarray,
+    }
+
+    @pytest.mark.parametrize("layout", list(LAYOUTS))
+    @pytest.mark.parametrize("dt_a,dt_b", TestIntegerMatmul.PAIRS, ids=TestIntegerMatmul.IDS)
+    def test_matmul(self, layout, dt_a, dt_b):
+        a, b = _int_operands(dt_a, dt_b, 9, 13, 7, seed=3)
+        a2, b2 = self.LAYOUTS[layout](a), self.LAYOUTS[layout](b)
+        assert not (a2.flags.c_contiguous and b2.flags.c_contiguous)
+        got = mtl5.mixed.matmul(a2, b2, accumulator="i32")
+        np.testing.assert_array_equal(got.to_numpy(), _ref_matmul(a, b))
+
+    @pytest.mark.parametrize("layout", list(LAYOUTS))
+    @pytest.mark.parametrize("dt_a,dt_b,acc,cls", TestQuadMatmul.QUAD, ids=TestQuadMatmul.IDS)
+    def test_matmul_quad(self, layout, dt_a, dt_b, acc, cls):
+        a, b = _int_operands(dt_a, dt_b, 9, 13, 7, seed=4)
+        got = mtl5.mixed.matmul_quad(self.LAYOUTS[layout](a), self.LAYOUTS[layout](b))
+        assert isinstance(got, getattr(mtl5, cls))
+        np.testing.assert_array_equal(got.to_numpy(), _ref_matmul(a, b, acc))
+
+    def test_the_dtype_is_still_never_converted(self):
+        """Contiguous, not cast: an int32 operand still has no overload."""
+        with pytest.raises(TypeError):
+            mtl5.mixed.matmul(np.ones((2, 2), np.int32), np.ones((2, 2), np.int32))
+
+    @pytest.mark.parametrize("dt_a,dt_b", TestIntegerMatmul.PAIRS, ids=TestIntegerMatmul.IDS)
+    def test_an_empty_inner_dimension_gives_zeros(self, dt_a, dt_b):
+        got = mtl5.mixed.matmul(
+            np.ones((2, 0), dt_a), np.ones((0, 3), dt_b), accumulator="i32"
+        ).to_numpy()
+        np.testing.assert_array_equal(got, np.zeros((2, 3), np.int32))
+
+
+class TestSparseIterativeRefineOverloads:
+    """#286: two overloads took PreconditionerWrapper types that were no longer
+    registered, so they never matched and showed raw C++ names in help()."""
+
+    def test_no_signature_names_an_unregistered_type(self):
+        doc = mtl5.mixed.iterative_refine.__doc__
+        assert "PreconditionerWrapper" not in doc
+        assert "mtl::" not in doc
+        assert "Refine a solution of A x = b" in doc
+
+    @pytest.fixture
+    def system(self):
+        sp = pytest.importorskip("scipy.sparse")
+        import mtl5.sparse as ms
+
+        n = 40
+        A = sp.diags([-1.0, 4.0, -1.0], [-1, 0, 1], shape=(n, n)).tocsr()
+        b = np.arange(1.0, n + 1)
+        return ms, A, b
+
+    @pytest.mark.parametrize("factory", ["ilu0", "ic0"])
+    def test_ilu0_and_ic0_still_refine(self, system, factory):
+        ms, A, b = system
+        x, info = mtl5.mixed.iterative_refine(
+            ms.from_scipy(A), getattr(ms, factory)(A), b, max_iter=60
+        )
+        assert info["converged"]
+        np.testing.assert_allclose(A @ x, b, rtol=1e-13)
+
+    def test_a_float32_factor_refines_to_float64_accuracy(self, system):
+        ms, A, b = system
+        lu32 = ms.splu(A.astype(np.float32))
+        x, info = mtl5.mixed.iterative_refine(ms.from_scipy(A), lu32, b, max_iter=50)
+        assert info["converged"]
+        assert info["backward_error"] <= np.finfo(np.float64).eps
+
+    @pytest.mark.parametrize("factory", ["diagonal", "ssor", "identity"])
+    def test_other_preconditioners_are_refused(self, system, factory):
+        """Only ILU(0), IC(0) and the direct factorizations are bound."""
+        ms, A, b = system
+        with pytest.raises(TypeError):
+            mtl5.mixed.iterative_refine(ms.from_scipy(A), getattr(ms, factory)(A), b)
+
+
+class TestConvertInputs:
+    """convert() from float32 and integer input, not only float64 (#286)."""
+
+    @pytest.mark.parametrize("name", ["posit32", "fp16", "dd_cascade", "lns32"])
+    @pytest.mark.parametrize("dtype", [np.float32, np.int8, np.int32, np.int64, np.uint8])
+    def test_same_as_through_float64(self, name, dtype):
+        kind = np.dtype(dtype).kind
+        if kind == "f":
+            a = (np.arange(-6, 6) * 3 / 7).astype(dtype)
+        elif kind == "u":
+            a = np.array([0, 1, 7, 100, np.iinfo(dtype).max], dtype=dtype)
+        else:
+            a = np.array([np.iinfo(dtype).min, -3, 0, 1, 7, np.iinfo(dtype).max], dtype=dtype)
+        got = mtl5.convert(a, name).to_numpy()
+        np.testing.assert_array_equal(got, mtl5.convert(a.astype(np.float64), name).to_numpy())
+
+
+class TestUniversalNormOrd:
+    """Only ord=2 has an accumulator policy; the one- and infinity-norms are
+    refused on every Universal type, not only posit16 (#286)."""
+
+    @pytest.mark.parametrize("name", ["posit32", "fp16", "lns16", "takum32", "qd_cascade"])
+    @pytest.mark.parametrize("ord_", [1, 0, 3])
+    def test_non_euclidean_ord_is_refused(self, name, ord_):
+        v = mtl5.convert(np.ones(4), name)
+        with pytest.raises(ValueError, match="only ord=2"):
+            mtl5.mixed.norm(v, ord_)
+
+    @pytest.mark.parametrize("name", ["posit32", "fp16", "takum32", "qd_cascade"])
+    def test_ord_2_is_the_euclidean_norm(self, name):
+        """3, 4 and 5 are exact in each of these (lns16 rounds 3 to 3.002)."""
+        v = mtl5.convert(np.array([3.0, 4.0]), name)
+        assert mtl5.mixed.norm(v, 2) == 5.0
