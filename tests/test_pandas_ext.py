@@ -449,6 +449,20 @@ class TestComplexInputIsRefused:
         with pytest.raises(TypeError):
             mtl5.Posit16Array(np.array([1.0])) + (1 + 1j)
 
+    def test_a_complex_nan_is_refused_too(self):
+        """pandas counts complex(1, nan) as missing; it is still complex, and
+        refused on every path as scalar assignment refuses it."""
+        z = complex(1, np.nan)
+        with pytest.raises(TypeError, match="complex"):
+            mtl5.Posit16Array(np.array([1.0, z], dtype=object))
+        a = mtl5.Posit16Array(np.array([1.0, 2.0]))
+        with pytest.raises(TypeError, match="complex"):
+            a[0:1] = np.array([z], dtype=object)
+        with pytest.raises(TypeError, match="complex"):
+            a[0] = z
+        with pytest.raises(TypeError, match="complex"):
+            a.take([0, -1], allow_fill=True, fill_value=z)
+
     def test_missing_values_in_an_object_array_still_work(self):
         a = mtl5.Posit16Array(np.array([1.0, None, 2.5], dtype=object))
         np.testing.assert_array_equal(a.astype(float), [1.0, np.nan, 2.5])

@@ -74,12 +74,13 @@ if HAS_PANDAS:
         if arr.dtype.kind == "c":
             _refuse_complex()
         if arr.dtype == object:
-            mask = pd.isna(arr)
-            present = arr[~mask]
-            if any(isinstance(v, (complex, np.complexfloating)) for v in present.ravel()):
+            # Before the missing-value mask: pandas counts complex(1, nan)
+            # as missing, and scalar assignment refuses it.
+            if any(isinstance(v, (complex, np.complexfloating)) for v in arr.ravel()):
                 _refuse_complex()
+            mask = pd.isna(arr)
             out = np.full(arr.shape, np.nan)
-            out[~mask] = present.astype(np.float64)
+            out[~mask] = arr[~mask].astype(np.float64)
             return out
         return arr.astype(np.float64, copy=False)
 
@@ -238,10 +239,10 @@ if HAS_PANDAS:
         def take(self, indices, *, allow_fill: bool = False, fill_value: Any = None):
             from pandas.api.extensions import take as pd_take
 
+            if isinstance(fill_value, (complex, np.complexfloating)):
+                _refuse_complex()  # before isna, which counts complex(1, nan) as missing
             if fill_value is None or pd.isna(fill_value):
                 fill_value = np.nan
-            elif isinstance(fill_value, (complex, np.complexfloating)):
-                _refuse_complex()
             else:
                 fill_value = _quantize(np.array([float(fill_value)]))[0]
             result = pd_take(self._data, indices, allow_fill=allow_fill, fill_value=fill_value)
