@@ -15,6 +15,18 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **The Krylov solvers refuse inputs they used to accept** (#285, from the QA
+  sweep in #279): a `b` that is not `(n,)` or `(n, 1)` (any 2-D `b` was
+  raveled), a negative or NaN `rtol`, a negative `maxiter`, and a `restart`,
+  `ell` or `s` below 1 for the solver that reads it. Each raises `ValueError`;
+  a float `maxiter` raises `TypeError`. `maxiter=0` stays legal and returns
+  x0 = 0.
+  - **Not changed, by design:** a float64 `b` for a float32 `A` is rounded to
+    float32. The product with A is the heavy operator of a Krylov iteration,
+    and a float32 A is there to run it in float32; the dense routines, which
+    have no such reason, take a float32/float64 pair to float64. The solver
+    docstrings now say so, and a test pins it.
+
 - **`mtl5.sparse.cholesky`, `ldlt` and `supernodal_ldlt` read only the lower
   triangle of A** (#274), as LAPACK's `?potrf` does with `uplo='L'`. The
   entries above the diagonal are ignored, so A may store the lower triangle
@@ -1031,6 +1043,20 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **Krylov solver inputs** (#285, from the QA sweep in #279).
+  - **A complex `b` lost its imaginary part:** `cg(diag(2), ones + 1j*ones)`
+    returned `[0.5, 0.5, 0.5, 0.5]` with `info = 0`, the solution of a
+    different system. It now raises `TypeError`.
+  - **`bicgstab_ell(ell=-1)` segfaulted**, and `idr_s(s=-1)` ran: MTL5 takes
+    both as `std::size_t`, so the negative int wrapped. `_krylov` now checks
+    them, with `rtol` and `maxiter`.
+  - **A preconditioner of the other dtype** (a float64 `M` with a float32 `A`)
+    gave nanobind's overload dump; it is now a `TypeError` naming both.
+  - **Every preconditioner copied the whole sparse A**, the default `identity`
+    included, though only SSOR keeps a reference to it. Only SSOR holds a
+    copy now.
+  - The docs say that `info` is 6 for a NaN or infinite `b`.
 
 - **`ger` with x or y viewing A** (#275, from the QA sweep in #273) read
   entries of A it had already updated: with `x = mtl5.vector(M[0])` for
