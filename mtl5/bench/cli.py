@@ -10,9 +10,18 @@ from .ingest import ingest
 
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
-    con, report = ingest(
-        args.root, args.db, rebuild=args.rebuild, time_from_git=not args.no_git_time
-    )
+    try:
+        con, report = ingest(
+            args.root, args.db, rebuild=args.rebuild, time_from_git=not args.no_git_time
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        # The expected failures, each with a message written for the user: no
+        # such root (NotADirectoryError), a database from another root
+        # (ValueError), another tool's database, an old schema version or a
+        # concurrent ingest (RuntimeError). The other subcommands print theirs
+        # the same way (#292).
+        print(f"mtl5-bench: {exc}", file=sys.stderr)
+        return 1
     try:
         print(report)
         problems = report.problems()
@@ -163,9 +172,7 @@ def _compare_frame(analyze, args, tiers):
         machines=_machine_list(args.machines),
         tiers=tiers,
     )
-    if df.empty:
-        raise LookupError("no results match the entries on these machines")
-    return df
+    return df  # entries that match nothing raise LookupError there
 
 
 def _cmd_table(args: argparse.Namespace) -> int:
@@ -230,8 +237,6 @@ def _cmd_trend(args: argparse.Namespace) -> int:
             label=args.label,
             threads=_threads(args.threads, 1),
         )
-        if df.empty:
-            raise LookupError(f"no complete results of {', '.join(args.entry)} on {args.machine}")
         cps = trends.change_points(df, k=args.k, min_effect=args.min_effect)
         summary = trends.summary(df)
         fig = None if args.no_figure else plot.trend(df, k=args.k, min_effect=args.min_effect)

@@ -422,6 +422,21 @@ class TestBenchBlas:
             text = (P1 / "i7-12700k/mtl5_bench/20261111T190041Z/native-t1.json.sysinfo").read_text()
             (tree / (self.REL + ".sysinfo")).write_text(text)
 
+    def test_a_timestamped_file_reads_no_git_log(self, tmp_path, monkeypatch):
+        """Its run time is its directory's, so git is never asked; the git
+        problem was evaluated for every legacy file (CodeRabbit on #292)."""
+        import sys
+
+        def refuse(_root):
+            raise AssertionError("git log was read")
+
+        monkeypatch.setattr(sys.modules["mtl5.bench.ingest"], "_git_add_times", refuse)
+        tree = tmp_path / "only"  # nothing else: the shared tree has undated CSVs
+        tree.mkdir()
+        self._write(tree, _bench_blas_doc())
+        _, report = bench.ingest(tree)
+        assert _status(report, self.REL).status == "ingested"
+
     def test_ingested_with_status_gating(self, tree):
         self._write(tree, _bench_blas_doc())
         con, report = _ingest(tree)

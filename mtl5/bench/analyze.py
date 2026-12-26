@@ -196,7 +196,34 @@ def _runs(
 
 
 def _one_run(con, machine, *, label, threads, run_id, tiers):
+    """The latest matching run, from one machine.
+
+    ``machine`` naming a directory or a fingerprint selects within it: the
+    label matches of other machines are left out, and a directory keeps its
+    latest run even across a hardware change. A bare label that two machines
+    share is refused, since its latest run could switch boxes between two
+    ingests (#292); the machines are counted before the thread filter, which
+    could hide all but one (CodeRabbit on #295). A machine is its
+    fingerprint, as in :func:`_gap_runs` (#224).
+    """
     runs = _runs(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
+    if run_id is None and machine is not None and not runs.empty:
+        every = _runs(con, machine, label=label, tiers=tiers)
+        if machine in set(every["machine_dir"].dropna()):
+            runs = runs[runs["machine_dir"] == machine]
+        elif machine in set(every["machine_fingerprint"].dropna()):
+            runs = runs[runs["machine_fingerprint"] == machine]
+        else:
+            origins = _origins(every["machine_fingerprint"], every["machine_dir"])
+            if len(set(origins)) > 1:
+                seen = {}
+                for o, fp, d in zip(origins, every["machine_fingerprint"], every["machine_dir"]):
+                    seen.setdefault(o, (fp, d))
+                listing = "; ".join(f"{fp} (directory {d!r})" for fp, d in seen.values())
+                raise LookupError(
+                    f"machine {machine!r} names {len(seen)} machines: {listing}. Give one's "
+                    "fingerprint or directory as the machine, or a run_id"
+                )
     if runs.empty:
         what = [f"machine={machine!r}"]
         if label is not None:
@@ -239,6 +266,11 @@ def capability(
     The probes are the run's own measurements of the machine: the FMA peaks
     (``fma_peak_*``, ``hw_fma_peak_*``, ``build_fma_peak_*``), the memory
     bandwidths, the last-level cache. Each probe is a column.
+
+    ``machine`` is a label, a machine directory or a fingerprint. A
+    directory or a fingerprint selects that machine alone; a bare label two
+    machines share (two fingerprints) raises ``LookupError`` unless
+    ``run_id`` picks the run.
     """
     with _Db(db) as con:
         run = _one_run(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
@@ -277,6 +309,11 @@ def roofline(
     positive): its arithmetic intensity (``flops / bytes``), its rate, MTL5's
     roofline bound for it and the percentage reached, plus the run's peaks and
     bandwidth as columns, so the frame holds the ceilings too.
+
+    ``machine`` is a label, a machine directory or a fingerprint. A
+    directory or a fingerprint selects that machine alone; a bare label two
+    machines share (two fingerprints) raises ``LookupError`` unless
+    ``run_id`` picks the run.
     """
     with _Db(db) as con:
         run = _one_run(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
@@ -416,6 +453,18 @@ def _matches(entry_id: str, wanted: Sequence[str]) -> bool:
     The area may be left out: ``"gemm/f64"`` matches ``blas3/gemm/f64/...``.
     """
     return _matches_set(entry_id, _wanted_set(wanted))
+
+
+def _no_entry_matches(entries: Sequence[str], entry_ids, where: str) -> LookupError:
+    """The error for entry prefixes that select nothing, as an unknown machine
+    is one (#292): a mistyped entry used to give an empty frame, which only
+    the CLI turned into an error. Lists a few entries that do exist."""
+    known = sorted(set(entry_ids))
+    sample = ", ".join(known[:8]) + (f", ... ({len(known)} in all)" if len(known) > 8 else "")
+    return LookupError(
+        f"no result matches the entries {', '.join(map(repr, entries))} {where}; "
+        f"entries: {sample or 'none'}"
+    )
 
 
 def _match_mask(entry_ids, wanted: Sequence[str]):
@@ -713,6 +762,32 @@ def _one_run_per_build(runs):
     )
 
 
+def _one_state_per_pair(runs):
+    """Refuse a session whose runs at one thread count differ in problem class
+    or machine state.
+
+    vendor_gap pairs a session's runs by thread count only, on the rule that
+    MTL5's driver takes them back to back on one machine state. A tree edited
+    by hand can break that, and the gap was then reported as complete (#292).
+    No session of MTL5's benchmarks/data (68 sessions) nor of the notebook
+    samples differs within a thread count. Across thread counts state_class
+    does differ, by the benchmark's cpus, so that is not compared.
+    """
+    for (_, threads, d), group in runs.groupby(["_origin", "threads", "_dir"], sort=True):
+        for column, what in (("class", "problem class"), ("state_class", "machine state")):
+            values = group[column].fillna("").unique()
+            if len(values) > 1:
+                listing = "; ".join(
+                    f"{r['label']}: {r[column] or 'none'!s}"
+                    for _, r in group.sort_values(["label", "path"]).iterrows()
+                )
+                raise ValueError(
+                    f"session {d!r} of {group['machine'].iloc[0]!r} has runs of different "
+                    f"{what} ({column}) at threads={threads} ({listing}), so its gaps "
+                    "would compare unlike measurements; remove the odd run from the tree"
+                )
+
+
 def _gap_results(con, run_ids):
     """Each run's passing results: (area, op, dtype, shape) -> (median_s, version)."""
     res = con.execute(
@@ -778,7 +853,8 @@ def vendor_gap(
     MTL5's driver takes them, and differ in ``build_config``, which is the
     point. A session holding two runs of one label at one thread count is
     refused: a run's time is its directory's, so nothing tells which of the
-    two is current.
+    two is current. So is a session whose runs at one thread count differ in
+    ``class`` or ``state_class`` (``ValueError``).
     """
     import pandas as pd
 
@@ -786,6 +862,7 @@ def vendor_gap(
     with _Db(db) as con:
         runs = _gap_runs(con, machine, threads, commit, labels, reference, tiers)
         _one_run_per_build(runs)
+        _one_state_per_pair(runs)
         res = _gap_results(con, runs["run_id"])
     rows = []
 
@@ -1220,7 +1297,8 @@ def cross_machine(
     ``entries`` keeps the entries whose id is, or starts with, one of the
     given prefixes. ``value`` is the result's ``metric``
     (:data:`METRICS`); results whose check did not pass are left out, and an
-    entry a machine did not run is simply absent for it. ``cache_resident``
+    entry a machine did not run is simply absent for it; entries that match
+    nothing on any machine raise ``LookupError``. ``cache_resident``
     and ``suspect_model`` carry MTL5's own flags: a result above its roofline
     is usually one of them.
     """
@@ -1238,8 +1316,10 @@ def cross_machine(
             """,
             [list(runs["run_id"])],
         ).df()
-    res = res[_match_mask(res["entry_id"], entries)]
-    df = res.merge(runs, on="run_id")
+    hit = res[_match_mask(res["entry_id"], entries)]
+    if hit.empty:
+        raise _no_entry_matches(entries, res["entry_id"], "on these machines")
+    df = hit.merge(runs, on="run_id")
     df["metric"] = metric
     df["unit"] = METRICS[metric]
     return df.sort_values(["entry_id", "machine", "run_timestamp", "run_id"]).reset_index(drop=True)
@@ -1265,7 +1345,8 @@ def trend(
     (``backend``, ``build_config``, ``state_class``, ``class``,
     ``definition_version``), so :mod:`mtl5.bench.trends` can tell a series
     break from a change. ``entries`` are ids or prefixes of whole segments;
-    the area may be left out (``"gemm/f64"``).
+    the area may be left out (``"gemm/f64"``). Entries that match nothing
+    raise ``LookupError``, as an unknown machine does.
 
     ``within_run_spread`` is ``(p90_s - p10_s) / median_s``, how widely the
     run's own samples scattered around the value (MTL5 #929). It is NaN for a
@@ -1304,7 +1385,12 @@ def trend(
             f"no complete run of {machine!r} with label={label!r} and threads={threads}; "
             f"machines: {', '.join(known) or 'none'}"
         )
-    df = df[_match_mask(df["entry_id"], entries)]
+    hit = df[_match_mask(df["entry_id"], entries)]
+    if hit.empty:
+        raise _no_entry_matches(
+            entries, df["entry_id"], f"on {machine!r} (label={label!r}, threads={threads})"
+        )
+    df = hit.copy()
     df["metric"] = metric
     df["unit"] = METRICS[metric]
     return df.reset_index(drop=True)
@@ -1525,10 +1611,49 @@ def tracking_check(db, machine: str | None = None):
     return pd.DataFrame(rows)
 
 
+class _Located:
+    """A trend frame's runs located at their segment and point, per entry,
+    with its change points by entry: what :func:`_step_between` reads, built
+    once per series instead of once per (run, entry) (#292)."""
+
+    def __init__(self, hist, cps):
+        from . import trends as tr
+
+        d = tr._assign(hist)
+        self.where: dict[tuple[str, str], tuple[int, int]] = {}
+        points: dict[tuple[str, int], set[int]] = {}
+        for e, run, seg, pt in zip(d["entry_id"], d["run_id"], d["_segment"], d["_point"]):
+            self.where[(e, run)] = (int(seg), int(pt))
+            points.setdefault((e, int(seg)), set()).add(int(pt))
+        self.seg_points = {k: sorted(v) for k, v in points.items()}
+        self.cps = {e: g for e, g in cps.groupby("entry_id", sort=False)}
+
+    def step(self, entry: str, base_run: str, new_run: str):
+        import math
+
+        b, n = self.where.get((entry, base_run)), self.where.get((entry, new_run))
+        if b is None or n is None:
+            return None
+        (seg_b, pt_b), (seg_n, pt_n) = b, n
+        if seg_b != seg_n:
+            return True, None
+        c = self.cps.get(entry)
+        if c is None:
+            return False, None
+        c = c[c["segment"] == seg_b]
+        # change_points' index counts the points of its segment, in order.
+        seg_points = self.seg_points[(entry, seg_b)]
+        after = c["index"].map(lambda i: seg_points[int(i)])
+        c = c[(after > pt_b) & (after <= pt_n)]
+        if c.empty:
+            return False, None
+        return False, c.loc[c["ratio"].map(lambda x: abs(math.log(x))).idxmax()]
+
+
 def _step_between(hist, cps, entry: str, base_run: str, new_run: str):
     """Whether the trend has a step between two runs of one entry's history.
 
-    ``hist`` is the entry's trend frame and ``cps`` the change points of
+    ``hist`` is a trend frame and ``cps`` the change points of
     :func:`mtl5.bench.trends.change_points` on it. Each run is located at its
     own point and segment (by :func:`mtl5.bench.trends._assign`, which
     numbers them), so a commit that has a point in two stretches of the
@@ -1537,27 +1662,7 @@ def _step_between(hist, cps, entry: str, base_run: str, new_run: str):
     change point after the first run's point and at or before the second's,
     or None.
     """
-    import math
-
-    from . import trends as tr
-
-    d = tr._assign(hist)
-    where = {
-        run: (int(seg), int(pt)) for run, seg, pt in zip(d["run_id"], d["_segment"], d["_point"])
-    }
-    if base_run not in where or new_run not in where:
-        return None
-    (seg_b, pt_b), (seg_n, pt_n) = where[base_run], where[new_run]
-    if seg_b != seg_n:
-        return True, None
-    # change_points' index counts the points of its segment, in order.
-    seg_points = sorted(set(d.loc[d["_segment"] == seg_b, "_point"].astype(int)))
-    c = cps[(cps["entry_id"] == entry) & (cps["segment"] == seg_b)]
-    after = c["index"].map(lambda i: seg_points[int(i)])
-    c = c[(after > pt_b) & (after <= pt_n)]
-    if c.empty:
-        return False, None
-    return False, c.loc[c["ratio"].map(lambda x: abs(math.log(x))).idxmax()]
+    return _Located(hist, cps).step(entry, base_run, new_run)
 
 
 def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.02):
@@ -1581,6 +1686,13 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
     stretches of the series, where the trend compares nothing. ``agrees`` is
     ``mtl5_outside == trend_change``, missing across a break.
 
+    Two kinds of row are left out, and counted in ``attrs["dropped"]``:
+    ``runs_not_compared``, the report's runs whose two sessions are not both
+    complete runs in the database (a session not ingested, an incomplete
+    run, or a run name with no ``-tN`` suffix, which names no session run);
+    and ``entries_not_in_trend``, the compared entries the trend view
+    excludes (a failed check or a non-positive time).
+
     The two need not agree, and the frame is for seeing where they don't.
     MTL5 compares one session with another at a fixed band; the trend weighs
     a step against the run-to-run noise of that entry's own history, from the
@@ -1593,25 +1705,46 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
     from . import trends as tr
 
     df = tracking(db, machine)
-    df = df[df["baseline_tier"].eq("complete") & df["tier"].eq("complete")]
-    df = df[df["threads"].notna()]
+    reported = len(df)
+    # A run whose name has no -tN suffix finds no session run, so no tier.
+    df = df[df["baseline_tier"].eq("complete") & df["tier"].eq("complete") & df["threads"].notna()]
+    not_compared = reported - len(df)
+    not_in_trend = 0
     rows = []
     with _Db(db) as con:
+        # Pass 1: each report run's comparison, and the entries each series
+        # (machine, label, threads) needs a trend of.
+        compared = []
+        wanted: dict[tuple, set] = {}
         for r in df.itertuples(index=False):
             base = _session_results(con, r.baseline_run_id)
             new = _session_results(con, r.new_run_id)
-            ratios, outside, _, _ = _compare_sessions(base, new, r.entry_band_pct)
+            ratios, _, _, _ = _compare_sessions(base, new, r.entry_band_pct)
             if not ratios:
                 continue
-            hist = trend(
-                con,
-                r.machine_dir,
-                list(ratios),
-                metric="median_s",
-                label=r.label,
-                threads=int(r.threads),
-            )
-            cps = tr.change_points(hist, k=k, min_effect=min_effect)
+            key = (r.machine_dir, r.label, int(r.threads))
+            compared.append((r, key, ratios))
+            wanted.setdefault(key, set()).update(ratios)
+        # Pass 2: one trend, one set of change points and one location map
+        # per series. Querying and segmenting per (report, run), and filtering
+        # the history per entry, was quadratic in entries x rows (#292).
+        located: dict[tuple, _Located | None] = {}
+        for key, entries in wanted.items():
+            machine_dir, label, threads = key
+            try:
+                hist = trend(
+                    con, machine_dir, sorted(entries), metric="median_s",
+                    label=label, threads=threads,
+                )  # fmt: skip
+            except LookupError:
+                located[key] = None  # none of the entries is in the trend view
+                continue
+            located[key] = _Located(hist, tr.change_points(hist, k=k, min_effect=min_effect))
+        for r, key, ratios in compared:
+            loc = located[key]
+            if loc is None:
+                not_in_trend += len(ratios)
+                continue
             listed = {
                 e
                 for (e,) in con.execute(
@@ -1620,11 +1753,10 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
                 ).fetchall()
             }
             for e, ratio in ratios.items():
-                step = _step_between(
-                    hist[hist["entry_id"] == e], cps, e, r.baseline_run_id, r.new_run_id
-                )
+                step = loc.step(e, r.baseline_run_id, r.new_run_id)
                 if step is None:
-                    continue  # not in the trend: a result the trend view excludes
+                    not_in_trend += 1  # a result the trend view excludes
+                    continue
                 broken, best = step
                 row = {c: getattr(r, c) for c in _TRACKING_ID}
                 row.update(
@@ -1653,4 +1785,9 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
         "trend_kind",
         "agrees",
     ]
-    return pd.DataFrame(rows, columns=cols)
+    out = pd.DataFrame(rows, columns=cols)
+    out.attrs["dropped"] = {
+        "runs_not_compared": not_compared,
+        "entries_not_in_trend": not_in_trend,
+    }
+    return out

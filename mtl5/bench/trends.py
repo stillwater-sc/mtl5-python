@@ -39,6 +39,7 @@ Change points
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
 
 __all__ = [
@@ -229,26 +230,51 @@ def _split(logs: Sequence, s: float, k: float, min_effect: float, lo: int, hi: i
     Candidates are ranked by the step over its scale, ``|step| / sqrt(1/nl +
     1/nr)``: the same order as ``|t|`` when the noise is positive, and still
     an order when it is zero (identical repeats make every ``t`` infinite).
+
+    Each point's sum and count are taken once, and a pass over the candidate
+    cuts carries the left side's running sum, so a pass is linear in the
+    points. Rebuilding and re-summing both sides for every candidate was
+    quadratic: 0.17 s for 400 commits, 0.95 s for 800 (#292).
     """
+    sums = [math.fsum(p) for p in logs]
+    counts = [len(p) for p in logs]
+    _split_sums(logs, sums, counts, s, k, min_effect, lo, hi, cuts)
+
+
+def _split_sums(logs, sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
+    total = math.fsum(sums[lo:hi])
+    n_total = sum(counts[lo:hi])
     best = None
+    left, n_left = 0.0, 0
     for c in range(lo + 1, hi):
-        left = [x for p in logs[lo:c] for x in p]
-        right = [x for p in logs[c:hi] for x in p]
-        step = sum(right) / len(right) - sum(left) / len(left)
-        scale = math.sqrt(1 / len(left) + 1 / len(right))
+        left += sums[c - 1]
+        n_left += counts[c - 1]
+        n_right = n_total - n_left
+        step = (total - left) / n_right - left / n_left
+        scale = math.sqrt(1 / n_left + 1 / n_right)
         rank = abs(step) / scale
         if best is None or rank > best[1]:
             best = (c, rank, step, scale)
     if best is None:
         return
-    c, rank, step, scale = best
-    if step == 0:
+    c, _, _, scale = best
+    # The running sums rank the cuts; the chosen one's step is taken again
+    # from the values, with exactly rounded sums. total - left accumulates a
+    # rounding residual that grows with the run count, so a flat history had
+    # a step of about 1e-16 and, at min_effect=0, a change point (CodeRabbit
+    # on #292). Each mean below is within one ulp of the exact mean, so a
+    # step within 4 ulps of them is no step, for any flat history.
+    nl = sum(counts[lo:c])
+    left_mean = math.fsum(x for p in logs[lo:c] for x in p) / nl
+    right_mean = math.fsum(x for p in logs[c:hi] for x in p) / (n_total - nl)
+    step = right_mean - left_mean
+    if abs(step) <= 4 * sys.float_info.epsilon * max(abs(left_mean), abs(right_mean)):
         return
-    t = math.inf if s == 0 else rank / s
+    t = math.inf if s == 0 else abs(step) / scale / s
     if t >= k and abs(step) >= math.log1p(min_effect):
         cuts.append(c)
-        _split(logs, s, k, min_effect, lo, c, cuts)
-        _split(logs, s, k, min_effect, c, hi, cuts)
+        _split_sums(logs, sums, counts, s, k, min_effect, lo, c, cuts)
+        _split_sums(logs, sums, counts, s, k, min_effect, c, hi, cuts)
 
 
 def change_points(df, *, k: float = 4.0, min_effect: float = 0.02):

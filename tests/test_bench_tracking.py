@@ -194,6 +194,54 @@ class TestTrackingTrends:
         assert not none["trend_change"].any()
 
 
+class TestTrackingTrendsDropped:
+    """#292: rows were left out without a word; the counts are in attrs."""
+
+    def test_the_runs_without_both_sessions(self, con):
+        """The report compared six runs; only native-t1 has both sessions here."""
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert f.attrs["dropped"] == {"runs_not_compared": 5, "entries_not_in_trend": 0}
+
+    def test_a_series_missing_from_the_trend(self, con, monkeypatch):
+        """No entry of the series is in the trend view: every compared entry
+        is counted. Consistent data cannot get here (the comparison and the
+        view keep the same results), so trend() is made to refuse."""
+
+        def no_series(*a, **k):
+            raise LookupError("no such series")
+
+        monkeypatch.setattr(analyze, "trend", no_series)
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert f.empty
+        assert f.attrs["dropped"]["entries_not_in_trend"] == 135
+
+    def test_an_entry_missing_from_the_trend(self, con, monkeypatch):
+        real = analyze.trend
+        gone = "blas1/dot/f64/"
+
+        def without_one(*a, **k):
+            hist = real(*a, **k)
+            return hist[~hist["entry_id"].str.startswith(gone)]
+
+        monkeypatch.setattr(analyze, "trend", without_one)
+        f = analyze.tracking_trends(con, "i7-12700k")
+        dropped = f.attrs["dropped"]["entries_not_in_trend"]
+        assert dropped >= 1 and len(f) == 135 - dropped
+        assert not f["entry_id"].str.startswith(gone).any()
+
+    def test_a_run_without_a_thread_count(self, root):
+        doc = _report(root)
+        for r in doc["runs"]:
+            if r["run"] == "native-t1":
+                r["run"] = "native"
+        (root / TRACK).write_text(json.dumps(doc))
+        con, report = bench.ingest(root, time_from_git=False)
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert f.empty
+        assert f.attrs["dropped"]["runs_not_compared"] == 6
+
+
 def _history(rows):
     """A trend frame: (run_id, commit, series_key, value) in time order."""
     return pd.DataFrame(
