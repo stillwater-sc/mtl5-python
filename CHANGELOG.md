@@ -2640,6 +2640,21 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.17 (2026-12-26)
+
+### Bug Fixes
+
+- **krylov**: Validate b, M and the solver parameters; copy A only for SSOR
+  ([#287](https://github.com/stillwater-sc/mtl5-python/pull/287),
+  [`5edbcc8`](https://github.com/stillwater-sc/mtl5-python/commit/5edbcc8403875f0f3b107827cc6cce8e09340e4a))
+
+### Documentation
+
+- Session log for #276 and #277 (#274, #275)
+  ([#278](https://github.com/stillwater-sc/mtl5-python/pull/278),
+  [`e7d85c8`](https://github.com/stillwater-sc/mtl5-python/commit/e7d85c8f453473b95cc3511745aee1190948a6ff))
+
+
 ## v5.28.16 (2026-12-10)
 
 ### Bug Fixes
