@@ -9,7 +9,15 @@ Values are held as float64, every one exactly representable in posit16
 (or NaN, the missing value). Each operation that makes new values, such as
 arithmetic or a reduction, computes in float64 and rounds the result to
 posit16. Reductions therefore accumulate in float64 and round once, like a
-quire, rather than rounding after every addition.
+quire, rather than rounding after every addition. The cumulative operations
+(``cumsum``, ``cumprod``) do the same for each entry: entry k is the float64
+running value rounded once, not the sum of k already-rounded posit16 partial
+sums. ``Series([0.1] * 10, dtype="posit16").cumsum()`` ends at exactly 1.0,
+where rounding after each addition would drift to 1.00048828125.
+
+Posit16 has no infinity: inf and -inf are stored as NaN (posit's NaR), and a
+finite value beyond the range saturates to maxpos (about 7.2e16). Complex
+input is refused with TypeError.
 
 This is a pure-Python implementation built on the existing MTL5
 DenseVector_* types. It does NOT register the type with NumPy (see
@@ -51,12 +59,25 @@ def _quantize(values: np.ndarray) -> np.ndarray:
 
 if HAS_PANDAS:
 
+    def _refuse_complex():
+        # The constructor and __setitem__ cast with astype(float64), which keeps
+        # the real part of a complex value and only warns (#291); arithmetic
+        # already refused complex operands (_operand).
+        raise TypeError("posit16 is a real type: complex values have no posit16 value")
+
     def _as_float64(values) -> np.ndarray:
-        """``values`` as a float64 array, with every pandas missing value as NaN."""
+        """``values`` as a float64 array, with every pandas missing value as NaN.
+        A complex value, in a complex array or an object one, is a TypeError."""
         if isinstance(values, Posit16Array):
             return values._data
         arr = np.asarray(values)
+        if arr.dtype.kind == "c":
+            _refuse_complex()
         if arr.dtype == object:
+            # Before the missing-value mask: pandas counts complex(1, nan)
+            # as missing, and scalar assignment refuses it.
+            if any(isinstance(v, (complex, np.complexfloating)) for v in arr.ravel()):
+                _refuse_complex()
             mask = pd.isna(arr)
             out = np.full(arr.shape, np.nan)
             out[~mask] = arr[~mask].astype(np.float64)
@@ -187,6 +208,10 @@ if HAS_PANDAS:
                 self._data[key] = value._data
                 return
             if not is_list_like(value):
+                # float() keeps the real part of a NumPy complex scalar
+                # (complex128, clongdouble) with only a warning.
+                if isinstance(value, (complex, np.complexfloating)):
+                    _refuse_complex()
                 value = np.nan if pd.isna(value) else float(value)
             arr = _as_float64(value)
             if arr.ndim == 0:
@@ -214,6 +239,8 @@ if HAS_PANDAS:
         def take(self, indices, *, allow_fill: bool = False, fill_value: Any = None):
             from pandas.api.extensions import take as pd_take
 
+            if isinstance(fill_value, (complex, np.complexfloating)):
+                _refuse_complex()  # before isna, which counts complex(1, nan) as missing
             if fill_value is None or pd.isna(fill_value):
                 fill_value = np.nan
             else:
@@ -305,6 +332,8 @@ if HAS_PANDAS:
             return float(rounded[0])
 
         def _accumulate(self, name: str, *, skipna: bool = True, **kwargs):
+            # Each entry is the float64 running value, rounded once: the stance
+            # the module docstring states for reductions (#291).
             funcs = {
                 "cumsum": np.cumsum,
                 "cumprod": np.cumprod,

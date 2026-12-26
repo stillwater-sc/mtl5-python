@@ -169,11 +169,33 @@ _FACTORY_NOTE = (
 )
 
 
+def _first_is_universal(seq) -> bool:
+    """Whether the first scalar of a list or tuple, nested at most two deep
+    (a matrix's rows), is a ``universal_dtypes`` scalar. Only the first is
+    looked at. The depth bound also ends a cyclic list (``a.append(a)``)."""
+    first = seq
+    for _ in range(2):
+        if not isinstance(first, (list, tuple)):
+            break
+        if not first:
+            return False
+        first = first[0]
+    return (type(first).__module__ or "").split(".")[0] == "universal_dtypes"
+
+
 def wrap_factory(fn, kind: str):
     """Give an existing ``vector``/``matrix`` factory the universal_dtypes path."""
 
     @functools.wraps(fn)
     def factory(a, *args, **kwargs):
+        if isinstance(a, (list, tuple)) and _first_is_universal(a):
+            # Lists are refused for every element type, but this one got
+            # nanobind's 20-overload dump, none of which names the fix (#291).
+            raise TypeError(
+                f"mtl5.{kind}() takes an array, not a {type(a).__name__} of "
+                "universal_dtypes scalars: pass np.asarray(...) of it, which "
+                "is copied bit for bit"
+            )
         if isinstance(a, np.ndarray) and universal_name(a.dtype) is not None:
             if args or kwargs:
                 raise TypeError(f"mtl5.{kind}() takes no options for a universal_dtypes array")

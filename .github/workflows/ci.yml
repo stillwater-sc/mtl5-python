@@ -98,6 +98,11 @@ jobs:
         run: pip install ".[dev,notebooks,bench,universal]" -v
 
       - name: Run tests
+        # The universal extra is installed above, so the bit-exact tests must
+        # run: a broken universal_dtypes install fails them rather than
+        # skipping the module (#291).
+        env:
+          MTL5_REQUIRE_UNIVERSAL: "1"
         run: pytest -v
 
   # The ecosystem dependencies below are deliberately UNPINNED, and that is a

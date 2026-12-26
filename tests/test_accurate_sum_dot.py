@@ -357,6 +357,13 @@ class TestLayoutKeepsPrecision:
         x64 = mtl5.vector(x)
         assert mtl5.dot_k(x64, np.ones(2, dtype=np.float32)) == 2 + 2**-30
 
+    def test_two_containers_of_different_types_are_float64(self):
+        """A DenseVector_f32 with a DenseVector_f64, neither an ndarray (#291)."""
+        x64 = mtl5.vector(np.array([1 + 2**-30, 1.0]))
+        y32 = mtl5.vector(np.ones(2, dtype=np.float32))
+        assert mtl5.dot_k(x64, y32) == 2 + 2**-30
+        assert mtl5.dot_k(y32, x64) == 2 + 2**-30
+
     @pytest.mark.parametrize("dt", [np.float32, np.float64])
     def test_container_with_array_of_the_same_dtype(self, dt):
         x = np.array([1.0, 2.0], dtype=dt)
