@@ -2688,6 +2688,41 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.19 (2026-12-26)
+
+### Bug Fixes
+
+- **bindings**: To_numpy converts a copy taken with the GIL held, not the live storage
+  ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+- **interop**: Bound the list check's descent at two levels, so a cyclic list cannot hang it
+  ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+- **pandas**: Check for complex values before the missing-value mask
+  ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+- **pandas**: Refuse NumPy complex scalars in __setitem__ and take's fill_value
+  ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+- **pandas, interop**: Refuse complex posit16 input, readable list refusal, GIL-free
+  DenseVector.to_numpy ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+- **pandas, interop**: Refuse complex posit16 input, readable list refusal, release the GIL in
+  DenseVector.to_numpy ([#294](https://github.com/stillwater-sc/mtl5-python/pull/294),
+  [`f351b54`](https://github.com/stillwater-sc/mtl5-python/commit/f351b54a21067368912a3daf70ea925c3a5fdbfe))
+
+### Documentation
+
+- Session log and CHANGELOG for #286 (#289)
+  ([#290](https://github.com/stillwater-sc/mtl5-python/pull/290),
+  [`d46e970`](https://github.com/stillwater-sc/mtl5-python/commit/d46e970f2ce53045a4b5ae1e5de2a39dc1fc634d))
+
+
 ## v5.28.18 (2026-12-26)
 
 ### Bug Fixes
