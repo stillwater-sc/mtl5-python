@@ -13,12 +13,19 @@ would otherwise cross bit-exactly and mean something else.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
 import mtl5
 
-ud = pytest.importorskip("universal_dtypes")
+# CI's main matrix installs the universal extra and sets MTL5_REQUIRE_UNIVERSAL,
+# so a broken install fails these tests there instead of skipping them (#291).
+if os.environ.get("MTL5_REQUIRE_UNIVERSAL") == "1":
+    import universal_dtypes as ud
+else:
+    ud = pytest.importorskip("universal_dtypes")
 
 WORD = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}
 NARROW = ["posit8", "posit16", "fixpnt8", "fixpnt16", "lns16", "takum16", "fp16"]
@@ -278,9 +285,19 @@ class TestEdgeShapesAndInputs:
 
     def test_a_list_is_refused(self):
         """mtl5.vector takes arrays, not lists, for every element type: a list
-        of universal_dtypes scalars is refused as a list of floats is."""
-        with pytest.raises(TypeError, match="incompatible function arguments"):
+        of universal_dtypes scalars is refused as a list of floats is, but
+        with a message that names the fix, not nanobind's overload dump (#291)."""
+        with pytest.raises(TypeError, match=r"takes an array, not a list.*np\.asarray"):
             mtl5.vector([ud.posit16(1.0), ud.posit16(2.5)])
+
+    def test_a_nested_list_is_refused_for_a_matrix(self):
+        with pytest.raises(TypeError, match=r"mtl5\.matrix\(\) takes an array, not a tuple"):
+            mtl5.matrix(([ud.posit32(1.0)], [ud.posit32(2.0)]))
+
+    def test_the_named_fix_is_bit_exact(self):
+        a = _sampled_patterns("posit32", n=64, seed=3)
+        back = mtl5.vector(np.asarray(list(a))).to_universal()
+        np.testing.assert_array_equal(_bits(back), _bits(a))
 
     def test_a_zero_d_array_is_refused(self):
         with pytest.raises(TypeError, match="takes a 1-D array; got 0-D"):

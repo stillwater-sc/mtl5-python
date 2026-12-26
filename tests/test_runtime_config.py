@@ -254,6 +254,26 @@ class TestGilRelease:
         # Holding the GIL for the whole call would leave the main thread at ~0.
         assert spins > 1000, f"main thread made almost no progress ({spins} spins)"
 
+    def test_universal_vector_to_numpy_releases_gil(self):
+        """DenseVector.to_numpy decodes element by element (about 1.8 s for 1e7
+        posit32), and held the GIL for it while DenseMatrix.to_numpy did not
+        (#291). spins > 1000 cannot tell the two apart (the interpreter's
+        switch interval gives a GIL-held call about 1% of the main thread), so
+        compare the main thread's rate with its rate beside a sleeping worker:
+        about 0.01 with the GIL held, about 1 without."""
+        import time
+
+        v = mtl5.convert(np.random.default_rng(2).random(2_000_000), "posit32")
+
+        def rate(work):
+            t0 = time.perf_counter()
+            spins = self._progress_during(work)
+            return spins / (time.perf_counter() - t0)
+
+        free = rate(lambda: time.sleep(0.3))
+        busy = rate(lambda: [v.to_numpy() for _ in range(2)])
+        assert busy > 0.2 * free, f"main thread ran at {busy / free:.3f} of its free rate"
+
     def test_solve_releases_gil(self):
         n = 400
         rng = np.random.default_rng(1)

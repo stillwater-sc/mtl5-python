@@ -396,3 +396,93 @@ class TestAliasing:
         b.copy()[0] = 4.0
         b.take([0])[0] = 4.0
         assert b[0] == 9.0
+
+
+class TestComplexInputIsRefused:
+    """posit16 is real. The constructor and __setitem__ cast with
+    astype(float64), which kept the real part of a complex value and only
+    warned, while arithmetic refused it (#291)."""
+
+    @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+    def test_constructor(self, dtype):
+        with pytest.raises(TypeError, match="complex"):
+            mtl5.Posit16Array(np.array([1 + 2j, 3.0], dtype=dtype))
+
+    def test_constructor_with_an_object_array(self):
+        with pytest.raises(TypeError, match="complex"):
+            mtl5.Posit16Array(np.array([1.0, 2 + 0j, None], dtype=object))
+
+    def test_series(self):
+        with pytest.raises(TypeError, match="complex"):
+            pd.Series(np.array([1 + 2j]), dtype="posit16")
+
+    def test_setitem_with_an_array(self):
+        a = mtl5.Posit16Array(np.array([1.0, 2.0]))
+        with pytest.raises(TypeError, match="complex"):
+            a[0:1] = np.array([3 + 4j])
+        np.testing.assert_array_equal(a.astype(float), [1.0, 2.0])
+
+    def test_setitem_with_a_scalar(self):
+        a = mtl5.Posit16Array(np.array([1.0, 2.0]))
+        with pytest.raises(TypeError):
+            a[0] = 3 + 4j
+
+    def test_arithmetic(self):
+        with pytest.raises(TypeError):
+            mtl5.Posit16Array(np.array([1.0])) + (1 + 1j)
+
+    def test_missing_values_in_an_object_array_still_work(self):
+        a = mtl5.Posit16Array(np.array([1.0, None, 2.5], dtype=object))
+        np.testing.assert_array_equal(a.astype(float), [1.0, np.nan, 2.5])
+
+
+class TestRangeEnds:
+    """Posit16 has no infinity: inf is NaR, held as NaN, and a finite value
+    beyond the range saturates to maxpos (#291 pins it)."""
+
+    MAXPOS = 72057594037927936.0  # 2**56, posit16's maxpos with es = 2
+
+    def test_huge_values_saturate(self):
+        got = mtl5.Posit16Array(np.array([1e300, -1e300, 1e200 * 1e100])).astype(float)
+        np.testing.assert_array_equal(got, [self.MAXPOS, -self.MAXPOS, self.MAXPOS])
+
+    def test_arithmetic_overflow_saturates(self):
+        a = mtl5.Posit16Array(np.array([1e200]))
+        np.testing.assert_array_equal((a * 1e200).astype(float), [self.MAXPOS])
+
+    def test_infinities_are_nar(self):
+        got = mtl5.Posit16Array(np.array([np.inf, -np.inf, 1.0])).astype(float)
+        assert np.isnan(got[0]) and np.isnan(got[1]) and got[2] == 1.0
+
+
+class TestAccumulationsRoundOncePerEntry:
+    """cumsum/cumprod keep a float64 running value and round each entry once,
+    the module's stance for reductions, documented for these too (#291)."""
+
+    def test_cumsum(self):
+        s = pd.Series([0.1] * 5, dtype="posit16")
+        x = mtl5_round(0.1)
+        expected = [mtl5_round(k * x) for k in range(1, 6)]
+        np.testing.assert_array_equal(s.cumsum().astype(float), expected)
+        assert s.cumsum().iloc[-1] == 0.5
+
+    def test_cumprod(self):
+        s = pd.Series([1.1] * 6, dtype="posit16")
+        x = mtl5_round(1.1)
+        expected = [mtl5_round(x**k) for k in range(1, 7)]
+        np.testing.assert_array_equal(s.cumprod().astype(float), expected)
+
+    def test_not_the_sum_of_rounded_partials(self):
+        """Ten 0.1s: rounded once per entry the last is exactly 1.0; rounding
+        after each addition, as a posit16 loop would, drifts to 1.00048828125."""
+        s = pd.Series([0.1] * 10, dtype="posit16")
+        x, step = mtl5_round(0.1), 0.0
+        for _ in range(10):
+            step = mtl5_round(step + x)
+        assert step == 1.00048828125
+        assert s.cumsum().iloc[-1] == 1.0
+
+
+def mtl5_round(v: float) -> float:
+    """v rounded to posit16, through MTL5's own conversion."""
+    return float(mtl5.convert(np.array([float(v)]), "posit16").to_numpy()[0])

@@ -929,8 +929,14 @@ void register_universal_vector(nb::module_& m) {
         .def("to_numpy", [](const Vec& v) {
             std::size_t shape[1] = { v.size() };
             double* buf = new double[v.size()];
-            for (std::size_t i = 0; i < v.size(); ++i)
-                buf[i] = static_cast<double>(v[i]);
+            {
+                // Released for the copy, as DenseMatrix.to_numpy does: decoding
+                // 1e7 posit32 takes about 1.8 s, which held every other Python
+                // thread up (#291).
+                nogil guard;
+                for (std::size_t i = 0; i < v.size(); ++i)
+                    buf[i] = static_cast<double>(v[i]);
+            }
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
         }, "Return a NumPy float64 array (values converted from native precision)")
