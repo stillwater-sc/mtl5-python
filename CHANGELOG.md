@@ -15,6 +15,19 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5.mg.multigrid_1d` solves the coarsest level exactly** (#286, from
+  the QA sweep in #279), with a sparse LU factored once when the hierarchy is
+  built, and refuses an even-sized A.
+  - **Why:** the coarse solve was a fixed 200 smoother sweeps. That solves a
+    level of 3 or 7 rows, but not the 255 that the default `n_levels=3` leaves
+    at n = 1023, where the V-cycle converged at 0.93 per cycle against 0.036
+    with the full hierarchy. It is now 0.02-0.04 at every depth. A singular
+    coarsest level keeps the sweeps; `Multigrid.coarse_solve` says which.
+  - **Sizes:** an even A raises `ValueError` stating the rule (2^k - 1 rows
+    coarsen k - 2 times, down to 3) instead of `make_restriction_1d`'s
+    message, and an even level below the first stops coarsening, as a level
+    under 4 rows already did.
+
 - **The Krylov solvers refuse inputs they used to accept** (#285, from the QA
   sweep in #279): a `b` that is not `(n,)` or `(n, 1)` (any 2-D `b` was
   raveled), a negative or NaN `rtol`, a negative `maxiter`, and a `restart`,
@@ -1043,6 +1056,15 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **Mixed-precision follow-ups** (#286, from the QA sweep in #279).
+  - **`mixed.matmul` and `mixed.matmul_quad` refused a transposed or sliced
+    integer array** with nanobind's overload dump. They make it contiguous
+    now, keeping its dtype, as `mixed.dot` does.
+  - **`mixed.iterative_refine` had two dead overloads**, for types no longer
+    registered, which showed raw C++ names in `help()`. They are removed,
+    with the dead preconditioner code behind them; ILU(0) and IC(0) refine as
+    before.
 
 - **Krylov solver inputs** (#285, from the QA sweep in #279).
   - **A complex `b` lost its imaginary part:** `cg(diag(2), ones + 1j*ones)`
