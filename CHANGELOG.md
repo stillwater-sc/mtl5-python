@@ -2688,6 +2688,24 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.21 (2026-12-26)
+
+### Bug Fixes
+
+- **bench_blas**: Label only the reference row "baseline", a row with no reference "n/a";
+  print_table tests; MTL5-data tests local-only
+  ([#296](https://github.com/stillwater-sc/mtl5-python/pull/296),
+  [`bc88a6f`](https://github.com/stillwater-sc/mtl5-python/commit/bc88a6f41989a1671f20d6077d9d3c28bcc1db28))
+
+- **bench_blas**: Label only the reference row baseline, a row with no reference n/a; print_table
+  tests; MTL5-data tests local-only ([#296](https://github.com/stillwater-sc/mtl5-python/pull/296),
+  [`bc88a6f`](https://github.com/stillwater-sc/mtl5-python/commit/bc88a6f41989a1671f20d6077d9d3c28bcc1db28))
+
+- **bench_blas**: Print the lower-bound footnote only when a row shows the mark
+  ([#296](https://github.com/stillwater-sc/mtl5-python/pull/296),
+  [`bc88a6f`](https://github.com/stillwater-sc/mtl5-python/commit/bc88a6f41989a1671f20d6077d9d3c28bcc1db28))
+
+
 ## v5.28.20 (2026-12-26)
 
 ### Bug Fixes
