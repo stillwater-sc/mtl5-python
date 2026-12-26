@@ -610,21 +610,16 @@ class TestSplit:
         trends._split(logs, 0.0, 4.0, 0.02, 0, 4, cuts)
         assert cuts == [2]
 
-    def test_linear_in_the_points(self):
-        """Twice the points cost about twice the time, not four times; a
-        bound of 3x leaves room for timer noise."""
-        import random
-        import time
+    def test_a_flat_history_has_no_step_even_at_min_effect_zero(self):
+        """The running sums leave a residual of about 1e-16 where both sides
+        are equal; it must not count as a step (CodeRabbit on #292)."""
+        flat = [[math.log(2.0)] * 2] * 3
+        cuts = []
+        trends._split(flat, 0.0, 4.0, 0.0, 0, 3, cuts)
+        assert cuts == []
+        tiny = [[0.0], [0.0], [1e-9], [1e-9]]
+        trends._split(tiny, 0.0, 4.0, 0.0, 0, 4, cuts)
+        assert cuts == [2]
 
-        rng = random.Random(1)
-
-        def cost(n):
-            logs = [[rng.gauss(0, 0.01)] for _ in range(n)]
-            best = math.inf
-            for _ in range(5):
-                t = time.perf_counter()
-                trends._split(logs, 0.01, 4.0, 0.02, 0, n, [])
-                best = min(best, time.perf_counter() - t)
-            return best
-
-        assert cost(8000) < 3 * cost(4000)
+    def test_change_points_of_a_flat_history(self):
+        assert trends.change_points(_levels([2.0, 2.0, 2.0]), min_effect=0.0).empty

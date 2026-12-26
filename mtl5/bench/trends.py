@@ -39,6 +39,7 @@ Change points
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Sequence
 
 __all__ = [
@@ -257,7 +258,13 @@ def _split_sums(sums, counts, s, k, min_effect, lo, hi, cuts) -> None:
     if best is None:
         return
     c, rank, step, scale = best
-    if step == 0:
+    # total - left leaves a rounding residual where the two sides are equal,
+    # which summing each side did not: a flat history then had a step of
+    # about 1e-16, and at min_effect=0 a change point (CodeRabbit on #292).
+    # A step within a few ulps of the means' size is no step.
+    left_mean = math.fsum(sums[lo:c]) / sum(counts[lo:c])
+    tol = 8 * sys.float_info.epsilon * max(abs(left_mean), abs(left_mean + step), 1e-300)
+    if abs(step) <= tol:
         return
     t = math.inf if s == 0 else rank / s
     if t >= k and abs(step) >= math.log1p(min_effect):

@@ -1409,7 +1409,11 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
                     text,
                     git_time=git_time,
                     exempt_listed=rel in exempt_list,
-                    git_problem=git_info()[1],
+                    # Read only when the run has no timestamp directory, the
+                    # one case it is reported in (CodeRabbit on #292).
+                    git_problem=None
+                    if git_time is not None or _run_timestamp(rel)
+                    else git_info()[1],
                 ),
             )
 
