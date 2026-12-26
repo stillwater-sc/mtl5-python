@@ -329,6 +329,15 @@ def test_the_lower_bound_mark_and_its_footnote(bench, capsys):
     assert "ratio is a LOWER bound" in out
 
 
+def test_no_footnote_for_the_reference_row_alone(bench, capsys):
+    """The reference row prints no mark, so its overhead flag alone must not
+    print the footnote (CodeRabbit on #296)."""
+    bench.print_table(_report(bench, _ok("f64", 1e-8, slow=1.0, dominated=True)))
+    out = capsys.readouterr().out
+    assert ">" not in out.replace("->", "")
+    assert "LOWER bound" not in out
+
+
 def test_no_footnote_without_a_mark(bench, capsys):
     bench.print_table(_report(bench, _ok("f64", 1e-6, slow=1.0), _ok("posit32", 1e-3, slow=1000.0)))
     assert "LOWER bound" not in capsys.readouterr().out
