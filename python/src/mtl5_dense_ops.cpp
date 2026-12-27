@@ -125,11 +125,18 @@ void register_eigen(nb::module_& m) {
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j < n; ++j) {
                 const double a = std::abs(static_cast<double>(M(i, j)));
-                if (!(a <= amax)) amax = a;  // NaN propagates
+                // A NaN or inf makes the comparisons below meaningless (a NaN
+                // max is overwritten by the next finite entry): refused first,
+                // as eigen_symmetric would (local CodeRabbit review).
+                if (!std::isfinite(a))
+                    throw std::invalid_argument(
+                        std::string(who) + ": A has a NaN or infinite entry at [" +
+                        std::to_string(i) + ", " + std::to_string(j) + "]");
+                if (a > amax) amax = a;
                 if (j > i) {
                     const double d = std::abs(static_cast<double>(M(i, j)) -
                                               static_cast<double>(M(j, i)));
-                    if (!(d <= worst)) { worst = d; wi = i; wj = j; }
+                    if (d > worst) { worst = d; wi = i; wj = j; }
                 }
             }
         const double tol = std::sqrt(static_cast<double>(std::numeric_limits<T>::epsilon())) * amax;

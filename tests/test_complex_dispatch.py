@@ -68,6 +68,12 @@ class TestComplexNdarray:
         range (local CodeRabbit review)."""
         assert mtl5.det(np.diag(np.array(diag)).astype(dt)) == 1
 
+    def test_det_with_a_subnormal_factor(self):
+        """0.5 * 2**-1074 rounded to 0 before the rescaling (local CodeRabbit
+        review); the determinant 2**-474 is representable."""
+        d = np.diag(np.array([2.0**600, 2.0**-1074])).astype(complex)
+        assert mtl5.det(d) == 2.0**-474
+
     def test_det_that_truly_overflows_is_inf(self):
         assert np.isinf(mtl5.det(np.diag([2.0**600, 2.0**600]).astype(complex)))
 

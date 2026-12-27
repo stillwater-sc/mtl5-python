@@ -794,15 +794,24 @@ def _scaled_product(values, negate=False):
     of exactly 1 (local CodeRabbit review). Rescaling by powers of 2 is exact."""
     import math
 
+    def split(z):
+        """z as (mantissa, exponent), the mantissa in [0.5, 1) in magnitude;
+        a zero, NaN or inf as itself, with exponent 0."""
+        a = abs(z)
+        if a == 0 or not math.isfinite(a):
+            return z, 0
+        _, k = math.frexp(a)  # exact, subnormals included
+        return complex(math.ldexp(z.real, -k), math.ldexp(z.imag, -k)), k
+
     m, e = complex(-1.0 if negate else 1.0), 0
     for z in values:
-        m *= complex(z)
-        a = abs(m)
-        if a == 0 or not math.isfinite(a):
+        # Each factor is normalized before it is multiplied in: 0.5 * 2**-1074
+        # rounds to 0 (local CodeRabbit review).
+        mz, kz = split(complex(z))
+        m, km = split(m * mz)
+        e += kz + km
+        if m == 0 or not math.isfinite(abs(m)):
             break  # an exact zero, or a NaN or inf that rescaling cannot help
-        _, k = math.frexp(a)
-        m = complex(math.ldexp(m.real, -k), math.ldexp(m.imag, -k))
-        e += k
     return complex(_ldexp_inf(m.real, e), _ldexp_inf(m.imag, e))
 
 

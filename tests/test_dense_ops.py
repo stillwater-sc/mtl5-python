@@ -863,11 +863,21 @@ class TestEighNeedsSymmetric:
         np.testing.assert_allclose(np.sort(w), np.linalg.eigvalsh(S), atol=1e-10)
         np.testing.assert_allclose(Q @ np.diag(w) @ Q.T, S, atol=1e-10)
 
-    def test_nan_is_refused(self):
+    @pytest.mark.parametrize("fn", ["eigh", "eigvalsh"])
+    @pytest.mark.parametrize(
+        "where", [((0, 1), (1, 0)), ((0, 1),), ((2, 2),), ((1, 2), (2, 1))], ids=str
+    )
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_non_finite_is_refused_wherever_it_is(self, fn, where, bad):
+        """A NaN max was overwritten by the next finite entry, so the check
+        passed it on to MTL5, which caught it with its own message; the check
+        now refuses it itself, naming the call and the entry (local
+        CodeRabbit review)."""
         S = np.eye(3)
-        S[0, 1] = S[1, 0] = np.nan
-        with pytest.raises(ValueError, match="NaN"):
-            mtl5.eigh(mtl5.matrix(S))
+        for ij in where:
+            S[ij] = bad
+        with pytest.raises(ValueError, match=rf"^{fn}: A has a NaN or infinite entry at \["):
+            getattr(mtl5, fn)(mtl5.matrix(S))
 
     def test_docstring(self):
         assert "must be symmetric" in mtl5.eigh.__doc__
