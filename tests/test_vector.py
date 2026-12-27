@@ -487,6 +487,26 @@ class TestNdarrayDtypesAreNotConverted:
         with pytest.raises(TypeError, match="Cast it first"):
             mtl5.norm(np.ones(3, dt))
 
+    @pytest.mark.parametrize(
+        ("da", "db", "expect"),
+        [
+            (np.int32, np.float64, 6.5),
+            (np.int64, np.float32, 6.5),
+            (np.int32, np.complex128, 6.5 + 0j),
+        ],
+    )
+    def test_an_integer_with_a_float_takes_numpys_result_type(self, da, db, expect):
+        """Converting, an int32/float64 pair matched the complex overload and
+        came back (6.5+0j) (CodeRabbit on #303)."""
+        a, b = np.array([1, 2], da), np.array([1.5, 2.5], db)
+        got = mtl5.dot(a, b)
+        assert got == expect and type(got) is type(expect)
+        assert mtl5.dot(b, a) == expect
+
+    def test_complex_norm_does_not_convert(self):
+        assert mtl5.norm(np.array([3, 4j], np.complex64)) == 5.0
+        assert mtl5.norm(np.array([3, 4j])) == 5.0
+
     def test_a_noncontiguous_int_array(self):
         x = np.arange(10, dtype=np.int16)[::3]  # 0, 3, 6, 9
         assert mtl5.dot(x, x) == 126.0

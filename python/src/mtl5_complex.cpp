@@ -406,7 +406,7 @@ void register_complex_norms(nb::module_& m) {
         if (ord == 1) return static_cast<double>(mtl::one_norm(v));
         if (ord == 2) return static_cast<double>(mtl::two_norm(v));
         return static_cast<double>(mtl::infinity_norm(v));
-    }, "x"_a, "ord"_a = 2);
+    }, nb::arg("x").noconvert(), "ord"_a = 2);  // as the real ones (#301)
 
     m.def("norm", [](const VectorView<T>& x, int ord) -> double {
         if (ord != 1 && ord != 2 && ord != -1)
@@ -448,7 +448,9 @@ void register_complex_dot(nb::module_& m) {
         nogil guard;
         return mtl::dot(mtl::vec::dense_vector<T>(n, ap),
                         mtl::vec::dense_vector<T>(n, bp));
-    }, "a"_a, "b"_a);
+        // noconvert, as the real ones (#301): converting, an int32/float64
+        // pair matched this overload and came back complex.
+    }, nb::arg("a").noconvert(), nb::arg("b").noconvert());
 
     m.def("dot_real", [](nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu> a,
                          nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu> b) -> T {

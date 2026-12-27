@@ -607,15 +607,18 @@ def _contiguous_floats(fn, *names):
         )
 
     def same_int_width(vals):
+        """A pair of ndarrays of two integer widths goes to int64, exactly; an
+        integer with a float or complex goes to NumPy's result type. The float
+        pairs are _promote_pair's."""
         if len(names) == 2 and len(vals) >= 2:
             a, b = vals[0], vals[1]
-            if (
-                isinstance(a, ndarray)
-                and isinstance(b, ndarray)
-                and a.dtype.kind == b.dtype.kind == "i"
-                and a.dtype != b.dtype
-            ):
-                vals[0], vals[1] = a.astype(_np.int64), b.astype(_np.int64)
+            if isinstance(a, ndarray) and isinstance(b, ndarray) and a.dtype != b.dtype:
+                kinds = {a.dtype.kind, b.dtype.kind}
+                if kinds == {"i"}:
+                    vals[0], vals[1] = a.astype(_np.int64), b.astype(_np.int64)
+                elif "i" in kinds:
+                    t = _np.result_type(a.dtype, b.dtype)
+                    vals[0], vals[1] = a.astype(t), b.astype(t)
         return vals
 
     ndarray = _np.ndarray
