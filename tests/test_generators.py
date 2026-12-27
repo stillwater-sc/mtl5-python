@@ -702,6 +702,17 @@ class TestWideRangeFunctions:
             rtol=1e-15,
         )
 
+    @pytest.mark.parametrize("dt", ["dd_cascade", "td_cascade", "qd_cascade"])
+    def test_a_constant_subnormal_run_stays_constant(self, dt):
+        """The weighted form halved the smallest subnormal to zero in the
+        middle; same-sign endpoints take the difference form (CodeRabbit on
+        #314)."""
+        s = float.fromhex("0x0.0000000000001p-1022")
+        np.testing.assert_array_equal(mtl5.linspace(s, s, 3, dtype=dt).to_numpy(), [s, s, s])
+        np.testing.assert_array_equal(
+            mtl5.linspace(-s, -s, 4, dtype=dt).to_numpy(), [-s, -s, -s, -s]
+        )
+
     @pytest.mark.parametrize("dt", ["dd_cascade", "posit64"])
     def test_refusals_are_unchanged(self, dt):
         with pytest.raises(ValueError, match="nonzero"):

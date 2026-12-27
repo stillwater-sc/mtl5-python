@@ -164,10 +164,11 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
     return v;
 }
 
-/// linspace in T as a weighted sum of the endpoints, start (d - i)/d +
-/// stop i/d, so stop - start is never formed: in posit64 2**241 rounds to
-/// 2**240, and linspace(-2**240, 2**240, 3) had -2**239 for its middle value
-/// (CodeRabbit on #314). The endpoints are pinned, as MTL5 pins them.
+/// linspace in T. For endpoints of opposite signs it is a weighted sum,
+/// start (d - i)/d + stop i/d, so stop - start is never formed: in posit64
+/// 2**241 rounds to 2**240, and linspace(-2**240, 2**240, 3) had -2**239 for
+/// its middle value (CodeRabbit on #314). The endpoints are pinned, as MTL5
+/// pins them.
 template <typename T>
 mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t steps,
                                         bool endpoint) {
@@ -180,8 +181,18 @@ mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t s
     }
     const std::size_t d = endpoint ? steps - 1 : steps;
     const T dt(static_cast<double>(d));
-    for (std::size_t i = 0; i < steps; ++i)
-        v[i] = a * (T(static_cast<double>(d - i)) / dt) + b * (T(static_cast<double>(i)) / dt);
+    if ((start < 0.0) == (stop < 0.0)) {
+        // Same sign: stop - start is no larger than either endpoint, so it
+        // cannot overflow, and the difference form keeps a constant run
+        // constant. The weighted form halved a subnormal endpoint to zero:
+        // linspace(s, s, 3, dtype="dd_cascade") had a zero middle value for
+        // the smallest subnormal s (CodeRabbit on #314).
+        const T step = (b - a) / dt;
+        for (std::size_t i = 0; i < steps; ++i) v[i] = a + T(static_cast<double>(i)) * step;
+    } else {
+        for (std::size_t i = 0; i < steps; ++i)
+            v[i] = a * (T(static_cast<double>(d - i)) / dt) + b * (T(static_cast<double>(i)) / dt);
+    }
     v[0] = a;
     if (endpoint) v[steps - 1] = b;
     return v;
