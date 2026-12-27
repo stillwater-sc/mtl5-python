@@ -2755,6 +2755,27 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.25 (2026-12-27)
+
+### Bug Fixes
+
+- **properties, plot**: Any layout and read-only input, empty and grid input refused, no figure left
+  by a failed call, posit64 unit roundoff
+  ([#306](https://github.com/stillwater-sc/mtl5-python/pull/306),
+  [`39d8be6`](https://github.com/stillwater-sc/mtl5-python/commit/39d8be6223191f90f2791830aa74ca7aa2fa5e01))
+
+- **properties, plot**: Any layout and read-only input, empty and grid input refused, no figure left
+  by a failed call, posit64 unit roundoff, cheaper residual and field_of_values
+  ([#306](https://github.com/stillwater-sc/mtl5-python/pull/306),
+  [`39d8be6`](https://github.com/stillwater-sc/mtl5-python/commit/39d8be6223191f90f2791830aa74ca7aa2fa5e01))
+
+### Performance Improvements
+
+- **properties**: Residual reuses one row buffer, not an n x n copy of [b | -A]
+  ([#306](https://github.com/stillwater-sc/mtl5-python/pull/306),
+  [`39d8be6`](https://github.com/stillwater-sc/mtl5-python/commit/39d8be6223191f90f2791830aa74ca7aa2fa5e01))
+
+
 ## v5.28.24 (2026-12-27)
 
 ### Bug Fixes
