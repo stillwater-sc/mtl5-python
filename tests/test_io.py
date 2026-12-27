@@ -678,6 +678,28 @@ class TestNonAsciiPaths:
         if platform == "as-windows":
             assert all(p.isascii() for p in paths), paths
 
+    @pytest.mark.parametrize("fn", ["mm_write", "spy", "spy_magnitude", "spy_density"])
+    def test_a_non_ascii_directory_target(self, tmp_path, platform, fn, monkeypatch):
+        """Under staging, MTL5 sees only the staged name, so the directory
+        check runs before it (CodeRabbit on #304). On Windows, copyfile onto
+        a directory raises PermissionError, which the pretend-Windows run
+        reproduces."""
+        d = tmp_path / f"{self.NAME}-dir"
+        d.mkdir()
+        if platform == "as-windows":
+            real = mtl5.io.shutil.copyfile
+
+            def windows_copyfile(src, dst):
+                if os.path.isdir(dst):
+                    raise PermissionError(13, "Permission denied", str(dst))
+                return real(src, dst)
+
+            monkeypatch.setattr(mtl5.io.shutil, "copyfile", windows_copyfile)
+        with pytest.raises(IsADirectoryError):
+            getattr(mtl5.io, fn)(np.eye(2), d) if fn != "mm_write" else mtl5.io.mm_write(
+                d, np.eye(2)
+            )
+
     def test_errors_are_open_s(self, tmp_path, platform):
         with pytest.raises(FileNotFoundError):
             mtl5.io.mm_read(tmp_path / f"{self.NAME}.mtx")
@@ -754,3 +776,19 @@ class TestSparseSubclass:
             mtl5.sparse.to_scipy(mtl5.io.mm_read(tmp_path / "s.mtx")).toarray().tolist()
             == np.eye(3).tolist()
         )
+
+
+class TestSparseByteOrder:
+    def test_big_endian_scipy_data(self, tmp_path):
+        """'>f8' CSR data matched no binding (CodeRabbit on #304); the
+        caller's matrix keeps its byte order."""
+        sp = pytest.importorskip("scipy.sparse")
+        S = sp.random(5, 5, density=0.4, format="csr", random_state=3)
+        S.data = S.data.astype(">f8")
+        for fn in ("spy", "spy_magnitude", "spy_density"):
+            getattr(mtl5.io, fn)(S, tmp_path / f"{fn}.png")
+        mtl5.io.mm_write_sparse(tmp_path / "s.mtx", S)
+        assert S.data.dtype == np.dtype(">f8")
+        back = mtl5.sparse.to_scipy(mtl5.io.mm_read(tmp_path / "s.mtx"))
+        assert abs(back - S.astype(np.float64)).max() == 0
+        assert mtl5.sparse.from_scipy(S).dtype == "f64"

@@ -258,7 +258,12 @@ def from_scipy(sp_matrix):
     if not _sp.issparse(sp_matrix):
         raise TypeError(f"Expected a scipy sparse matrix, got {type(sp_matrix)}")
     csr = sp_matrix.tocsr()
-    return csr_matrix(csr.data, csr.indices, csr.indptr, csr.shape)
+    data = csr.data
+    # A big-endian ">f8" is float64 by name but matches no binding: convert a
+    # copy, leaving the caller's matrix as it is (CodeRabbit on #304).
+    if not data.dtype.isnative:
+        data = data.astype(data.dtype.newbyteorder("="))
+    return csr_matrix(data, csr.indices, csr.indptr, csr.shape)
 
 
 def to_scipy(mtl5_sparse):

@@ -40,6 +40,7 @@ silently mis-parsing.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import shutil
 import sys
@@ -117,6 +118,11 @@ def _writable(path):
     if _narrow_safe(path):
         yield str(path)
         return
+    # Checked before staging: MTL5 sees only the staged name, and copyfile
+    # onto a directory raises PermissionError on Windows, not open()'s
+    # IsADirectoryError (CodeRabbit on #304).
+    if os.path.isdir(path):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
     with tempfile.TemporaryDirectory(dir=_ascii_tmpdir()) as tmp:
         name = os.path.join(tmp, _staged_name("out", str(path)))
         yield name
