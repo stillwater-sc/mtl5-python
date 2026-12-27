@@ -456,7 +456,8 @@ mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
         // review). Only one row of C is held in int64.
         // Rows of B are read through a pointer when they are contiguous (a
         // C-ordered matrix), which the compiler vectorizes; else through B(p, j).
-        const bool rows_contiguous = n < 2 || &B(0, 1) == &B(0, 0) + 1;
+        // k == 0: B has no row 0 to probe (a bounds-checked build throws).
+        const bool rows_contiguous = k == 0 || n < 2 || &B(0, 1) == &B(0, 0) + 1;
         std::vector<std::int64_t> crow(n);
         for (std::size_t i = 0; i < m; ++i) {
             std::fill(crow.begin(), crow.end(), std::int64_t{0});

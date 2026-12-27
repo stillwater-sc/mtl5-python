@@ -504,6 +504,13 @@ class TestIntegerOpsAccumulateWider:
         out = mtl5.matrix(np.zeros((0, k), dt)) @ mtl5.matrix(np.zeros((k, 0), dt))
         assert out.to_numpy().shape == (0, 0)
 
+    @pytest.mark.parametrize("dt", [np.int32, np.int64])
+    def test_a_zero_inner_dimension_gives_zeros(self, dt):
+        """(2, 0) x (0, 3) takes the fast path with no row of B to read
+        (local CodeRabbit review)."""
+        out = mtl5.matrix(np.zeros((2, 0), dt)) @ mtl5.matrix(np.zeros((0, 3), dt))
+        np.testing.assert_array_equal(out.to_numpy(), np.zeros((2, 3), dt))
+
     def test_int64_matmul_entry_past_int64_raises(self):
         a = np.full((2, 2), 2**32, np.int64)  # entry 2 * 2**64
         m = mtl5.matrix(a)
