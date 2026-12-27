@@ -504,6 +504,28 @@ class TestCoarseSolveIsExact:
             M.vcycle(mtl5.vector(np.zeros(7)), mtl5.vector(np.ones(7)))
 
 
+class TestSweepsFallbackSucceeds:
+    def test_a_singular_coarse_level_with_a_diagonal_still_converges(self):
+        """The other side of the fallback, untested before (#312): a singular
+        coarsest level whose diagonal is nonzero keeps the sweeps, and they
+        work. A is the Neumann Laplacian scaled so that its null vector is the
+        interpolation of the coarse constant, which makes the Galerkin coarse
+        matrix singular: the LU refuses it."""
+        n = 7
+        L = poisson1d(n).toarray()
+        L[0, 0] = L[-1, -1] = 1.0
+        v = np.array([0.5, 1, 1, 1, 1, 1, 0.5])
+        A = L / np.outer(v, v)
+        M = g.multigrid_1d(ms.from_scipy(sp.csr_matrix(A)), n_levels=2)
+        assert M.level_sizes == [7, 3]
+        assert M.coarse_solve == "sweeps"
+        b = A @ np.linspace(-1, 1, n)  # consistent: in A's range
+        x = np.zeros(n)
+        for _ in range(20):
+            x = M.vcycle(mtl5.vector(x), mtl5.vector(b)).to_numpy()
+        assert residual(A, x, b) < 1e-12
+
+
 class TestSizes:
     """Full weighting maps 2 m + 1 fine rows onto m coarse ones (#286)."""
 

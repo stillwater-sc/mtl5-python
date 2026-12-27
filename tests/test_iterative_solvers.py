@@ -228,6 +228,26 @@ class TestEntryValidation:
         _, info = msp.cg(spd_poisson_1d, np.ones(30), rtol=0.0, maxiter=5)
         assert info == 1
 
+    @pytest.mark.parametrize(
+        "solver", ["bicgstab", "bicgstab_ell", "tfqmr", "idr_s", "cgs", "gmres", "bicg", "qmr"]
+    )
+    def test_rtol_zero_keeps_a_finite_solution(self, solver):
+        """rtol=0 runs each solver past machine precision into a breakdown.
+        bicgstab_ell's left x all NaN although it had reached 3.5e-16; x is
+        now the last iterate whose residual was finite (#312)."""
+        rng = np.random.default_rng(0)
+        A = scipy_sparse.csr_matrix(rng.standard_normal((6, 6)) + 6 * np.eye(6))
+        x, info = msp.iterative_solve(A, np.ones(6), solver=solver, rtol=0.0, maxiter=200)
+        assert np.isfinite(x).all(), (solver, info)
+        assert np.linalg.norm(A @ x - 1) < 1e-13, (solver, info)
+
+    @pytest.mark.parametrize("arg", ["maxiter", "restart", "ell", "s"])
+    def test_past_int_max_is_refused(self, spd_poisson_1d, arg):
+        """The C++ side takes int: 2**31 gave nanobind's overload dump (#312)."""
+        solver = {"restart": "gmres", "ell": "bicgstab_ell", "s": "idr_s"}.get(arg, "cg")
+        with pytest.raises(ValueError, match=rf"{arg} must be at most 2\*\*31 - 1"):
+            msp.iterative_solve(spd_poisson_1d, np.ones(30), solver=solver, **{arg: 2**31})
+
     @pytest.mark.parametrize("maxiter", [-1, -5])
     def test_negative_maxiter_is_refused(self, spd_poisson_1d, maxiter):
         with pytest.raises(ValueError, match="maxiter"):
@@ -341,6 +361,16 @@ class TestPreconditionerOutlivesItsMatrix:
 
         M = build()
         gc.collect()
+        # Reuse the freed memory with other values, so a dangling reference
+        # reads them, not a copy of the same matrix that happened to survive
+        # (#312: rebuilding the same 30x30 values could not tell).
+        decoys = [msp.from_scipy(spd_poisson_1d * (7.0 + k)) for k in range(8)]
         x, info = msp.cg(spd_poisson_1d, np.ones(30), M=M)
         assert info == 0
         npt.assert_allclose(spd_poisson_1d @ x, np.ones(30), rtol=1e-8)
+        ref = getattr(msp, factory)(
+            msp.from_scipy(spd_poisson_1d), *((5,) if factory == "block_diagonal" else ())
+        )
+        r = np.linspace(1, 2, 30)
+        npt.assert_array_equal(M.solve(r).to_numpy(), ref.solve(r).to_numpy())
+        del decoys

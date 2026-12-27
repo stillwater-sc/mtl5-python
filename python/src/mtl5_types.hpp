@@ -153,6 +153,18 @@ template <typename T> inline constexpr bool is_complex_v = is_complex<T>::value;
 template <typename T>
 inline constexpr bool uses_view_wrapper_v = std::is_arithmetic_v<T> || is_complex_v<T>;
 
+/// An int64 in T without the rounding through double that Universal's integer
+/// constructors do: dd_cascade(long long) stores double(v), so 2**53 + 1 lost
+/// its 1 (#312). v is split into its low 32 bits and the rest, a multiple of
+/// 2^32; each is exact in double, and their sum in T rounds once. For the types
+/// wider than double (the cascades, posit64), where it matters.
+template <typename T>
+T exact_from_int64(std::int64_t v) {
+    const std::int64_t low = v & 0xffffffff;   // in [0, 2^32)
+    const std::int64_t high = v - low;         // cannot overflow: low >= 0
+    return T(static_cast<double>(high)) + T(static_cast<double>(low));
+}
+
 // ---------------------------------------------------------------------------
 // Human-readable suffix for Python class names and dtype strings
 // ---------------------------------------------------------------------------

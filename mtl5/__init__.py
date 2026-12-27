@@ -612,6 +612,8 @@ def _refusing_narrowing(fn, *names, ndarray_result=False):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        args = tuple(_from_dlpack(a) for a in args)
+        kwargs = {k: _from_dlpack(v) for k, v in kwargs.items()}
         for a in args:
             if isinstance(a, ndarray):
                 break
@@ -643,6 +645,31 @@ solve = _refusing_narrowing(solve, "A", "b", ndarray_result=True)
 inv = _refusing_narrowing(inv, "A")
 lu = _refusing_narrowing(lu, "A")
 matmul = _refusing_narrowing(matmul, "A", "B")
+
+
+_NOT_FOREIGN = frozenset(("numpy", "mtl5._core", "builtins"))
+
+
+def _from_dlpack(a):
+    """A CPU array of another framework (a PyTorch tensor, a JAX array) as a
+    zero-copy NumPy array, so it takes the NumPy routing and its messages
+    (#312): a float64 tensor b for a float32 factor was converted silently,
+    and a torch int16 dot gave nanobind's overload dump. A NumPy array, an
+    MTL5 container, or anything DLPack cannot export (a GPU tensor, one that
+    requires grad) is returned as it is."""
+    t = type(a)
+    # Type checks first, cheapest first: this runs on every operand of every
+    # call, MTL5 containers included, whose per-call cost is guarded.
+    if t.__module__ in _NOT_FOREIGN or not hasattr(t, "__dlpack__"):
+        return a
+    import numpy as _np
+
+    if isinstance(a, _np.ndarray):
+        return a
+    try:
+        return _np.from_dlpack(a)
+    except (TypeError, ValueError, RuntimeError, BufferError):
+        return a
 
 
 def _contiguous_floats(fn, *names):
@@ -685,17 +712,22 @@ def _contiguous_floats(fn, *names):
             a, b = vals[0], vals[1]
             if isinstance(a, ndarray) and isinstance(b, ndarray) and a.dtype != b.dtype:
                 kinds = {a.dtype.kind, b.dtype.kind}
+                # copy=False: the operand already of the target type is not
+                # copied, which doubled a 1e7-element dot's time (#312).
                 if kinds == {"i"}:
-                    vals[0], vals[1] = a.astype(_np.int64), b.astype(_np.int64)
+                    vals[0] = a.astype(_np.int64, copy=False)
+                    vals[1] = b.astype(_np.int64, copy=False)
                 elif "i" in kinds:
                     t = _np.result_type(a.dtype, b.dtype)
-                    vals[0], vals[1] = a.astype(t), b.astype(t)
+                    vals[0], vals[1] = a.astype(t, copy=False), b.astype(t, copy=False)
         return vals
 
     ndarray = _np.ndarray
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        args = tuple(_from_dlpack(a) for a in args)
+        kwargs = {k: _from_dlpack(v) for k, v in kwargs.items()}
         for a in args:
             if isinstance(a, ndarray):
                 break
@@ -709,6 +741,24 @@ def _contiguous_floats(fn, *names):
     return wrapper
 
 
+def _exact_int64_convert(fn):
+    """convert, with a non-contiguous int64 array made contiguous: only a
+    C-contiguous one matches the exact int64 overload, so a strided one was
+    rounded through float64 into the cascades and posit64 (#312)."""
+    import functools
+
+    import numpy as _np
+
+    @functools.wraps(fn)
+    def wrapper(a, dtype):
+        if isinstance(a, _np.ndarray) and a.dtype == _np.int64:
+            a = _np.ascontiguousarray(a)
+        return fn(a, dtype)
+
+    return wrapper
+
+
+convert = _exact_int64_convert(convert)
 norm = _contiguous_floats(norm, "x")
 dot = _contiguous_floats(dot, "a", "b")
 
@@ -729,6 +779,7 @@ def _factor_solve(cls, dtype_name, wrap=False):
 
     @functools.wraps(core)
     def solve(self, b):
+        b = _from_dlpack(b)
         if isinstance(b, _np.ndarray):
             if b.dtype.name != dtype_name:
                 raise TypeError(
@@ -769,6 +820,10 @@ def det(A):
     the row interchanges."""
     A = _wrap_complex(_dense_array("det", A))
     if getattr(A, "dtype", None) in _COMPLEX_SUFFIXES:
+        if not hasattr(A, "shape"):
+            # A 1-D complex array wraps to a vector: refuse it as the real
+            # overloads do, not with AttributeError on A.shape (#312).
+            raise TypeError(f"det: A must be a 2-D matrix, got a {type(A).__name__}")
         # MTL5 binds det for float32/float64 only (#302).
         import numpy as _np
 
@@ -778,8 +833,12 @@ def det(A):
             return complex(1.0)
         try:
             f = lu(A)
-        except RuntimeError:  # a zero pivot, or a NaN, which _det gives as NaN
-            return complex("nan+nanj") if _np.isnan(A.to_numpy()).any() else complex(0.0)
+        except RuntimeError:
+            # A zero pivot, or a NaN one. A NaN pivot also comes from an inf
+            # input, inf - inf in the elimination: [[inf, 1], [inf, 1]] gave 0j
+            # where real det and NumPy give NaN (#312). So any non-finite entry
+            # gives NaN, as _det does; only a finite A is singular.
+            return complex(0.0) if _np.isfinite(A.to_numpy()).all() else complex("nan+nanj")
         swaps = int(_np.count_nonzero(f.pivots != _np.arange(len(f.pivots))))
         return _scaled_product(_np.diagonal(f.U.to_numpy()), negate=swaps % 2 == 1)
     return _det(A)
@@ -945,14 +1004,18 @@ def _ieee(a):
 
 
 def _float_dtype(a):
-    """The floating dtype of an ndarray or a native float container, else None."""
+    """The floating dtype of an ndarray or a native float vector or matrix, else None."""
     import numpy as _np
 
     if isinstance(a, _np.ndarray):
         return a.dtype if a.dtype.kind == "f" else None
+    # The matrices too: solve(mtl5.matrix(A), b) with an ndarray b gave
+    # nanobind's overload dump, even of one dtype (#312).
     return {
         "DenseVector_f32": _np.dtype(_np.float32),
         "DenseVector_f64": _np.dtype(_np.float64),
+        "DenseMatrix_f32": _np.dtype(_np.float32),
+        "DenseMatrix_f64": _np.dtype(_np.float64),
     }.get(type(a).__name__)
 
 
@@ -1142,12 +1205,20 @@ generators = _Generators()
 
 
 def _range_fn(fn, name):
+    # A type wider than float64 has its own evaluation (#312), as the wide
+    # rational generators do: linspace(0, 1, 4, dtype="qd_cascade")[1] was 1/3
+    # rounded to float64.
     def wrapper(*args, dtype: str = "f64", **kwargs):
+        if dtype in _WIDE_DTYPES:
+            return getattr(_core, f"_{name}_{dtype}")(*args, **kwargs)
         return _retype(fn(*args, **kwargs), dtype)
 
     wrapper.__name__ = name
     wrapper.__doc__ = (fn.__doc__ or "") + (
-        "\n\nGenerated in float64; pass dtype= for another element type."
+        "\n\nGenerated in float64; pass dtype= for another element type (see "
+        "mtl5.dtypes()). For a type no wider than float64 the float64 values are "
+        "rounded to it; for one wider (" + ", ".join(_WIDE_DTYPES) + ") each value "
+        "is evaluated in that type, so it keeps the type's digits."
     )
     return wrapper
 

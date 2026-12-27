@@ -310,13 +310,32 @@ public:
         return fits;
     }
 
-    /// The sum, rounded to double: once when it fits in int64, else within
-    /// about an ulp (hi * 2^64 + lo, two roundings).
+    /// The sum, rounded to double once (round to nearest, ties to even). The
+    /// 128-bit magnitude is cut to its top 64 bits with a sticky bit for the
+    /// rest: those 64 bits hold at least 11 below double's 53, so the one
+    /// rounding of that uint64 to double is the correct rounding of the whole
+    /// sum. hi * 2^64 + lo rounded twice, 1 ulp off in about 1 of 300 sums
+    /// past int64 (#312).
     double to_double() const {
         std::int64_t v;
         if (to_int64(v)) return static_cast<double>(v);
-        return std::ldexp(static_cast<double>(static_cast<std::int64_t>(hi_)), 64) +
-               static_cast<double>(lo_);
+        const bool negative = (hi_ >> 63) != 0;
+        std::uint64_t lo = lo_, hi = hi_;
+        if (negative) {  // magnitude of the two's complement value
+            lo = ~lo + 1;
+            hi = ~hi + (lo == 0 ? 1 : 0);
+        }
+        // With hi == 0 the magnitude is in [2^63, 2^64): one uint64 rounding.
+        int shift = 0;
+        std::uint64_t top = lo;
+        if (hi != 0) {
+            shift = 64 - std::countl_zero(hi);   // bits of hi in use, 1..64
+            top = shift == 64 ? hi : (hi << (64 - shift)) | (lo >> shift);
+            const std::uint64_t rest = shift == 64 ? lo : (lo << (64 - shift));
+            if (rest != 0) top |= 1;              // sticky
+        }
+        const double mag = std::ldexp(static_cast<double>(top), shift);
+        return negative ? -mag : mag;
     }
 
 private:
@@ -341,10 +360,43 @@ private:
     std::int64_t wraps_ = 0;  // net wraps past +2^127 (+1) or below -2^127 (-1)
 };
 
-/// The exact dot product of n integers, as a double.
+/// Magnitude of an integer as uint64, safe for INT64_MIN.
+template <typename T>
+    requires std::is_integral_v<T>
+std::uint64_t int_magnitude(T x) {
+    const auto v = static_cast<std::int64_t>(x);
+    return v < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(v) : static_cast<std::uint64_t>(v);
+}
+
+template <typename T>
+    requires std::is_integral_v<T>
+std::uint64_t max_magnitude(const T* p, std::size_t n) {
+    std::uint64_t m = 0;
+    for (std::size_t i = 0; i < n; ++i) m = std::max(m, int_magnitude(p[i]));
+    return m;
+}
+
+/// True when k products, each at most ma * mb in magnitude, and every partial
+/// sum of them fit int64: then a plain int64 loop is exact and the 128-bit
+/// accumulator is not needed (#312). Bounded below 2^62 in double, a factor of
+/// 2 of headroom that covers the bound's own rounding.
+inline bool int64_sum_is_exact(std::uint64_t ma, std::uint64_t mb, std::size_t k) {
+    return static_cast<double>(ma) * static_cast<double>(mb) * static_cast<double>(k) <
+           0x1p62;
+}
+
+/// The exact dot product of n integers, as a double, rounded once. When the
+/// magnitude bound allows, the sum runs in plain int64 (as fast as NumPy's);
+/// otherwise in the 128-bit ExactIntSum.
 template <typename T>
     requires std::is_integral_v<T>
 double exact_int_dot(const T* a, const T* b, std::size_t n) {
+    if (int64_sum_is_exact(max_magnitude(a, n), max_magnitude(b, n), n)) {
+        std::int64_t acc = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            acc += static_cast<std::int64_t>(a[i]) * static_cast<std::int64_t>(b[i]);
+        return static_cast<double>(acc);
+    }
     ExactIntSum s;
     for (std::size_t i = 0; i < n; ++i)
         s.add_product(static_cast<std::int64_t>(a[i]), static_cast<std::int64_t>(b[i]));
@@ -367,17 +419,59 @@ double int_norm(const T* x, std::size_t n, int ord) {
     return ord == 2 ? std::sqrt(acc) : acc;
 }
 
+[[noreturn]] inline void throw_matmul_entry_overflow(const char* suffix) {
+    throw std::overflow_error(
+        std::string("matmul: an entry of the product does not fit in ") + suffix +
+        "; cast the operands to a wider type first");
+}
+
 /// C = A B for integer matrices, each entry summed exactly; an entry that does
 /// not fit T raises OverflowError rather than wrapping.
+///
+/// When max|A| * max|B| * k bounds every partial sum below 2^62, the whole
+/// product runs in plain int64 in i-k-j order, which the compiler vectorizes:
+/// about NumPy's speed, where the 128-bit accumulator per product was about
+/// 20x slower (#312). Otherwise each entry takes the 128-bit ExactIntSum.
 template <typename T>
     requires std::is_integral_v<T>
 mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
                                       const mtl::mat::dense2D<T>& B) {
     const std::size_t m = A.num_rows(), k = A.num_cols(), n = B.num_cols();
     mtl::mat::dense2D<T> C(m, n);
-    // An empty product needs no column buffer: k can be huge in a (0, k) x
-    // (k, 0) product of zero-size operands.
+    // An empty product needs no buffer: k can be huge in a (0, k) x (k, 0)
+    // product of zero-size operands.
     if (m == 0 || n == 0) return C;
+    constexpr auto lo = static_cast<std::int64_t>(std::numeric_limits<T>::min());
+    constexpr auto hi = static_cast<std::int64_t>(std::numeric_limits<T>::max());
+
+    std::uint64_t ma = 0, mb = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t p = 0; p < k; ++p) ma = std::max(ma, int_magnitude(A(i, p)));
+    for (std::size_t p = 0; p < k; ++p)
+        for (std::size_t j = 0; j < n; ++j) mb = std::max(mb, int_magnitude(B(p, j)));
+
+    if (int64_sum_is_exact(ma, mb, k)) {
+        // B widened to int64 once, row-major, so the inner loop is a plain
+        // int64 multiply-add over contiguous rows.
+        std::vector<std::int64_t> Bw(k * n), crow(n);
+        for (std::size_t p = 0; p < k; ++p)
+            for (std::size_t j = 0; j < n; ++j) Bw[p * n + j] = static_cast<std::int64_t>(B(p, j));
+        for (std::size_t i = 0; i < m; ++i) {
+            std::fill(crow.begin(), crow.end(), std::int64_t{0});
+            for (std::size_t p = 0; p < k; ++p) {
+                const auto a = static_cast<std::int64_t>(A(i, p));
+                if (a == 0) continue;
+                const std::int64_t* b = Bw.data() + p * n;
+                for (std::size_t j = 0; j < n; ++j) crow[j] += a * b[j];
+            }
+            for (std::size_t j = 0; j < n; ++j) {
+                if (crow[j] < lo || crow[j] > hi) throw_matmul_entry_overflow(type_suffix<T>());
+                C(i, j) = static_cast<T>(crow[j]);
+            }
+        }
+        return C;
+    }
+
     std::vector<T> col(k);
     for (std::size_t j = 0; j < n; ++j) {
         for (std::size_t p = 0; p < k; ++p) col[p] = B(p, j);
@@ -387,12 +481,8 @@ mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
                 s.add_product(static_cast<std::int64_t>(A(i, p)),
                               static_cast<std::int64_t>(col[p]));
             std::int64_t v;
-            if (s.overflowed() || !s.to_int64(v) ||
-                v < static_cast<std::int64_t>(std::numeric_limits<T>::min()) ||
-                v > static_cast<std::int64_t>(std::numeric_limits<T>::max()))
-                throw std::overflow_error(
-                    std::string("matmul: an entry of the product does not fit in ") +
-                    type_suffix<T>() + "; cast the operands to a wider type first");
+            if (s.overflowed() || !s.to_int64(v) || v < lo || v > hi)
+                throw_matmul_entry_overflow(type_suffix<T>());
             C(i, j) = static_cast<T>(v);
         }
     }
@@ -930,7 +1020,7 @@ void register_native_dense_ops(nb::module_& m) {
                 mtl::lu_solve(self.LU, self.pivot, x, b);
             }
             return VV(std::move(x));
-        }, "b"_a)
+        }, nb::arg("b").noconvert())   // a b of another dtype is refused (#312)
         .def_prop_ro("n", [](const LUF& self) { return self.n; })
         .def_prop_ro("L", [](const LUF& self) {
             return MV(lower_factor(self.LU, true));
@@ -995,7 +1085,7 @@ void register_native_dense_ops(nb::module_& m) {
                 mtl::cholesky_solve(self.L, x, b);
             }
             return VV(std::move(x));
-        }, "b"_a)
+        }, nb::arg("b").noconvert())   // a b of another dtype is refused (#312)
         .def_prop_ro("n", [](const CF& self) { return self.n; })
         .def_prop_ro("L", [](const CF& self) {
             return MV(lower_factor(self.L, false));
@@ -1093,6 +1183,13 @@ template <typename T>
 constexpr bool wider_than_double_v =
     std::numeric_limits<T>::digits > std::numeric_limits<double>::digits;
 
+/// The types that have a universal_dtypes NumPy dtype, and so a to_universal()
+/// method (_universal_interop.SUPPORTED): every Universal type bound here but
+/// fp8 and cfloat32 (#312).
+template <typename T>
+constexpr bool has_universal_dtype_v =
+    !std::is_same_v<T, fp8> && !std::is_same_v<T, cfloat32>;
+
 template <typename T>
 std::string universal_doc(const char* kind) {
     std::string d = std::string("A dense ") + kind + " of " + type_suffix<T>() +
@@ -1101,8 +1198,11 @@ std::string universal_doc(const char* kind) {
     if constexpr (wider_than_double_v<T>)
         d += ", which keep only float64's 53 bits of this type's " +
              std::to_string(std::numeric_limits<T>::digits) + " bits";
-    d += ". copy() duplicates it bit for bit, and mtl5.to_universal() gives a "
-         "bit-exact universal_dtypes array.";
+    d += ". copy() duplicates it bit for bit";
+    if constexpr (has_universal_dtype_v<T>)
+        d += ", and its to_universal() method gives a bit-exact universal_dtypes "
+             "array (with universal_dtypes installed)";
+    d += ".";
     return d;
 }
 
@@ -1111,7 +1211,9 @@ std::string universal_to_numpy_doc() {
     std::string d = "Return a NumPy float64 array: each value is rounded to float64";
     if constexpr (wider_than_double_v<T>)
         d += ", which drops the digits of this type beyond float64's 53 bits";
-    d += ". For the encodings themselves, bit for bit, use mtl5.to_universal().";
+    if constexpr (has_universal_dtype_v<T>)
+        d += ". For the encodings themselves, bit for bit, use to_universal()";
+    d += ".";
     return d;
 }
 

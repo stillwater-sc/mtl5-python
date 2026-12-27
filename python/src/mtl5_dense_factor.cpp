@@ -212,12 +212,15 @@ void register_qr(nb::module_& m) {
             }
             return wrap_vector<T>(std::move(x));
         }, "b"_a,
-           "Least-squares solution of min ||A x - b||_2. An exact zero on R's "
+           ("Least-squares solution of min ||A x - b||_2. An exact zero on R's "
            "diagonal raises ValueError. QR does not pivot columns, so it does not "
            "detect a numerically rank-deficient A: ones((3, 2)) has R[1, 1] = "
            "1.6e-16 and solves to [1.3e-16, 1.0], a least-squares solution but "
-           "not the minimum-norm [0.5, 0.5]; mtl5.svd gives that one. b is an "
-           "MTL5 vector or a NumPy array of the factor's dtype.")
+           "not the minimum-norm [0.5, 0.5]; mtl5.svd gives that one. " +
+           std::string(uses_view_wrapper_v<T>
+                           ? "b is a 1-D MTL5 vector or NumPy array of the factor's dtype."
+                           : "b is a 1-D MTL5 vector of the factor's dtype; NumPy has no "
+                             "dtype for it, so convert b first with mtl5.convert().")).c_str())
         .def("__repr__", [name](const Wrap& s) {
             return "mtl5." + name + "(shape=(" + std::to_string(s.nrows) + ", " +
                    std::to_string(s.ncols) + "))";

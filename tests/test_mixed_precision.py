@@ -1269,3 +1269,90 @@ class TestUniversalNormOrd:
         """3, 4 and 5 are exact in each of these (lns16 rounds 3 to 3.002)."""
         v = mtl5.convert(np.array([3.0, 4.0]), name)
         assert mtl5.mixed.norm(v, 2) == 5.0
+
+
+class TestInt64IntoWideTypes:
+    """int64 into a cascade went through float64, and Universal's
+    cascade(long long) rounds through double too: 2**53 + 1 lost its 1 (#312).
+    test_same_as_through_float64 above compares to_numpy() values, which are
+    rounded to float64 either way; the limbs show the difference."""
+
+    @staticmethod
+    def _limb_sums(obj):
+        from fractions import Fraction
+
+        pytest.importorskip("universal_dtypes")
+        u = obj.to_universal()
+        flat = np.frombuffer(u.tobytes(), np.float64).reshape(u.size, -1)
+        return [sum(Fraction(float(x)) for x in row) for row in flat]
+
+    VALUES = [2**53 + 1, -(2**53) - 1, np.iinfo(np.int64).max, np.iinfo(np.int64).min, 7, 0]
+
+    @pytest.mark.parametrize("dt", ["dd_cascade", "td_cascade", "qd_cascade"])
+    def test_vector_is_exact(self, dt):
+        v = mtl5.convert(np.array(self.VALUES, np.int64), dt)
+        assert v.dtype == dt
+        assert self._limb_sums(v) == [int(x) for x in self.VALUES]
+
+    @pytest.mark.parametrize("dt", ["dd_cascade", "qd_cascade"])
+    def test_matrix_is_exact(self, dt):
+        a = np.array(self.VALUES, np.int64).reshape(2, 3)
+        assert self._limb_sums(mtl5.convert(a, dt)) == [int(x) for x in self.VALUES]
+
+    def test_a_strided_array_is_exact(self):
+        a = np.array([2**53 + 1, 0, 2**53 + 3, 0], np.int64)[::2]
+        assert self._limb_sums(mtl5.convert(a, "dd_cascade")) == [2**53 + 1, 2**53 + 3]
+
+    @pytest.mark.parametrize("dt", ["posit32", "fp16", "f32", "lns32"])
+    def test_other_types_still_go_through_float64(self, dt):
+        a = np.array([2**53 + 1, -5, 3], np.int64)
+        np.testing.assert_array_equal(
+            mtl5.convert(a, dt).to_numpy(), mtl5.convert(a.astype(np.float64), dt).to_numpy()
+        )
+
+    def test_a_float_array_does_not_take_the_int64_overload(self):
+        v = mtl5.convert(np.array([0.5, 1.25]), "dd_cascade")
+        np.testing.assert_array_equal(v.to_numpy(), [0.5, 1.25])
+
+
+class TestUniversalDocstrings:
+    """They named mtl5.to_universal(), which does not exist, and promised it
+    for fp8 and cfloat32, which have no to_universal (#312)."""
+
+    def _classes(self):
+        for name in dir(mtl5):
+            if name.startswith(("DenseVector_", "DenseMatrix_")):
+                cls = getattr(mtl5, name)
+                suffix = name.split("_", 1)[1]
+                if suffix in mtl5.dtypes() and suffix not in ("f32", "f64"):
+                    yield suffix, cls
+
+    def test_each_names_only_what_it_has(self):
+        seen = 0
+        for suffix, cls in self._classes():
+            seen += 1
+            docs = cls.__doc__ + cls.to_numpy.__doc__
+            assert "mtl5.to_universal" not in docs, suffix
+            has = suffix in mtl5._universal_interop.SUPPORTED
+            assert ("to_universal" in docs) == has, suffix
+            if has:
+                pytest.importorskip("universal_dtypes")
+                assert hasattr(cls, "to_universal"), suffix
+        assert seen >= 2 * 16
+
+    @pytest.mark.parametrize("suffix", ["dd_cascade", "qd_cascade", "posit64"])
+    def test_wide_types_say_what_float64_drops(self, suffix):
+        import re
+
+        doc = getattr(mtl5, f"DenseVector_{suffix}").__doc__
+        assert "53 bits" in doc, doc
+        width = int(re.search(r"of this type's (\d+) bits", doc).group(1))
+        assert width > 53
+
+    def test_a_narrow_type_says_nothing_of_53_bits(self):
+        assert "53 bits" not in mtl5.DenseVector_posit32.__doc__
+
+    def test_qr_solve_says_which_b_it_takes(self):
+        assert "NumPy array of the factor's dtype" in mtl5.qr(np.eye(2)).solve.__doc__
+        f = mtl5.qr(mtl5.convert(np.eye(2), "posit32"))
+        assert "convert b first" in f.solve.__doc__

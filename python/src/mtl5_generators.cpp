@@ -127,24 +127,72 @@ void register_wide_rational_generators(nb::module_& g) {
 /// (#299). MTL5's start * ratio^t is kept where the ratio is normal, so those
 /// results are unchanged; otherwise each value is interpolated in log space,
 /// as NumPy does. The endpoints are pinned. MTL5's checks run first.
-mtl::vec::dense_vector<double> safe_geomspace(double start, double stop, std::size_t steps,
-                                              bool endpoint) {
+///
+/// Templated on the element type for dtype= of a type wider than double
+/// (#312), where the arithmetic runs in T; the endpoints are doubles either way.
+template <typename T>
+mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t steps,
+                                         bool endpoint) {
     if (!std::isfinite(start) || !std::isfinite(stop))
         throw std::invalid_argument("geomspace: endpoints must be finite");
     const double ratio = stop / start;
     if (std::isnormal(ratio) || steps < 2)
-        return gen::geomspace<double>(start, stop, steps, endpoint);
-    // MTL5's checks (sign, zero, NaN) and the sized result; its values,
-    // inf here, are all replaced below.
-    auto v = gen::geomspace<double>(start, stop, steps, endpoint);
-    const double sign = start < 0 ? -1.0 : 1.0;
-    const double la = std::log(std::fabs(start)), lb = std::log(std::fabs(stop));
-    const double divisor = static_cast<double>(endpoint ? steps - 1 : steps);
+        return gen::geomspace<T>(T(start), T(stop), steps, endpoint);
+    // MTL5's checks, in its words; its start * ratio^t is not formed here.
+    if (start == 0.0 || stop == 0.0)
+        throw std::invalid_argument("geomspace: endpoints must be nonzero");
+    if ((start < 0.0) != (stop < 0.0))
+        throw std::invalid_argument("geomspace: endpoints must have the same sign");
+    using std::exp;
+    using std::log;
+    mtl::vec::dense_vector<T> v(steps);
+    const T sign = start < 0 ? T(-1.0) : T(1.0);
+    const T la = log(T(std::fabs(start))), lb = log(T(std::fabs(stop)));
+    const T divisor = T(static_cast<double>(endpoint ? steps - 1 : steps));
     for (std::size_t i = 0; i < steps; ++i)
-        v[i] = sign * std::exp(la + (lb - la) * (static_cast<double>(i) / divisor));
-    v[0] = start;
-    if (endpoint) v[steps - 1] = stop;
+        v[i] = sign * exp(la + (lb - la) * (T(static_cast<double>(i)) / divisor));
+    v[0] = T(start);
+    if (endpoint) v[steps - 1] = T(stop);
     return v;
+}
+
+/// arange, linspace, logspace and geomspace evaluated in T, for dtype= of a
+/// type wider than float64 (#312): linspace(0, 1, 4, dtype="qd_cascade")[1]
+/// was 1/3 rounded to float64, [0.333..., 0, 0, 0]. Private, picked by
+/// mtl5/__init__.py as the wide rational generators are.
+template <typename T>
+void register_wide_range_generators(nb::module_& m) {
+    const std::string sfx = type_suffix<T>();
+    m.def(("_arange_" + sfx).c_str(), [](std::int64_t start, std::int64_t stop, std::int64_t step) {
+        if (step == 0) throw std::invalid_argument("arange: step must be nonzero");
+        nogil guard;
+        // MTL5's count and sequence, each integer converted exactly.
+        const std::size_t n = gen::arange<double>(start, stop, step).size();
+        mtl::vec::dense_vector<T> v(n);
+        std::int64_t sample = start;
+        for (std::size_t i = 0; i < n; ++i) {
+            v[i] = exact_from_int64<T>(sample);
+            if (i + 1 < n) sample += step;
+        }
+        return v;
+    }, "start"_a, "stop"_a, "step"_a = 1);
+    m.def(("_linspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                           bool endpoint) {
+        nogil guard;
+        return gen::linspace<T>(T(start), T(stop), steps, endpoint);
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true);
+    m.def(("_logspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                           bool endpoint, double base) {
+        nogil guard;
+        return gen::logspace<T>(T(start), T(stop), steps, endpoint, T(base));
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true, "base"_a = 10.0);
+    m.def(("_geomspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                            bool endpoint) {
+        if (start == 0.0 || stop == 0.0)
+            throw std::invalid_argument("geomspace: endpoints must be nonzero");
+        nogil guard;
+        return safe_geomspace<T>(start, stop, steps, endpoint);
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true);
 }
 
 MatrixView<double> wrap(mtl::mat::dense2D<double>&& m) {
@@ -167,6 +215,10 @@ void register_generators(nb::module_& m) {
     register_wide_rational_generators<td_cascade>(g);
     register_wide_rational_generators<qd_cascade>(g);
     register_wide_rational_generators<posit64>(g);
+    register_wide_range_generators<dd_cascade>(m);
+    register_wide_range_generators<td_cascade>(m);
+    register_wide_range_generators<qd_cascade>(m);
+    register_wide_range_generators<posit64>(m);
 
     // ----- square, size only -------------------------------------------------
     g.def("clement", [](std::size_t n) {
@@ -517,7 +569,7 @@ void register_generators(nb::module_& m) {
     m.def("geomspace", [](double start, double stop, std::size_t steps, bool endpoint) {
         if (start == 0.0 || stop == 0.0)
             throw std::invalid_argument("geomspace: endpoints must be nonzero");
-        nogil guard; return wrapv(safe_geomspace(start, stop, steps, endpoint));
+        nogil guard; return wrapv(safe_geomspace<double>(start, stop, steps, endpoint));
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true,
        "Geometric progression between the endpoints themselves — note this is a "
        "true geometric progression, not logspace's exponents");

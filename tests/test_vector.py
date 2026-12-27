@@ -405,6 +405,61 @@ class TestIntegerOpsAccumulateWider:
         exact = 3037000499**2 + 49
         assert mtl5.dot(a, a) == float(exact)
 
+    def test_int64_dot_reaches_the_128_bit_sum(self):
+        """Every other test's sum fits int64; this one is 2**125 (#312)."""
+        x = np.array([2**62, 2**62], np.int64)
+        assert mtl5.dot(x, x) == 2.0**125
+
+    def test_int64_dot_past_int64_rounds_once(self):
+        """hi * 2**64 + lo rounded twice gave ...443e+36, 1 ulp low (#312)."""
+        a = np.array([6185790146177360691, -6034810765211066763], np.int64)
+        b = np.array([781024633590528536, -169538841724490174], np.int64)
+        exact = 6185790146177360691 * 781024633590528536 + 6034810765211066763 * 169538841724490174
+        assert mtl5.dot(a, b) == float(exact) == 5.854389309546444e36
+
+    def test_int64_dot_rounds_once_in_a_fuzz(self):
+        """float(int) rounds Python's exact integer once, to nearest even."""
+        rng = np.random.default_rng(12)
+        info = np.iinfo(np.int64)
+        for _ in range(3000):
+            n = int(rng.integers(1, 5))
+            a = rng.integers(info.min, info.max, n, dtype=np.int64, endpoint=True)
+            b = rng.integers(info.min, info.max, n, dtype=np.int64, endpoint=True)
+            exact = sum(int(x) * int(y) for x, y in zip(a, b, strict=True))
+            if abs(exact) < 2**127:
+                assert mtl5.dot(a, b) == float(exact), (a, b)
+
+    @pytest.mark.parametrize("dt", [np.int32, np.int64])
+    def test_fast_and_exact_paths_agree(self, dt):
+        """Below the magnitude bound the sums run in plain int64, above it in
+        the 128-bit sum (#312). Both give NumPy's exact result where it fits."""
+        rng = np.random.default_rng(3)
+        info = np.iinfo(dt)
+        for hi in (100, 2**15, int(info.max)):
+            a = rng.integers(-hi, hi, (7, 9), dtype=dt, endpoint=True)
+            b = rng.integers(-hi, hi, (9, 5), dtype=dt, endpoint=True)
+            exact = [
+                [sum(int(a[i, p]) * int(b[p, j]) for p in range(9)) for j in range(5)]
+                for i in range(7)
+            ]
+            fits = all(info.min <= v <= info.max for row in exact for v in row)
+            if fits:
+                got = (mtl5.matrix(a) @ mtl5.matrix(b)).to_numpy()
+                assert got.tolist() == exact
+            else:
+                with pytest.raises(OverflowError):
+                    mtl5.matrix(a) @ mtl5.matrix(b)
+            exact_dot = sum(int(u) * int(v) for u, v in zip(a[0], a[1], strict=True))
+            assert mtl5.dot(a[0], a[1]) == float(exact_dot)
+
+    def test_int32_matvec(self):
+        a = np.full((2, 3), 20000, np.int32)
+        x = np.array([20000, 20000, -20000], np.int32)
+        np.testing.assert_array_equal((mtl5.matrix(a) @ mtl5.vector(x)).to_numpy(), a @ x)
+        big = np.full(3, 50000, np.int32)  # 7.5e9 does not fit int32
+        with pytest.raises(OverflowError, match="does not fit in i32"):
+            mtl5.matrix(np.full((2, 3), 50000, np.int32)) @ mtl5.vector(big)
+
     def test_int64_dot_beyond_128_bits_raises(self):
         x = np.full(4, np.iinfo(np.int64).min, np.int64)  # 4 * 2**126 = 2**128
         with pytest.raises(OverflowError, match="128 bits"):
@@ -466,21 +521,32 @@ class TestNdarrayDtypesAreNotConverted:
 
     @pytest.mark.parametrize("dt", [np.int8, np.int16, np.uint8, np.uint16, np.uint32])
     def test_narrow_ints_widen_exactly(self, dt):
-        x = np.array([3, 4, 12], dt)
-        assert mtl5.norm(x) == 13.0
-        assert mtl5.dot(x, x) == 169.0
+        """The sum of squares is odd and past 2**25, so the float32 overload
+        these went to before #303 rounds it (#312: 3, 4, 12 did not)."""
+        top = int(np.iinfo(dt).max)
+        n = 2**25 // top**2 + 2
+        x = np.array([top] * n + [1], dt)
+        exact = n * top**2 + 1
+        assert exact > 2**25 and exact % 2 == 1
+        assert mtl5.dot(x, x) == float(exact)
+        assert mtl5.norm(x) == pytest.approx(np.sqrt(float(exact)), rel=1e-15)
 
     def test_uint8_norm_is_not_float32(self):
         assert mtl5.norm(np.ones(3, np.uint8)) == np.sqrt(3.0)
 
-    def test_float16_goes_to_float32_exactly(self):
+    def test_float16_is_accepted(self):
+        """float16 went to float32 before #303 too, and float16 to float32 is
+        exact, so no value tells the routes apart: this pins that float16 is
+        taken, not refused, and computed in float32 (#312)."""
         x = np.array([0.1, 3.0], np.float16)
         assert mtl5.dot(x, x) == pytest.approx(float(np.dot(x.astype(np.float64), x)), rel=1e-7)
 
     def test_mixed_int_widths(self):
-        a = np.array([3], np.int32)
-        b = np.array([2**40], np.int64)
-        assert mtl5.dot(a, b) == 3.0 * 2**40
+        """3 * (2**24 + 1) is no float32 (#312: 3 * 2**40 was)."""
+        a = np.array([3, 1], np.int32)
+        b = np.array([2**24 + 1, 2**40], np.int64)
+        assert mtl5.dot(a, b) == float(3 * (2**24 + 1) + 2**40)
+        assert mtl5.dot(b, a) == float(3 * (2**24 + 1) + 2**40)
 
     @pytest.mark.parametrize("dt", [np.uint64, np.bool_])
     def test_other_dtypes_are_refused(self, dt):
@@ -504,9 +570,16 @@ class TestNdarrayDtypesAreNotConverted:
         assert mtl5.dot(b, a) == expect
 
     def test_complex_norm_does_not_convert(self):
+        """sqrt(1 + 1e-10) is 1.0 in complex64: only complex128 keeps it
+        (#312: the norm 5 of [3, 4j] is exact in both)."""
         assert mtl5.norm(np.array([3, 4j], np.complex64)) == 5.0
-        assert mtl5.norm(np.array([3, 4j])) == 5.0
+        assert mtl5.norm(np.array([1, 1e-5j])) == pytest.approx(np.sqrt(1 + 1e-10), rel=1e-15)
+        assert mtl5.norm(np.array([1, 1e-5j])) != 1.0
 
     def test_a_noncontiguous_int_array(self):
-        x = np.arange(10, dtype=np.int16)[::3]  # 0, 3, 6, 9
-        assert mtl5.dot(x, x) == 126.0
+        """10 * 32767**2 + 1 is no float32 (#312: 0, 3, 6, 9 were)."""
+        x = np.full(22, 32767, np.int16)
+        x[-2] = 1
+        x = x[::2]  # ten 32767s and a 1
+        assert not x.flags.c_contiguous
+        assert mtl5.dot(x, x) == float(10 * 32767**2 + 1)

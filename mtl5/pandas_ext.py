@@ -65,6 +65,11 @@ if HAS_PANDAS:
         # already refused complex operands (_operand).
         raise TypeError("posit16 is a real type: complex values have no posit16 value")
 
+    # infer_dtype kinds that hold no complex value.
+    _REAL_KINDS = frozenset(
+        ("floating", "integer", "mixed-integer-float", "empty", "boolean", "decimal")
+    )
+
     def _as_float64(values) -> np.ndarray:
         """``values`` as a float64 array, with every pandas missing value as NaN.
         A complex value, in a complex array or an object one, is a TypeError."""
@@ -76,7 +81,16 @@ if HAS_PANDAS:
         if arr.dtype == object:
             # Before the missing-value mask: pandas counts complex(1, nan)
             # as missing, and scalar assignment refuses it.
-            if any(isinstance(v, (complex, np.complexfloating)) for v in arr.ravel()):
+            # infer_dtype is one C pass; the Python loop, which cost 60 ms per
+            # 1e6 values (#312), runs only for the kinds it cannot rule out
+            # (None and pd.NA make an array "mixed"). skipna=False, so a
+            # complex(1, nan) is seen.
+            kind = pd.api.types.infer_dtype(arr.ravel(), skipna=False)
+            if kind == "complex":
+                _refuse_complex()
+            if kind not in _REAL_KINDS and any(
+                isinstance(v, (complex, np.complexfloating)) for v in arr.ravel()
+            ):
                 _refuse_complex()
             mask = pd.isna(arr)
             out = np.full(arr.shape, np.nan)

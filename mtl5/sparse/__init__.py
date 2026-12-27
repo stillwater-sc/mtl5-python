@@ -456,11 +456,16 @@ _SOLVER_DOC = """
     info : int
         0 on convergence, 1 if `maxiter` was reached, and greater than 1 on a
         breakdown: 6 when a residual is not finite, for instance when `b`
-        holds a NaN or an infinity (`x` is then all zeros).
+        holds a NaN or an infinity (`x` is then all zeros). After a breakdown
+        `x` is never left non-finite: it is the last iterate whose tested
+        residual was finite, so an `rtol=0` run that breaks down past machine
+        precision still returns its converged `x` (#312).
     report : SolveReport
         Only with `full_output=True`.
     """
 
+
+_INT_MAX = 2**31 - 1
 
 _DEFAULT_RTOL = {
     np.float64: 1e-10,
@@ -505,6 +510,10 @@ def _run(name, A, b, rtol, maxiter, M, callback, device, restart=30, ell=2, s=4,
     # Integers as integers, so a float maxiter is a plain TypeError rather than
     # nanobind's overload dump; the ranges are checked by _krylov (#285).
     maxiter, restart, ell, s = (operator.index(v) for v in (maxiter, restart, ell, s))
+    # The C++ side takes int: past INT_MAX nanobind gave its overload dump (#312).
+    for arg, v in (("maxiter", maxiter), ("restart", restart), ("ell", ell), ("s", s)):
+        if v > _INT_MAX:
+            raise ValueError(f"{name}: {arg} must be at most 2**31 - 1, got {v}")
     bv = _coerce_vector(b, dtype)
     if M is None:
         M = identity(mat)
