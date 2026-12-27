@@ -371,6 +371,9 @@ mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
                                       const mtl::mat::dense2D<T>& B) {
     const std::size_t m = A.num_rows(), k = A.num_cols(), n = B.num_cols();
     mtl::mat::dense2D<T> C(m, n);
+    // An empty product needs no column buffer: k can be huge in a (0, k) x
+    // (k, 0) product of zero-size operands.
+    if (m == 0 || n == 0) return C;
     std::vector<T> col(k);
     for (std::size_t j = 0; j < n; ++j) {
         for (std::size_t p = 0; p < k; ++p) col[p] = B(p, j);

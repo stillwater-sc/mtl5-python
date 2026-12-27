@@ -428,6 +428,17 @@ class TestIntegerOpsAccumulateWider:
         x = np.array([2**40, -1, 3], np.int64)
         np.testing.assert_array_equal((m @ mtl5.vector(x)).to_numpy(), a @ x)
 
+    @pytest.mark.parametrize("dt", [np.int32, np.int64])
+    def test_empty_product_with_a_huge_inner_dimension(self, dt):
+        """A (0, 2**40) x (2**40, 0) product of zero-size operands is empty.
+        exact_int_matmul returns before allocating its column buffer, which
+        here would be 2**40 entries (CodeRabbit on #303). gcc at -O3 elides
+        the unused buffer anyway, so on Linux this pins the result rather than
+        failing before the fix."""
+        k = 2**40
+        out = mtl5.matrix(np.zeros((0, k), dt)) @ mtl5.matrix(np.zeros((k, 0), dt))
+        assert out.to_numpy().shape == (0, 0)
+
     def test_int64_matmul_entry_past_int64_raises(self):
         a = np.full((2, 2), 2**32, np.int64)  # entry 2 * 2**64
         m = mtl5.matrix(a)
