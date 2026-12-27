@@ -1076,7 +1076,7 @@ against, and semantic-release manages only the **patch** component.
 ### Fixed
 
 - **The notebooks' prose figures are asserted** (#300, from the QA sweep in
-  #284), so an MTL5 release cannot change one silently.
+  #283), so an MTL5 release cannot change one silently.
   - **Corrected:** `structure_range`'s 32-bit claims about Hilbert(8)'s
     inverse stated medians that its computed inverse (accurate to about
     3e-6) does not fix.
@@ -1110,7 +1110,7 @@ against, and semantic-release manages only the **patch** component.
   - **Documented, not refused:** QR of a rank-deficient A. A rank threshold
     would refuse full-rank Hilbert matrices.
 
-- **Generators and `mtl5.io`** (#299, from the QA sweep in #283).
+- **Generators and `mtl5.io`** (#299, from the QA sweep in #282).
   - **`geomspace(1e-300, 1e300, 5)`** gave three infs. It now interpolates in
     log space when the ratio overflows.
   - **`randsym` and `randspd`** refuse non-finite eigenvalues.
