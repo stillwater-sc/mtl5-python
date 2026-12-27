@@ -137,7 +137,7 @@ def _eigvals(a: np.ndarray) -> np.ndarray:
     # MTL5's eigenvalue bindings are real; a complex matrix goes to NumPy.
     if np.iscomplexobj(a):
         return np.linalg.eigvals(a)
-    return np.asarray(mtl5.eigvals(mtl5.matrix(a)))
+    return np.asarray(mtl5.eigvals(properties._matrix(a)))
 
 
 def _level_label(value: float) -> str:
@@ -174,7 +174,7 @@ def plot_singular_values(
     if np.iscomplexobj(a):
         raise TypeError("plot_singular_values needs a real matrix")
     a = a.astype(np.float64)
-    s = mtl5.svdvals(mtl5.matrix(a))
+    s = mtl5.svdvals(properties._matrix(a))
     if s.size == 0 or s[0] == 0:
         raise ValueError("σᵢ/σ₁ is undefined for a zero matrix")
     # Round to every format before drawing anything: a format that overflows
@@ -184,7 +184,7 @@ def plot_singular_values(
         r = properties.round_to(a, name)
         if not np.all(np.isfinite(r)):
             raise ValueError(f"A rounded to {name} is not finite: an entry is out of its range")
-        rounded[name] = mtl5.svdvals(mtl5.matrix(r))
+        rounded[name] = mtl5.svdvals(properties._matrix(r))
     ax = _axes(ax)
     i = np.arange(1, len(s) + 1)
     if dtypes:
@@ -217,13 +217,21 @@ def plot_spectrum(A, tol=None, ax=None):
     included, gets its eigenvalues in the complex plane. MTL5's eigensolvers
     are real, so a complex matrix's eigenvalues come from NumPy.
     """
-    ax = _axes(ax)
     a = np.asarray(_dense(A))
     if not np.iscomplexobj(a):
         a = a.astype(np.float64)
-    if properties._is_symmetric(a):
-        lam = np.asarray(mtl5.eigvalsh(mtl5.matrix(a)), dtype=np.float64)
+    # Everything that can raise comes before the figure: _axes(None) makes a
+    # pyplot figure, which a later error left open (#298).
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError(f"A must be square, got shape {a.shape}")
+    symmetric = properties._is_symmetric(a)
+    if symmetric:
+        lam = np.asarray(mtl5.eigvalsh(properties._matrix(a)), dtype=np.float64)
         t = properties._zero_tolerance(lam) if tol is None else properties._check_tol(tol)
+    else:
+        w = _eigvals(a)
+    ax = _axes(ax)
+    if symmetric:
         sign = np.where(lam > t, "positive", np.where(lam < -t, "negative", "zero"))
         npos, nneg, nzero = (int((sign == k).sum()) for k in ("positive", "negative", "zero"))
         for key, count in (("negative", nneg), ("zero", nzero), ("positive", npos)):
@@ -243,9 +251,9 @@ def plot_spectrum(A, tol=None, ax=None):
         ax.set_yticks([])
         ax.set_xlabel("eigenvalue λ")
         ax.set_title(f"inertia (n₊, n₋, n₀) = ({npos}, {nneg}, {nzero})", fontsize=10)
-        ax.legend(frameon=False, fontsize=8, loc="upper left", ncols=3)
+        if len(lam):  # a 0x0 matrix has no points to label, and legend() warns
+            ax.legend(frameon=False, fontsize=8, loc="upper left", ncols=3)
     else:
-        w = _eigvals(a)
         ax.scatter(w.real, w.imag, s=30, color=SERIES[0], edgecolor=SURFACE, linewidth=1, zorder=3)
         ax.axhline(0, color=RULE, linewidth=1, linestyle=":", zorder=1)
         ax.set_xlabel("Re λ")
@@ -261,9 +269,12 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
     their extent (at least 1), with ``points`` points a side. The axes are
     equal-aspect, since distances in the plane are the point.
     """
-    ax = _axes(ax)
     a = np.asarray(_dense(A))
     a = a.astype(np.complex128 if np.iscomplexobj(a) else np.float64)
+    if a.ndim != 2 or a.shape[0] != a.shape[1]:
+        raise ValueError(f"A must be square, got shape {a.shape}")
+    if a.shape[0] == 0:
+        raise ValueError("A is empty (0x0): it has no pseudospectrum to plot")
     w = _eigvals(a)
     if re is None or im is None:
         lo = np.array([w.real.min(), w.imag.min()])
@@ -271,9 +282,10 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
         pad = max(0.25 * float(np.max(hi - lo)), 1.0)
         re = np.linspace(lo[0] - pad, hi[0] + pad, points) if re is None else re
         im = np.linspace(lo[1] - pad, hi[1] + pad, points) if im is None else im
-    re, im = np.asarray(re, dtype=np.float64), np.asarray(im, dtype=np.float64)
+    re, im = properties._grid(re, "re"), properties._grid(im, "im")
     smin = properties.pseudospectrum(a, re, im)
     levels = sorted(levels)
+    ax = _axes(ax)
     ramp = [BLUES[max(0, 7 - 2 * i)] for i in range(len(levels))][::-1]
     # Contour σ_min itself at 10**level: log10 would turn a grid point on an
     # eigenvalue (σ_min = 0) into -inf, which matplotlib masks, and the
@@ -299,7 +311,6 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
     """
     import matplotlib.pyplot as plt
 
-    ax = _axes(ax)
     # Promote before abs: abs(int8(-128)) and abs(complex64(3e38+3e38j))
     # overflow in their own types. Complex data keeps its imaginary part.
     a = np.asarray(_dense(M))
@@ -317,6 +328,7 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m) + shift))
     cmap = plt.get_cmap("Blues").copy()
     cmap.set_bad(SURFACE)
+    ax = _axes(ax)  # after the data, which can raise (#298)
     image = ax.matshow(logm, cmap=cmap)
     ax.set_xticks([])
     ax.set_yticks([])
@@ -341,18 +353,23 @@ def plot_precision(
     seeded values at each magnitude, an estimate rather than a bound. The
     default magnitudes run from 10⁻⁵⁰ to 10⁵⁰, four per decade.
     """
-    ax = _axes(ax)
     mags = (
         np.logspace(-50, 50, 401)
         if magnitudes is None
         else np.asarray(magnitudes, dtype=np.float64)
     )
-    for name in dtypes:
-        digits = properties.precision_profile(name, mags, samples=samples, seed=seed)
+    # Every profile before the figure, which a bad dtype left open (#298).
+    profiles = {
+        name: properties.precision_profile(name, mags, samples=samples, seed=seed)
+        for name in dtypes
+    }
+    ax = _axes(ax)
+    for name, digits in profiles.items():
         ax.semilogx(mags, digits, color=_style_of(name)["color"], linewidth=2, label=name)
     ax.axvline(1, color=RULE, linestyle=":", linewidth=1)
     ax.set_ylim(-0.5, 17)
     ax.set_xlabel("magnitude |x|")
     ax.set_ylabel("correct decimal digits")
-    ax.legend(frameon=False, fontsize=8)
+    if profiles:  # an empty legend warns
+        ax.legend(frameon=False, fontsize=8)
     return ax

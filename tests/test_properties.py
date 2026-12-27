@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -580,3 +582,211 @@ class TestSpectra:
         # Normal: 0 up to the cancellation in ‖A‖²_F − Σ|λ|², about √u·‖A‖_F.
         assert P.henrici_departure(np.diag([1.0, 2.0])) < 1e-7
         assert P.henrici_departure(np.array([[0.0, 1.0], [0.0, 0.0]])) == pytest.approx(1.0)
+
+
+# --- #298 --------------------------------------------------------------------
+
+
+def _layouts(A):
+    """A in C order, Fortran order, transposed twice, sliced, and read-only:
+    mtl5.matrix() takes only the first (#298)."""
+    ro = np.array(A)
+    ro.flags.writeable = False
+    big = np.zeros((A.shape[0] * 2, A.shape[1] * 2))
+    big[::2, ::2] = A
+    return {
+        "C": np.ascontiguousarray(A),
+        "F": np.asfortranarray(A),
+        "TT": np.ascontiguousarray(A.T).T,
+        "sliced": big[::2, ::2],
+        "read-only": ro,
+    }
+
+
+_SYM = np.array([[4.0, 1.0, 0.0], [1.0, -3.0, 2.0], [0.0, 2.0, 0.5]])
+_GEN = np.array([[1.0, 2.0, 0.0], [0.0, 3.0, 1.0], [1.0, 0.0, 2.0]])
+
+
+class TestLayouts298:
+    @pytest.mark.parametrize("layout", list(_layouts(_SYM)))
+    def test_inertia(self, layout):
+        assert P.inertia(_layouts(_SYM)[layout]) == P.inertia(_SYM.copy())
+
+    @pytest.mark.parametrize("layout", list(_layouts(_GEN)))
+    def test_eigenvalue_condition_numbers(self, layout):
+        w, s = P.eigenvalue_condition_numbers(_layouts(_GEN)[layout])
+        w0, s0 = P.eigenvalue_condition_numbers(_GEN.copy())
+        np.testing.assert_allclose(np.sort_complex(w), np.sort_complex(w0))
+        np.testing.assert_allclose(np.sort(s), np.sort(s0))
+
+    @pytest.mark.parametrize("layout", list(_layouts(_GEN)))
+    def test_henrici_departure(self, layout):
+        assert P.henrici_departure(_layouts(_GEN)[layout]) == P.henrici_departure(_GEN.copy())
+
+    def test_the_input_is_not_written(self):
+        A = np.asfortranarray(_GEN)
+        before = A.copy()
+        P.henrici_departure(A)
+        P.eigenvalue_condition_numbers(A)
+        np.testing.assert_array_equal(A, before)
+
+
+class TestUnitRoundoff298:
+    @pytest.mark.parametrize(
+        ("dtype", "u"),
+        [
+            # posit<N,2> near 1: N - 5 fraction bits (sign, regime 10, es 2)
+            ("posit8", 2.0**-4),
+            ("posit16", 2.0**-12),
+            ("posit64", 2.0**-60),  # was 2**-53, the float64 probe's limit
+            # takum<N,3> near 1: N - 5 mantissa bits
+            ("takum16", 2.0**-12),
+            ("takum32", 2.0**-28),
+            ("fp8", 2.0**-6),  # cfloat<8,2>: 5 fraction bits
+            ("cfloat32", 2.0**-24),
+            ("td_cascade", 2.0**-159),
+        ],
+    )
+    def test_values(self, dtype, u):
+        assert P.unit_roundoff(dtype) == u
+
+    def test_posit64_is_probed_in_posit64(self):
+        assert "posit64" in P.unit_roundoff.__doc__
+
+    def test_cached(self, monkeypatch):
+        P._probed_unit_roundoff.cache_clear()
+        P.unit_roundoff("posit16")
+        calls = []
+        real = mtl5.convert
+        monkeypatch.setattr(mtl5, "convert", lambda *a, **k: calls.append(a) or real(*a, **k))
+        assert P.unit_roundoff("posit16") == 2.0**-12
+        assert calls == []
+
+
+class TestGrowthFactorFormats298:
+    @staticmethod
+    def wilkinson(n):
+        A = np.eye(n) - np.tril(np.ones((n, n)), -1)
+        A[:, -1] = 1.0
+        return A
+
+    @pytest.mark.parametrize("dtype", ["fixpnt16", "lns16", "lns32", "takum16", "takum32"])
+    def test_wilkinson_is_exact(self, dtype):
+        # Powers of 2 up to 2**5: exact in each, and inside every range.
+        assert P.growth_factor(self.wilkinson(6), dtype) == 32.0
+
+
+class TestPseudospectrum298:
+    def test_a_normal_matrix_is_the_distance_to_its_spectrum(self):
+        lam = np.array([1.0, -2.0, 0.5])
+        re, im = np.linspace(-3, 3, 7), np.linspace(-1, 1, 5)
+        got = P.pseudospectrum(np.diag(lam), re, im)
+        assert got.shape == (5, 7)
+        z = re[None, :] + 1j * im[:, None]
+        ref = np.min(np.abs(z[..., None] - lam), axis=-1)
+        np.testing.assert_allclose(got, ref, atol=1e-14)
+
+    def test_a_complex_matrix(self):
+        A = np.diag([1j, -1j])
+        got = P.pseudospectrum(A, [0.0], [1.0, 0.0])
+        np.testing.assert_allclose(got[:, 0], [0.0, 1.0], atol=1e-14)
+
+    def test_a_jordan_block_is_far_more_sensitive(self):
+        J = np.diag(np.ones(5)) + np.diag(np.ones(4), 1)
+        z = [1.01]
+        assert P.pseudospectrum(J, z, [0.0])[0, 0] < 1e-6 < 0.01
+
+    def test_empty_matrix_is_refused(self):
+        with pytest.raises(ValueError, match="empty"):
+            P.pseudospectrum(np.zeros((0, 0)), [0.0], [0.0])
+
+    @pytest.mark.parametrize("bad", [0.0, np.zeros((2, 2))], ids=["scalar", "2-D"])
+    def test_grids_must_be_1d(self, bad):
+        with pytest.raises(ValueError, match="re must be 1-dimensional"):
+            P.pseudospectrum(np.eye(2), bad, [0.0])
+        with pytest.raises(ValueError, match="im must be 1-dimensional"):
+            P.pseudospectrum(np.eye(2), [0.0], bad)
+
+    def test_empty_grid_gives_an_empty_result(self):
+        assert P.pseudospectrum(np.eye(2), [], [0.0]).shape == (1, 0)
+
+
+class TestEmpty298:
+    def test_componentwise_cond(self):
+        with pytest.raises(ValueError, match="empty"):
+            P.componentwise_cond(np.zeros((0, 0)))
+
+    def test_field_of_values(self):
+        with pytest.raises(ValueError, match="empty"):
+            P.field_of_values(np.zeros((0, 0)))
+
+    def test_solution_and_forward_error(self):
+        Z, e = np.zeros((0, 0)), np.zeros(0)
+        assert P.solution_error(Z, e, e).shape == (0,)
+        assert P.forward_error(Z, e, e) == 0.0
+        assert P.forward_error(Z, e, e, norm="componentwise") == 0.0
+
+
+class TestSingular298:
+    S = np.array([[1.0, 2.0], [2.0, 4.0]])
+
+    @pytest.mark.parametrize(
+        "fn",
+        [P.solution_error, P.forward_error, lambda A, x, b: P.forward_error(A, x, b, "inf")],
+        ids=["solution_error", "forward_error", "forward_error-inf"],
+    )
+    def test_an_exactly_singular_a_raises(self, fn):
+        with pytest.raises(RuntimeError, match="singular"):
+            fn(self.S, np.ones(2), np.array([3.0, 6.0]))
+
+    def test_documented(self):
+        for fn in (P.solution_error, P.forward_error):
+            assert "singular A" in fn.__doc__ and "RuntimeError" in fn.__doc__
+
+    def test_a_nearly_singular_a_has_an_error(self):
+        """cond(A) is about 4e15, yet A is nonsingular, so x* exists and the
+        quad-double solve finds the error."""
+        A = np.array([[1.0, 1.0], [1.0, 1.0 + 2.0**-52]])
+        x_true = np.array([1.0, 1.0])
+        b = A @ x_true
+        e = P.solution_error(A, np.array([1.0, 1.0 + 1e-9]), b)
+        assert np.all(np.isfinite(e))
+
+
+class TestCost298:
+    def test_residual_unchanged(self):
+        rng = np.random.default_rng(298)
+        A = rng.standard_normal((30, 30))
+        x = rng.standard_normal(30)
+        b = A @ x
+        got = P.residual(A, x, b)
+        exact = [
+            float(Fraction(b_i) - sum(Fraction(a) * Fraction(xj) for a, xj in zip(row, x)))
+            for row, b_i in zip(A, b)
+        ]
+        np.testing.assert_array_equal(got, exact)
+        assert got.dtype == np.float64
+
+    def test_residual_takes_no_second_matrix(self, monkeypatch):
+        """[b | -A] built whole was an n x n temporary (CodeRabbit on #306);
+        no allocation of n * (n + 1) entries is made."""
+        n = 40
+        A = np.random.default_rng(5).standard_normal((n, n))
+        x = np.ones(n)
+        sizes = []
+        real = np.empty
+        monkeypatch.setattr(
+            P.np, "empty", lambda shape, *a, **k: sizes.append(shape) or real(shape, *a, **k)
+        )
+        r = P.residual(A, x, A @ x)
+        assert r.shape == (n,)
+        assert all(np.prod(sz) <= n + 1 for sz in sizes), sizes
+
+    def test_field_of_values_is_the_extreme_of_each_hermitian_part(self):
+        A = np.random.default_rng(3).standard_normal((5, 5))
+        m = 16
+        pts = P.field_of_values(A, m)
+        for theta, p in zip(np.linspace(0, 2 * np.pi, m, endpoint=False), pts):
+            R = np.exp(1j * theta) * A
+            lam = np.linalg.eigvalsh((R + R.conj().T) / 2)[-1]
+            assert abs((np.exp(1j * theta) * p).real - lam) < 1e-12
