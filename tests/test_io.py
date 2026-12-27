@@ -526,3 +526,133 @@ class TestDuplicateEntries:
         np.testing.assert_array_equal(mtl5.io.mm_read_dense(path).to_numpy(), expected)
         np.testing.assert_array_equal(ms.to_scipy(mtl5.io.mm_read(path)).toarray(), expected)
         np.testing.assert_array_equal(scipy.io.mmread(path).toarray(), expected)
+
+
+# --- #299 --------------------------------------------------------------------
+
+
+class TestWriteErrors:
+    """The writers checked only the parent directory, and MTL5 raised a bare
+    RuntimeError for the target itself."""
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda p: mtl5.io.mm_write(p, np.eye(2)),
+            lambda p: mtl5.io.spy(np.eye(2), p),
+            lambda p: mtl5.io.spy_magnitude(np.eye(2), p),
+            lambda p: mtl5.io.spy_density(np.eye(2), p),
+        ],
+        ids=["mm_write", "spy", "spy_magnitude", "spy_density"],
+    )
+    def test_to_a_directory(self, tmp_path, write):
+        with pytest.raises(IsADirectoryError):
+            write(tmp_path)
+
+    @pytest.mark.skipif(
+        sys.platform == "win32", reason="chmod does not make a file read-only for an admin"
+    )
+    def test_to_a_read_only_file(self, tmp_path):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            pytest.skip("root can write a read-only file")
+        p = tmp_path / "ro.mtx"
+        p.write_text("unchanged")
+        p.chmod(0o444)
+        with pytest.raises(PermissionError):
+            mtl5.io.mm_write(p, np.eye(2))
+        assert p.read_text() == "unchanged"
+
+    def test_an_existing_writable_file_is_replaced(self, tmp_path):
+        p = tmp_path / "w.mtx"
+        p.write_text("old")
+        mtl5.io.mm_write(p, np.eye(2))
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(p).to_numpy(), np.eye(2))
+
+
+class TestInputForms:
+    @pytest.mark.parametrize("dt", [">f8", ">f4", "<f8"])
+    def test_either_byte_order(self, tmp_path, dt):
+        """'>f8' is float64 by name but matched no binding (TypeError)."""
+        A = np.array([[1.5, -2.25], [0.0, 3.0]], dtype=dt)
+        mtl5.io.mm_write(tmp_path / "b.mtx", A)
+        mtl5.io.spy(A, tmp_path / "b.png")
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(tmp_path / "b.mtx").to_numpy(), A)
+
+    def test_float32_round_trip_keeps_float32_values(self, tmp_path):
+        """np.eye cannot show a precision loss; these entries are not exact in
+        float32, and must come back as the same float32 values."""
+        A = np.array([[0.1, 1 / 3], [2 / 3, 1e-7]], dtype=np.float32)
+        mtl5.io.mm_write(tmp_path / "f.mtx", A)
+        back = mtl5.io.mm_read_dense(tmp_path / "f.mtx").to_numpy()
+        np.testing.assert_array_equal(back.astype(np.float32), A)
+
+    def test_float64_round_trip_is_exact(self, tmp_path):
+        A = np.array([[0.1, 1 / 3], [np.pi, 1e-300]])
+        mtl5.io.mm_write(tmp_path / "d.mtx", A)
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(tmp_path / "d.mtx").to_numpy(), A)
+
+    def test_mm_write_sparse_takes_scipy(self, tmp_path):
+        sp = pytest.importorskip("scipy.sparse")
+        S = sp.random(6, 5, density=0.4, format="csr", random_state=1)
+        mtl5.io.mm_write_sparse(tmp_path / "s.mtx", S)
+        back = mtl5.sparse.to_scipy(mtl5.io.mm_read(tmp_path / "s.mtx"))
+        assert abs(back - S).max() == 0
+
+    @pytest.mark.parametrize("fn", ["spy", "spy_magnitude", "spy_density"])
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_spy_takes_scipy_and_float32(self, tmp_path, fn, dt):
+        sp = pytest.importorskip("scipy.sparse")
+        S = sp.random(8, 8, density=0.3, format="csr", random_state=2, dtype=dt)
+        getattr(mtl5.io, fn)(S, tmp_path / "s.png")
+        getattr(mtl5.io, fn)(S.toarray(), tmp_path / "d.png")
+        getattr(mtl5.io, fn)(mtl5.sparse.from_scipy(S), tmp_path / "m.png")
+        for name in ("s.png", "d.png", "m.png"):
+            assert (tmp_path / name).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def test_mm_write_refuses_scipy_with_the_way_to_write_it(self, tmp_path):
+        sp = pytest.importorskip("scipy.sparse")
+        with pytest.raises(TypeError, match="mm_write_sparse"):
+            mtl5.io.mm_write(tmp_path / "x.mtx", sp.eye(3, format="csr"))
+
+
+class TestNonAsciiPaths:
+    """On Windows MTL5 opens a path as a narrow string, in the ANSI code page;
+    mtl5.io goes through an ASCII-named temporary file there. The Windows path
+    is also exercised here on every platform by pretending to be Windows."""
+
+    NAME = "matrice-\u00fc\u00df-\u03bb"
+
+    @pytest.fixture(params=["native", "as-windows"])
+    def platform(self, request, monkeypatch):
+        if request.param == "as-windows":
+            monkeypatch.setattr(mtl5.io.sys, "platform", "win32")
+        return request.param
+
+    def test_dense_round_trip(self, tmp_path, platform):
+        p = tmp_path / f"{self.NAME}.mtx"
+        A = np.array([[1.0, 2.0], [3.0, 4.5]])
+        mtl5.io.mm_write(p, A, comment="\u00fcber")
+        assert p.exists()
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(p).to_numpy(), A)
+        assert mtl5.sparse.to_scipy(mtl5.io.mm_read(p)).toarray().tolist() == A.tolist()
+
+    def test_sparse_and_png(self, tmp_path, platform):
+        S = mtl5.sparse.from_scipy(pytest.importorskip("scipy.sparse").eye(4, format="csr"))
+        mtl5.io.mm_write_sparse(tmp_path / f"{self.NAME}.mtx", S)
+        mtl5.io.spy(S, tmp_path / f"{self.NAME}.png")
+        assert (tmp_path / f"{self.NAME}.png").read_bytes()[:4] == b"\x89PNG"
+
+    def test_a_gz_file(self, tmp_path, platform):
+        if not mtl5.build_info().get("zlib"):
+            pytest.skip("built without zlib")
+        plain = tmp_path / "plain.mtx"
+        mtl5.io.mm_write(plain, np.eye(2))
+        gz = tmp_path / f"{self.NAME}.mtx.gz"
+        gz.write_bytes(gzip.compress(plain.read_bytes()))
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(gz).to_numpy(), np.eye(2))
+
+    def test_errors_are_open_s(self, tmp_path, platform):
+        with pytest.raises(FileNotFoundError):
+            mtl5.io.mm_read(tmp_path / f"{self.NAME}.mtx")
+        with pytest.raises(FileNotFoundError):
+            mtl5.io.mm_write(tmp_path / "missing" / f"{self.NAME}.mtx", np.eye(2))

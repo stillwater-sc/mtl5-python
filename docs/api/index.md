@@ -154,7 +154,9 @@ ill-conditioned test data of Ogita, Rump and Oishi.
    :nosignatures:
 
    mm_read
+   mm_read_dense
    mm_write
+   mm_write_sparse
    spy
    spy_magnitude
    spy_density
