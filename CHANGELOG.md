@@ -2755,6 +2755,41 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.24 (2026-12-27)
+
+### Bug Fixes
+
+- **det**: Carry a complex determinant's exponent apart from its product
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **det**: Multiply a complex determinant's diagonal in complex128
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **det**: Scale complex factors by their larger component, not abs()
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **det, eigh**: Normalize each complex factor before multiplying; refuse a non-finite entry before
+  the symmetry check ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **factor, dispatch**: QR solve takes an ndarray, eigh refuses non-symmetric input, complex
+  ndarrays and mixed types, copy() on Universal containers
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **factor, dispatch**: QR solve takes an ndarray, eigh refuses non-symmetric input, complex
+  ndarrays and mixed types, copy() on Universal containers, cascade precision documented
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+- **universal**: Copy() keeps the GIL while it reads the source
+  ([#305](https://github.com/stillwater-sc/mtl5-python/pull/305),
+  [`cc95581`](https://github.com/stillwater-sc/mtl5-python/commit/cc955814d5283ef5804cf472706c60c7cc0a6c5a))
+
+
 ## v5.28.23 (2026-12-27)
 
 ### Bug Fixes
