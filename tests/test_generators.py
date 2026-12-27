@@ -688,6 +688,20 @@ class TestWideRangeFunctions:
         got = posit_value(int(v.to_universal()[1:2].view(np.uint64)[0]))
         assert abs(got - Fraction(1, 3)) <= Fraction(1, 3) * Fraction(1, 2**59)
 
+    def test_posit64_extremes(self):
+        """posit64 saturates at 2**248. geomspace's ratio 2**400 is not a
+        posit64, and linspace's stop - start = 2**241 rounds to 2**240: the
+        middle values were 2**-76 and -2**239 (CodeRabbit on #314)."""
+        g3 = mtl5.geomspace(2.0**-200, 2.0**200, 3, dtype="posit64").to_numpy()
+        np.testing.assert_allclose(g3, [2.0**-200, 1.0, 2.0**200], rtol=1e-15)
+        l3 = mtl5.linspace(-(2.0**240), 2.0**240, 3, dtype="posit64").to_numpy()
+        np.testing.assert_array_equal(l3, [-(2.0**240), 0.0, 2.0**240])
+        np.testing.assert_allclose(
+            mtl5.logspace(-60, 60, 3, base=2.0, dtype="posit64").to_numpy(),
+            [2.0**-60, 1.0, 2.0**60],
+            rtol=1e-15,
+        )
+
     @pytest.mark.parametrize("dt", ["dd_cascade", "posit64"])
     def test_refusals_are_unchanged(self, dt):
         with pytest.raises(ValueError, match="nonzero"):

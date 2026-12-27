@@ -320,7 +320,7 @@ run_solver(Solver which, const SMat<T>& A, const PCBase<T>& M,
     };
     Vec<T> x(A.num_rows(), T{0});
     recording_iteration<T> iter(b, maxiter, rtol, callback);
-    const int info = solve(x, iter);
+    int info = solve(x, iter);
     if (auto err = iter.callback_error()) std::rethrow_exception(err);
 
     // A breakdown can leave x non-finite: bicgstab_ell with rtol=0 runs its
@@ -348,6 +348,11 @@ run_solver(Solver which, const SMat<T>& A, const PCBase<T>& M,
                 }
         }
         x = std::move(x2);
+        // A non-finite x after info == 0 is no convergence: float32 cg of
+        // [[0.25]] x = [2**126] converges in the scaled system and overflows
+        // unscaling it (CodeRabbit on #314). Report it as the non-finite
+        // breakdown, 6; other breakdown codes are kept.
+        if (info == 0) info = 6;
     }
 
     // The true residual, once: the solver's own final norm is preconditioned

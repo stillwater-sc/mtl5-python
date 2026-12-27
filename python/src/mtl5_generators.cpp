@@ -61,6 +61,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -135,8 +136,15 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
                                          bool endpoint) {
     if (!std::isfinite(start) || !std::isfinite(stop))
         throw std::invalid_argument("geomspace: endpoints must be finite");
+    // The direct path needs the ratio in T's range as well as double's:
+    // posit64 saturates at 2**248, so geomspace(2**-200, 2**200, 3,
+    // dtype="posit64") had 2**-76 for its middle value (CodeRabbit on #314).
     const double ratio = stop / start;
-    if (std::isnormal(ratio) || steps < 2)
+    const double mag = std::fabs(ratio);
+    const bool in_range = std::isnormal(ratio) &&
+                          mag <= static_cast<double>(std::numeric_limits<T>::max()) &&
+                          mag >= static_cast<double>(std::numeric_limits<T>::min());
+    if (in_range || steps < 2)
         return gen::geomspace<T>(T(start), T(stop), steps, endpoint);
     // MTL5's checks, in its words; its start * ratio^t is not formed here.
     if (start == 0.0 || stop == 0.0)
@@ -153,6 +161,29 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
         v[i] = sign * exp(la + (lb - la) * (T(static_cast<double>(i)) / divisor));
     v[0] = T(start);
     if (endpoint) v[steps - 1] = T(stop);
+    return v;
+}
+
+/// linspace in T as a weighted sum of the endpoints, start (d - i)/d +
+/// stop i/d, so stop - start is never formed: in posit64 2**241 rounds to
+/// 2**240, and linspace(-2**240, 2**240, 3) had -2**239 for its middle value
+/// (CodeRabbit on #314). The endpoints are pinned, as MTL5 pins them.
+template <typename T>
+mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t steps,
+                                        bool endpoint) {
+    mtl::vec::dense_vector<T> v(steps);
+    if (steps == 0) return v;
+    const T a(start), b(stop);
+    if (steps == 1) {
+        v[0] = a;
+        return v;
+    }
+    const std::size_t d = endpoint ? steps - 1 : steps;
+    const T dt(static_cast<double>(d));
+    for (std::size_t i = 0; i < steps; ++i)
+        v[i] = a * (T(static_cast<double>(d - i)) / dt) + b * (T(static_cast<double>(i)) / dt);
+    v[0] = a;
+    if (endpoint) v[steps - 1] = b;
     return v;
 }
 
@@ -179,12 +210,18 @@ void register_wide_range_generators(nb::module_& m) {
     m.def(("_linspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
                                            bool endpoint) {
         nogil guard;
-        return gen::linspace<T>(T(start), T(stop), steps, endpoint);
+        return wide_linspace<T>(start, stop, steps, endpoint);
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true);
     m.def(("_logspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
                                            bool endpoint, double base) {
         nogil guard;
-        return gen::logspace<T>(T(start), T(stop), steps, endpoint, T(base));
+        // MTL5's logspace is pow(base, linspace): the exponents come from
+        // wide_linspace here for the same reason.
+        using std::pow;
+        auto e = wide_linspace<T>(start, stop, steps, endpoint);
+        const T tb(base);
+        for (std::size_t i = 0; i < e.size(); ++i) e[i] = pow(tb, e[i]);
+        return e;
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true, "base"_a = 10.0);
     m.def(("_geomspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
                                             bool endpoint) {

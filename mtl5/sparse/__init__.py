@@ -459,7 +459,9 @@ _SOLVER_DOC = """
         holds a NaN or an infinity (`x` is then all zeros). After a breakdown
         `x` is never left non-finite: it is the last iterate whose tested
         residual was finite, so an `rtol=0` run that breaks down past machine
-        precision still returns its converged `x` (#312).
+        precision still returns its converged `x` (#312). A solve whose `x`
+        is not finite at the end, such as one that overflows its element
+        type, reports 6 rather than 0.
     report : SolveReport
         Only with `full_output=True`.
     """

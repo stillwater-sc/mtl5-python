@@ -241,6 +241,19 @@ class TestEntryValidation:
         assert np.isfinite(x).all(), (solver, info)
         assert np.linalg.norm(A @ x - 1) < 1e-13, (solver, info)
 
+    @pytest.mark.parametrize(("e", "info"), [(126, 6), (125, 0)])
+    def test_an_x_that_overflows_is_not_converged(self, e, info):
+        """float32 cg of [[0.25]] x = [2**e] converges in MTL5's scaled system;
+        x = 2**(e + 2) overflows float32 for e = 126 when it is unscaled. The
+        non-finite x is replaced by zeros, and that is not reported as 0,
+        converged (CodeRabbit on #314)."""
+        A = scipy_sparse.csr_matrix(np.array([[0.25]], np.float32))
+        x, got = msp.cg(A, np.array([2.0**e], np.float32))
+        assert got == info
+        assert np.isfinite(x).all()
+        if info == 0:
+            assert x[0] == np.float32(2.0 ** (e + 2))
+
     @pytest.mark.parametrize("arg", ["maxiter", "restart", "ell", "s"])
     def test_past_int_max_is_refused(self, spd_poisson_1d, arg):
         """The C++ side takes int: 2**31 gave nanobind's overload dump (#312)."""
