@@ -1140,11 +1140,11 @@ void register_universal_vector(nb::module_& m) {
             return nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
         }, universal_to_numpy_doc<T>().c_str())
         .def("copy", [](const Vec& v) {
+            // With the GIL held: another thread's __setitem__ could otherwise
+            // write the source while it is read. A copy is as fast as the
+            // snapshot decode_to_double takes with the GIL for the same reason.
             Vec c(v.size());
-            {
-                nogil guard;
-                for (std::size_t i = 0; i < v.size(); ++i) c[i] = v[i];
-            }
+            for (std::size_t i = 0; i < v.size(); ++i) c[i] = v[i];
             return c;
         }, "A copy, of the same dtype and bit for bit: unlike to_numpy(), no "
            "value goes through float64 (#302).")
@@ -1192,14 +1192,12 @@ void register_universal_matrix(nb::module_& m) {
         .def_prop_ro("dtype", [](const Mat&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const Mat&) { return "cpu"; })
         .def("copy", [](const Mat& M) {
+            // With the GIL held, as the vector's copy().
             Mat c(M.num_rows(), M.num_cols());
             const std::size_t nn = M.num_rows() * M.num_cols();
-            {
-                nogil guard;
-                const T* src = M.data();
-                T* dst = c.data();
-                for (std::size_t i = 0; i < nn; ++i) dst[i] = src[i];
-            }
+            const T* src = M.data();
+            T* dst = c.data();
+            for (std::size_t i = 0; i < nn; ++i) dst[i] = src[i];
             return c;
         }, "A copy, of the same dtype and bit for bit: unlike to_numpy(), no "
            "value goes through float64 (#302).")
