@@ -68,6 +68,15 @@ class TestComplexNdarray:
         range (local CodeRabbit review)."""
         assert mtl5.det(np.diag(np.array(diag)).astype(dt)) == 1
 
+    @pytest.mark.parametrize(
+        "z", [complex(1.3e308, 1.3e308), complex(1.3, 1.3)], ids=["huge", "control"]
+    )
+    def test_det_of_a_value_whose_magnitude_overflows(self, z):
+        """abs(z) is above the float64 range, and raised OverflowError, though
+        both components are finite (CodeRabbit on #305)."""
+        assert mtl5.det(np.array([[z]])) == z
+        assert mtl5.det(np.array([[z, 0], [0, 1]])) == z
+
     def test_det_with_a_subnormal_factor(self):
         """0.5 * 2**-1074 rounded to 0 before the rescaling (local CodeRabbit
         review); the determinant 2**-474 is representable."""

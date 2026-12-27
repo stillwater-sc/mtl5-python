@@ -794,10 +794,15 @@ def _scaled_product(values, negate=False):
     of exactly 1 (local CodeRabbit review). Rescaling by powers of 2 is exact."""
     import math
 
+    def size(z):
+        # Not abs(z): it raises OverflowError for complex(1.3e308, 1.3e308),
+        # whose components are finite (CodeRabbit on #305).
+        return max(abs(z.real), abs(z.imag))
+
     def split(z):
-        """z as (mantissa, exponent), the mantissa in [0.5, 1) in magnitude;
-        a zero, NaN or inf as itself, with exponent 0."""
-        a = abs(z)
+        """z as (mantissa, exponent), its larger component in [0.5, 1) in
+        magnitude; a zero, NaN or inf as itself, with exponent 0."""
+        a = size(z)
         if a == 0 or not math.isfinite(a):
             return z, 0
         _, k = math.frexp(a)  # exact, subnormals included
@@ -810,7 +815,7 @@ def _scaled_product(values, negate=False):
         mz, kz = split(complex(z))
         m, km = split(m * mz)
         e += kz + km
-        if m == 0 or not math.isfinite(abs(m)):
+        if m == 0 or not math.isfinite(size(m)):
             break  # an exact zero, or a NaN or inf that rescaling cannot help
     return complex(_ldexp_inf(m.real, e), _ldexp_inf(m.imag, e))
 
