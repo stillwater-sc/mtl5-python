@@ -2755,6 +2755,24 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.26 (2026-12-27)
+
+### Bug Fixes
+
+- **notebooks**: Structure_range asserts only what Hilbert's computed inverse cannot move
+  ([#307](https://github.com/stillwater-sc/mtl5-python/pull/307),
+  [`18f7df2`](https://github.com/stillwater-sc/mtl5-python/commit/18f7df2beb0b37e7d9435710b00b3b958f5f149c))
+
+- **notebooks**: Structure_range's Hilbert bounds cover perturbations at the inverse's own error,
+  3e-6 ([#307](https://github.com/stillwater-sc/mtl5-python/pull/307),
+  [`18f7df2`](https://github.com/stillwater-sc/mtl5-python/commit/18f7df2beb0b37e7d9435710b00b3b958f5f149c))
+
+- **notebooks, applications**: Prose figures pinned, RCM checked across shuffles, argument checks,
+  zero-force plot colours, grouped posit16 sum
+  ([#307](https://github.com/stillwater-sc/mtl5-python/pull/307),
+  [`18f7df2`](https://github.com/stillwater-sc/mtl5-python/commit/18f7df2beb0b37e7d9435710b00b3b958f5f149c))
+
+
 ## v5.28.25 (2026-12-27)
 
 ### Bug Fixes
