@@ -2755,6 +2755,33 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.23 (2026-12-27)
+
+### Bug Fixes
+
+- **generators, io**: Geomspace without ratio overflow, non-finite spectra refused, cascade dtype=
+  keeps its digits, OSError from the writers, byte order, SciPy input, non-ASCII paths on Windows
+  ([#304](https://github.com/stillwater-sc/mtl5-python/pull/304),
+  [`4a0fdb8`](https://github.com/stillwater-sc/mtl5-python/commit/4a0fdb8c586509a0ef97135234ed1126c8870a4a))
+
+- **generators, io**: Geomspace without ratio overflow, randsym/randspd refuse non-finite, cascade
+  dtype= keeps its digits, OSError from the writers, byte order, SciPy input, non-ASCII paths on
+  Windows ([#304](https://github.com/stillwater-sc/mtl5-python/pull/304),
+  [`4a0fdb8`](https://github.com/stillwater-sc/mtl5-python/commit/4a0fdb8c586509a0ef97135234ed1126c8870a4a))
+
+- **io**: Stage non-ASCII paths in an ASCII directory under a fixed ASCII name; SciPy sparse
+  subclasses ([#304](https://github.com/stillwater-sc/mtl5-python/pull/304),
+  [`4a0fdb8`](https://github.com/stillwater-sc/mtl5-python/commit/4a0fdb8c586509a0ef97135234ed1126c8870a4a))
+
+- **io**: Stage only in the user's temporary directory; tolerate a partly imported scipy.sparse
+  ([#304](https://github.com/stillwater-sc/mtl5-python/pull/304),
+  [`4a0fdb8`](https://github.com/stillwater-sc/mtl5-python/commit/4a0fdb8c586509a0ef97135234ed1126c8870a4a))
+
+- **io, sparse**: Refuse a directory target before staging; from_scipy takes non-native byte order
+  ([#304](https://github.com/stillwater-sc/mtl5-python/pull/304),
+  [`4a0fdb8`](https://github.com/stillwater-sc/mtl5-python/commit/4a0fdb8c586509a0ef97135234ed1126c8870a4a))
+
+
 ## v5.28.22 (2026-12-27)
 
 ### Bug Fixes
