@@ -417,3 +417,33 @@ class TestBunchKaufman:
         comparisons and arithmetic, so no number system had to opt in."""
         fac = mtl5.bunch_kaufman(mtl5.convert(sym(4, seed=25), "posit32"))
         assert fac.dtype == "posit32"
+
+
+# --- LU/Cholesky solve takes b of the factor's dtype (#301) -------------------
+
+
+class TestFactorSolveDtype:
+    """The ndarray solve converted any b: an int64 b went to float64 silently,
+    and a float64 b to a float32 factor lost its low digits. Now they are
+    refused as mtl5.solve refuses them."""
+
+    @pytest.mark.parametrize("factor", [mtl5.lu, mtl5.cholesky], ids=["lu", "cholesky"])
+    def test_float64_b_to_a_float32_factor(self, factor):
+        f = factor(np.eye(3, dtype=np.float32))
+        with pytest.raises(TypeError, match=r"b must be float32.*got float64"):
+            f.solve(np.ones(3))
+
+    @pytest.mark.parametrize("factor", [mtl5.lu, mtl5.cholesky], ids=["lu", "cholesky"])
+    def test_int64_b(self, factor):
+        with pytest.raises(TypeError, match=r"b must be float64.*got int64"):
+            factor(np.eye(3)).solve(np.ones(3, np.int64))
+
+    @pytest.mark.parametrize("factor", [mtl5.lu, mtl5.cholesky], ids=["lu", "cholesky"])
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_matching_b_any_layout(self, factor, dt):
+        A = 2 * np.eye(3, dtype=dt)
+        b = np.arange(6, dtype=dt)[::2]  # strided: made contiguous, not refused
+        np.testing.assert_allclose(factor(A).solve(b).to_numpy(), b / 2)
+        np.testing.assert_allclose(
+            factor(A).solve(mtl5.vector(np.ascontiguousarray(b))).to_numpy(), b / 2
+        )

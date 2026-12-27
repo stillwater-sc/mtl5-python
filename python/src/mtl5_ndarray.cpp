@@ -157,9 +157,11 @@ bool is_c_contiguous(const ma::ndarray<T, N>& a) {
 }
 
 /// a * b for two extents, or a ValueError when it does not fit in size_t.
-inline std::size_t checked_extent_product(std::size_t a, std::size_t b) {
+inline std::size_t checked_extent_product(std::size_t a, std::size_t b,
+                                          const char* who = "reshape") {
     if (b != 0 && a > static_cast<std::size_t>(-1) / b)
-        throw nb::value_error("reshape: the shape's size does not fit in size_t");
+        throw nb::value_error(
+            (std::string(who) + ": the shape's size does not fit in size_t").c_str());
     return a * b;
 }
 
@@ -179,6 +181,39 @@ void each_offset(const ma::ndarray<T, N>& a, F&& f) {
             idx[d] = 0;
         }
     }
+}
+
+/// The sum of the elements, accumulated in double. A float32 array summed in
+/// float32, one element at a time, loses digits with every term: 10^7 entries
+/// of 0.1f gave 1087937, not 1e6 (#301). NumPy's float32 sum is pairwise.
+template <typename T, std::size_t N>
+double wide_sum(const ma::ndarray<T, N>& a) {
+    const T* p = a.data();
+    double s = 0.0;
+    each_offset(a, [&](std::size_t off) { s += static_cast<double>(p[off]); });
+    return s;
+}
+
+/// min or max, NaN if any element is NaN, as NumPy gives. ma::min/ma::max
+/// seed from the first element and compare with < or >, which a NaN never
+/// satisfies, so the answer depended on where the NaN sat (#301).
+template <bool Max, typename T, std::size_t N>
+T nan_extreme(const ma::ndarray<T, N>& a) {
+    const T* p = a.data();
+    bool first = true, nan = false;
+    T best{};
+    each_offset(a, [&](std::size_t off) {
+        if (nan) return;
+        const T x = p[off];
+        if (x != x) {
+            nan = true;
+            best = x;
+        } else if (first || (Max ? x > best : x < best)) {
+            best = x;
+            first = false;
+        }
+    });
+    return best;
 }
 
 /// A fresh C-contiguous array holding the elements in logical order.
@@ -347,23 +382,24 @@ void register_ndarray(nb::module_& m) {
         }, "value"_a, "Set every element, honouring strides")
 
         // -- whole-array reductions -----------------------------------------
-        .def("sum", [](const NV& v) { nogil guard; return ma::sum(v.arr); })
+        .def("sum", [](const NV& v) { nogil guard; return wide_sum(v.arr); },
+             "The sum of the elements, accumulated in double")
         .def("prod", [](const NV& v) { nogil guard; return ma::prod(v.arr); })
         .def("mean", [](const NV& v) {
             if (v.arr.size() == 0) throw nb::value_error("mean of an empty array");
             nogil guard;
-            return ma::mean(v.arr);
-        })
+            return wide_sum(v.arr) / static_cast<double>(v.arr.size());
+        }, "The mean of the elements, accumulated in double")
         .def("min", [](const NV& v) {
             if (v.arr.size() == 0) throw nb::value_error("min of an empty array");
             nogil guard;
-            return ma::min(v.arr);
-        })
+            return nan_extreme<false>(v.arr);
+        }, "The smallest element; NaN if any element is NaN, as in NumPy")
         .def("max", [](const NV& v) {
             if (v.arr.size() == 0) throw nb::value_error("max of an empty array");
             nogil guard;
-            return ma::max(v.arr);
-        })
+            return nan_extreme<true>(v.arr);
+        }, "The largest element; NaN if any element is NaN, as in NumPy")
 
         // -- elementwise -----------------------------------------------------
         // Same-rank broadcasting only: an extent of 1 stretches, but NumPy's
@@ -654,6 +690,12 @@ void register_ndarray(nb::module_& m) {
 // ---------------------------------------------------------------------------
 template <typename T>
 nb::object zeros_for(const std::vector<std::size_t>& want) {
+    // The element count and its byte size must fit in size_t: unchecked,
+    // [2**40, 2**40] wrapped to a size of 0 that reported its full shape, and
+    // the first index past it crashed the process (#301).
+    std::size_t count = 1;
+    for (std::size_t e : want) count = checked_extent_product(count, e, "zeros");
+    checked_extent_product(count, sizeof(T), "zeros");
     auto build = [&](auto tag) -> nb::object {
         constexpr std::size_t M = decltype(tag)::value;
         return nb::cast(NDArrayView<T, M>(ma::ndarray<T, M>(shape_from<M>(want))));

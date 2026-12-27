@@ -50,8 +50,12 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <stdexcept>
 #include <limits>
 #include <type_traits>
 #include <cstdlib>
@@ -262,13 +266,148 @@ void register_native_vector_factory(nb::module_& m) {
 }
 
 // ---------------------------------------------------------------------------
+// Integer accumulation for the i32/i64 dot, norm and matmul (#301)
+//
+// MTL5 accumulates in the element type, and i32/i64 wrap there: norm of one
+// int64 2**40 gave 0.0, and three int32 50000s dotted to -1089934592. So the
+// integer forms accumulate wider: dot and matmul sum the exact products in a
+// signed 128-bit integer, and norm sums in double. A dot or matmul that would
+// not fit even there raises OverflowError instead of wrapping, and a matmul
+// entry that does not fit the element type raises too.
+//
+// The 128-bit sum is written out by hand because MSVC has no __int128.
+// ---------------------------------------------------------------------------
+class ExactIntSum {
+public:
+    void add_product(std::int64_t a, std::int64_t b) {
+        const bool negative = (a < 0) != (b < 0);
+        const std::uint64_t ua = magnitude(a), ub = magnitude(b);
+        // 64 x 64 -> 128 unsigned, from 32-bit halves. |a|, |b| <= 2^63, so
+        // the product is at most 2^126 and fits the signed range.
+        const std::uint64_t a0 = ua & 0xffffffffu, a1 = ua >> 32;
+        const std::uint64_t b0 = ub & 0xffffffffu, b1 = ub >> 32;
+        const std::uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+        const std::uint64_t mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+        std::uint64_t lo = (mid << 32) | (p00 & 0xffffffffu);
+        std::uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+        if (negative) {  // two's complement negation of hi:lo
+            lo = ~lo + 1;
+            hi = ~hi + (lo == 0 ? 1 : 0);
+        }
+        add(lo, hi);
+    }
+
+    /// The exact sum is outside the signed 128-bit range. Partial sums may
+    /// leave it and come back: hi:lo is exact modulo 2^128, so only the net
+    /// count of wraps says whether the final sum fits.
+    bool overflowed() const { return wraps_ != 0; }
+
+    /// The sum as an int64, if it fits.
+    bool to_int64(std::int64_t& out) const {
+        const bool fits = (hi_ == 0 && (lo_ >> 63) == 0) ||
+                          (hi_ == ~std::uint64_t{0} && (lo_ >> 63) == 1);
+        if (fits) out = static_cast<std::int64_t>(lo_);
+        return fits;
+    }
+
+    /// The sum, rounded to double: once when it fits in int64, else within
+    /// about an ulp (hi * 2^64 + lo, two roundings).
+    double to_double() const {
+        std::int64_t v;
+        if (to_int64(v)) return static_cast<double>(v);
+        return std::ldexp(static_cast<double>(static_cast<std::int64_t>(hi_)), 64) +
+               static_cast<double>(lo_);
+    }
+
+private:
+    static std::uint64_t magnitude(std::int64_t x) {
+        return x < 0 ? std::uint64_t{0} - static_cast<std::uint64_t>(x)
+                     : static_cast<std::uint64_t>(x);
+    }
+
+    void add(std::uint64_t lo, std::uint64_t hi) {
+        const std::uint64_t new_lo = lo_ + lo;
+        const std::uint64_t carry = new_lo < lo_ ? 1 : 0;
+        const std::uint64_t new_hi = hi_ + hi + carry;
+        // Signed overflow: both operands of one sign, the sum of the other.
+        // Counted, not flagged: later terms can bring the sum back in range.
+        const bool sa = (hi_ >> 63) != 0, sb = (hi >> 63) != 0, sr = (new_hi >> 63) != 0;
+        if (sa == sb && sr != sa) wraps_ += sa ? -1 : 1;
+        lo_ = new_lo;
+        hi_ = new_hi;
+    }
+
+    std::uint64_t lo_ = 0, hi_ = 0;
+    std::int64_t wraps_ = 0;  // net wraps past +2^127 (+1) or below -2^127 (-1)
+};
+
+/// The exact dot product of n integers, as a double.
+template <typename T>
+    requires std::is_integral_v<T>
+double exact_int_dot(const T* a, const T* b, std::size_t n) {
+    ExactIntSum s;
+    for (std::size_t i = 0; i < n; ++i)
+        s.add_product(static_cast<std::int64_t>(a[i]), static_cast<std::int64_t>(b[i]));
+    if (s.overflowed())
+        throw std::overflow_error("dot: the exact sum of the products overflows 128 bits");
+    return s.to_double();
+}
+
+/// The 1-, 2- or infinity norm of n integers, accumulated in double.
+template <typename T>
+    requires std::is_integral_v<T>
+double int_norm(const T* x, std::size_t n, int ord) {
+    double acc = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double v = std::fabs(static_cast<double>(x[i]));
+        if (ord == 1) acc += v;
+        else if (ord == 2) acc += v * v;
+        else acc = std::max(acc, v);
+    }
+    return ord == 2 ? std::sqrt(acc) : acc;
+}
+
+/// C = A B for integer matrices, each entry summed exactly; an entry that does
+/// not fit T raises OverflowError rather than wrapping.
+template <typename T>
+    requires std::is_integral_v<T>
+mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
+                                      const mtl::mat::dense2D<T>& B) {
+    const std::size_t m = A.num_rows(), k = A.num_cols(), n = B.num_cols();
+    mtl::mat::dense2D<T> C(m, n);
+    // An empty product needs no column buffer: k can be huge in a (0, k) x
+    // (k, 0) product of zero-size operands.
+    if (m == 0 || n == 0) return C;
+    std::vector<T> col(k);
+    for (std::size_t j = 0; j < n; ++j) {
+        for (std::size_t p = 0; p < k; ++p) col[p] = B(p, j);
+        for (std::size_t i = 0; i < m; ++i) {
+            ExactIntSum s;
+            for (std::size_t p = 0; p < k; ++p)
+                s.add_product(static_cast<std::int64_t>(A(i, p)),
+                              static_cast<std::int64_t>(col[p]));
+            std::int64_t v;
+            if (s.overflowed() || !s.to_int64(v) ||
+                v < static_cast<std::int64_t>(std::numeric_limits<T>::min()) ||
+                v > static_cast<std::int64_t>(std::numeric_limits<T>::max()))
+                throw std::overflow_error(
+                    std::string("matmul: an entry of the product does not fit in ") +
+                    type_suffix<T>() + "; cast the operands to a wider type first");
+            C(i, j) = static_cast<T>(v);
+        }
+    }
+    return C;
+}
+
+// ---------------------------------------------------------------------------
 // Zero-copy matrix() factory — creates a view borrowing NumPy memory
 // ---------------------------------------------------------------------------
 /// The matrix products. Split out of register_native_matrix because they
 /// accumulate in the ELEMENT type: on an 8- or 16-bit operand that overflows
 /// almost immediately (a 2x2 of 100s gives 32 where the answer is 20000), so the
 /// narrow integer types get the container without it. mtl5.mixed is where an
-/// int32 accumulator will make these meaningful for them.
+/// int32 accumulator will make these meaningful for them. i32 and i64 take the
+/// exact path, exact_int_matmul, instead.
 template <typename T>
     requires std::is_arithmetic_v<T>
 void register_native_matrix_matmul(nb::class_<MatrixView<T>>& cls) {
@@ -277,18 +416,14 @@ void register_native_matrix_matmul(nb::class_<MatrixView<T>>& cls) {
         .def("__matmul__", [](const MV& A, const MV& B) {
             if (A.mat.num_cols() != B.mat.num_rows())
                 throw std::invalid_argument("matmul: A.num_cols != B.num_rows");
+            if constexpr (std::is_integral_v<T>) {
+                nogil guard;
+                return MV(exact_int_matmul(A.mat, B.mat));
+            }
             mtl::mat::dense2D<T> C(A.mat.num_rows(), B.mat.num_cols());
             {
-                nogil guard;
-                mtl::mat::dense2D<T> Ac(A.mat.num_rows(), A.mat.num_cols());
-                for (std::size_t i = 0; i < A.mat.num_rows(); ++i)
-                    for (std::size_t j = 0; j < A.mat.num_cols(); ++j)
-                        Ac(i, j) = A.mat(i, j);
-                mtl::mat::dense2D<T> Bc(B.mat.num_rows(), B.mat.num_cols());
-                for (std::size_t i = 0; i < B.mat.num_rows(); ++i)
-                    for (std::size_t j = 0; j < B.mat.num_cols(); ++j)
-                        Bc(i, j) = B.mat(i, j);
-                mtl::mult(Ac, Bc, C);
+                nogil guard;  // mult only reads A and B: no copies (#301)
+                mtl::mult(A.mat, B.mat, C);
             }
             return MV(std::move(C));
         })
@@ -296,15 +431,18 @@ void register_native_matrix_matmul(nb::class_<MatrixView<T>>& cls) {
             if (A.mat.num_cols() != x.vec.size())
                 throw std::invalid_argument("matmul: A.num_cols != len(x)");
             mtl::vec::dense_vector<T> y(A.mat.num_rows());
-            {
+            if constexpr (std::is_integral_v<T>) {
                 nogil guard;
-                mtl::mat::dense2D<T> Ac(A.mat.num_rows(), A.mat.num_cols());
-                for (std::size_t i = 0; i < A.mat.num_rows(); ++i)
-                    for (std::size_t j = 0; j < A.mat.num_cols(); ++j)
-                        Ac(i, j) = A.mat(i, j);
-                mtl::vec::dense_vector<T> xc(x.vec.size());
-                for (std::size_t i = 0; i < x.vec.size(); ++i) xc[i] = x.vec[i];
-                mtl::mult(Ac, xc, y);
+                const std::size_t n = x.vec.size();
+                mtl::mat::dense2D<T> X(n, 1);
+                for (std::size_t i = 0; i < n; ++i) X(i, 0) = x.vec[i];
+                const auto Y = exact_int_matmul(A.mat, X);
+                for (std::size_t i = 0; i < A.mat.num_rows(); ++i) y[i] = Y(i, 0);
+                return VectorView<T>(std::move(y));
+            }
+            {
+                nogil guard;  // mult only reads A and x: no copies (#301)
+                mtl::mult(A.mat, x.vec, y);
             }
             return VectorView<T>(std::move(y));
         });
@@ -362,17 +500,20 @@ void register_native_norm_overload(nb::module_& m) {
         const std::size_t n = a.shape(0);
         T* data = const_cast<T*>(a.data());
         nogil guard;
+        if constexpr (std::is_integral_v<T>) return int_norm(data, n, ord);
         auto v = mtl::vec::dense_vector<T>(n, data);
         if (ord == 1) return static_cast<double>(mtl::one_norm(v));
         if (ord == 2) return static_cast<double>(mtl::two_norm(v));
         return static_cast<double>(mtl::infinity_norm(v));
-    }, "x"_a, "ord"_a = 2);
+    }, nb::arg("x").noconvert(), "ord"_a = 2);
 
     // Overload on VectorView<T>
     m.def("norm", [](const VectorView<T>& vv, int ord) -> double {
         if (ord != 1 && ord != 2 && ord != -1)
             throw std::invalid_argument("ord must be 1, 2, or -1 (infinity)");
         nogil guard;
+        if constexpr (std::is_integral_v<T>)
+            return int_norm(vv.vec.data(), vv.vec.size(), ord);
         if (ord == 1) return static_cast<double>(mtl::one_norm(vv.vec));
         if (ord == 2) return static_cast<double>(mtl::two_norm(vv.vec));
         return static_cast<double>(mtl::infinity_norm(vv.vec));
@@ -415,16 +556,19 @@ void register_native_dot_overload(nb::module_& m) {
         T* ap = const_cast<T*>(a.data());
         T* bp = const_cast<T*>(b.data());
         nogil guard;
+        if constexpr (std::is_integral_v<T>) return exact_int_dot(ap, bp, n);
         auto va = mtl::vec::dense_vector<T>(n, ap);
         auto vb = mtl::vec::dense_vector<T>(n, bp);
         return static_cast<double>(mtl::dot(va, vb));
-    }, "a"_a, "b"_a);
+    }, nb::arg("a").noconvert(), nb::arg("b").noconvert());
 
     // VectorView overload
     m.def("dot", [](const VectorView<T>& a, const VectorView<T>& b) -> double {
         if (a.vec.size() != b.vec.size())
             throw std::invalid_argument("vectors must have the same length");
         nogil guard;
+        if constexpr (std::is_integral_v<T>)
+            return exact_int_dot(a.vec.data(), b.vec.data(), a.vec.size());
         return static_cast<double>(mtl::dot(a.vec, b.vec));
     }, "a"_a, "b"_a);
 }
@@ -625,10 +769,11 @@ void register_native_dense_ops(nb::module_& m) {
                 "matmul: A.num_cols must equal B.num_rows");
         Mat C(A_mv.mat.num_rows(), B_mv.mat.num_cols());
         {
+            // mult reads A and B and writes the fresh C, so it takes the
+            // operands as they are. Copying them first cost a full matrix
+            // per call (#301).
             nogil guard;
-            Mat A = copy_to_dense(A_mv);
-            Mat B = copy_to_dense(B_mv);
-            mtl::mult(A, B, C);
+            mtl::mult(A_mv.mat, B_mv.mat, C);
         }
         return MV(std::move(C));
     }, "A"_a, "B"_a, "Matrix-matrix multiplication: C = A @ B");
@@ -643,8 +788,9 @@ void register_native_dense_ops(nb::module_& m) {
         Mat C(A_np.shape(0), B_np.shape(1));
         {
             nogil guard;
-            Mat A = copy_ndarray_to_dense<T>(A_np);
-            Mat B = copy_ndarray_to_dense<T>(B_np);
+            // Views of the C-contiguous arrays: mult only reads them.
+            const Mat A(A_np.shape(0), A_np.shape(1), const_cast<T*>(A_np.data()));
+            const Mat B(B_np.shape(0), B_np.shape(1), const_cast<T*>(B_np.data()));
             mtl::mult(A, B, C);
         }
         return MV(std::move(C));
@@ -657,11 +803,10 @@ void register_native_dense_ops(nb::module_& m) {
                 "matvec: A.num_cols must equal len(x)");
         Vec y(A_mv.mat.num_rows());
         {
+            // No copy of A or x: mult only reads them (#301). At n = 4000 the
+            // copy was most of the call's time and a matrix of extra memory.
             nogil guard;
-            Mat A = copy_to_dense(A_mv);
-            Vec x(x_vv.vec.size());
-            for (std::size_t i = 0; i < x_vv.vec.size(); ++i) x[i] = x_vv.vec[i];
-            mtl::mult(A, x, y);
+            mtl::mult(A_mv.mat, x_vv.vec, y);
         }
         return VV(std::move(y));
     }, "A"_a, "x"_a, "Matrix-vector multiplication: y = A @ x");
@@ -1879,9 +2024,10 @@ NB_MODULE(_core, m) {
     // The dot results are MTL5's documented two's-complement wrapping and become
     // useful the moment an int32 accumulator is supplied. `two_norm` is worse
     // than wrapping: it takes sqrt of a sum that has wrapped, and of a NEGATIVE
-    // one for i16, so it yields nan. i32 has the same failure but only past
-    // ~46341, where an 8-bit sum of squares overflows at two elements of 12 --
-    // an edge case there, essentially every input here.
+    // one for i16, so it yields nan. i32 and i64 had the same failure, reached
+    // with ordinary values (three int32 50000s dotted to -1089934592), so they
+    // now accumulate wider (ExactIntSum, #301): it is the user's decision that
+    // they compute, rather than be withheld as these are.
     //
     // Exposing an operation that is wrong for almost all inputs is worse than
     // not exposing it, so these three carry data and nothing else until the
