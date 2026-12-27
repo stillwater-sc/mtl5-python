@@ -781,11 +781,40 @@ def det(A):
         except RuntimeError:  # a zero pivot, or a NaN, which _det gives as NaN
             return complex("nan+nanj") if _np.isnan(A.to_numpy()).any() else complex(0.0)
         swaps = int(_np.count_nonzero(f.pivots != _np.arange(len(f.pivots))))
-        # In complex128: a complex64 product of [2**-80, 2**-80, 2**80, 2**80]
-        # underflows to 0 at its second step (local CodeRabbit review).
-        d = complex(_np.prod(_np.diagonal(f.U.to_numpy()), dtype=_np.complex128))
-        return -d if swaps % 2 else d
+        return _scaled_product(_np.diagonal(f.U.to_numpy()), negate=swaps % 2 == 1)
     return _det(A)
+
+
+def _scaled_product(values, negate=False):
+    """The product of complex values, with the running product kept in
+    [0.5, 1) in magnitude and its binary exponent carried apart, so it
+    neither overflows nor underflows before the end: in complex64, or even
+    complex128, [2**-80, 2**-80, 2**80, 2**80] underflowed to 0 and
+    [2**600, 2**600, 2**-600, 2**-600] overflowed to inf, for a determinant
+    of exactly 1 (local CodeRabbit review). Rescaling by powers of 2 is exact."""
+    import math
+
+    m, e = complex(-1.0 if negate else 1.0), 0
+    for z in values:
+        m *= complex(z)
+        a = abs(m)
+        if a == 0 or not math.isfinite(a):
+            break  # an exact zero, or a NaN or inf that rescaling cannot help
+        _, k = math.frexp(a)
+        m = complex(math.ldexp(m.real, -k), math.ldexp(m.imag, -k))
+        e += k
+    return complex(_ldexp_inf(m.real, e), _ldexp_inf(m.imag, e))
+
+
+def _ldexp_inf(x, e):
+    """math.ldexp, with an overflow giving a signed inf, as float arithmetic
+    does, rather than OverflowError."""
+    import math
+
+    try:
+        return math.ldexp(x, e)
+    except OverflowError:
+        return math.copysign(math.inf, x)
 
 
 _native_cholesky = cholesky

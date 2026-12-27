@@ -54,11 +54,22 @@ class TestComplexNdarray:
         np.testing.assert_allclose(d, np.linalg.det(A), rtol=tol(dt) * 10)
         np.testing.assert_allclose(mtl5.det(mtl5.matrix(A.astype(dt))), d)
 
-    def test_det_product_does_not_underflow_in_complex64(self):
-        """The determinant is exactly 1; the complex64 partial product
-        2**-160 underflowed to 0 (local CodeRabbit review)."""
-        d = np.diag(np.array([2.0**-80, 2.0**-80, 2.0**80, 2.0**80])).astype(np.complex64)
-        assert mtl5.det(d) == 1
+    @pytest.mark.parametrize(
+        ("diag", "dt"),
+        [
+            ([2.0**-80, 2.0**-80, 2.0**80, 2.0**80], np.complex64),
+            ([2.0**600, 2.0**600, 2.0**-600, 2.0**-600], np.complex128),
+            ([2.0**-600, 2.0**-600, 2.0**600, 2.0**600], np.complex128),
+        ],
+        ids=["c64-underflow", "c128-overflow", "c128-underflow"],
+    )
+    def test_det_partial_products_stay_in_range(self, diag, dt):
+        """The determinant is exactly 1; a partial product left the type's
+        range (local CodeRabbit review)."""
+        assert mtl5.det(np.diag(np.array(diag)).astype(dt)) == 1
+
+    def test_det_that_truly_overflows_is_inf(self):
+        assert np.isinf(mtl5.det(np.diag([2.0**600, 2.0**600]).astype(complex)))
 
     def test_det_edges(self):
         swap = np.array([[0, 1], [1, 0]], complex)
