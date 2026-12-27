@@ -16,7 +16,8 @@ Both tests run at f32, f64, posit32, and posit64 and report the relative
 error against an exact reference. The Hilbert reference is the exact
 solution of the system as given, solved in rational arithmetic
 (fractions.Fraction, standard library). The harmonic reference is an
-mpmath sum, falling back to a long-double sum if mpmath is not installed.
+mpmath sum, falling back to math.fsum of the float64 terms if mpmath is not
+installed.
 
 Every sum is sequential, one term at a time, in every format: `np.cumsum`
 accumulates in the array's dtype, and `mtl5.dot` against a ones vector
@@ -164,16 +165,28 @@ def harmonic_series_test(n_terms: int) -> dict[str, tuple[float, float]]:
     return errors
 
 
-def main():
+def positive_int(text: str) -> int:
+    """An argparse type: --harmonic-terms 0 raised IndexError, and --n 0
+    LinAlgError, from deep inside the run (#300)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected an integer, got {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Posit vs IEEE Float precision showcase")
-    parser.add_argument("--n", type=int, default=8, help="Hilbert matrix size")
+    parser.add_argument("--n", type=positive_int, default=8, help="Hilbert matrix size")
     parser.add_argument(
         "--harmonic-terms",
-        type=int,
+        type=positive_int,
         default=100_000,
         help="Number of harmonic series terms to sum",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     print(f"MTL5 v{mtl5.__version__} — Precision Showcase")
     print(f"  Backends: {mtl5.backends()}")

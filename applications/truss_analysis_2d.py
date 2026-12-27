@@ -125,6 +125,16 @@ def compute_member_forces(
     return forces
 
 
+def member_color(force: float, zero_tol: float) -> str:
+    """The plot's colour for a member: blue in tension, red in compression,
+    grey for a zero-force member. The table's zero_tol decides zero, so a
+    member the table calls Zero is not coloured by the sign of its rounding
+    noise (#300)."""
+    if abs(force) <= zero_tol:
+        return "gray"
+    return "blue" if force > 0 else "red"
+
+
 def warren_bridge_truss() -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int], float, float]:
     """Define a Warren bridge truss with 8 nodes and 14 members.
 
@@ -152,29 +162,6 @@ def warren_bridge_truss() -> tuple[np.ndarray, np.ndarray, np.ndarray, list[int]
     )
 
     # Element connectivity [node_i, node_j]
-    elements = np.array(
-        [
-            # Bottom chord
-            [0, 1],
-            [1, 2],
-            [2, 3],
-            [3, 4],
-            # Top chord
-            [5, 6],
-            [6, 7],
-            # Diagonals (Warren pattern)
-            [0, 5],
-            [5, 1],
-            [1, 6],
-            [6, 2],
-            [2, 6],  # note: same as [6,2] but different direction check
-            [6, 3],
-            [3, 7],
-            [7, 4],
-        ]
-    )
-
-    # Remove duplicate element [2,6] / [6,2]
     elements = np.array(
         [
             [0, 1],
@@ -310,7 +297,7 @@ def main():
                             nodes[i, 1] + scale * u[2 * i + 1],
                             nodes[j, 1] + scale * u[2 * j + 1],
                         ]
-                        color = "blue" if forces[idx] > 0 else "red"
+                        color = member_color(forces[idx], zero_tol)
                         lw = 1 + 3 * abs(forces[idx]) / max(abs(forces))
                     else:
                         x = [nodes[i, 0], nodes[j, 0]]

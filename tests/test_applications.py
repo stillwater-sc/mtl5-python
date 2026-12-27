@@ -14,6 +14,7 @@ the working directory, and from the repository root the source tree's
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import os
 import re
@@ -26,7 +27,24 @@ import pytest
 APPS = Path(__file__).resolve().parent.parent / "applications"
 
 
-def run(script: str, *args: str, cwd: Path, expect: int = 0, env_extra: dict | None = None) -> str:
+def load_app(name: str):
+    """Import applications/<name>.py, without running its main()."""
+    spec = importlib.util.spec_from_file_location(name, APPS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run(
+    script: str,
+    *args: str,
+    cwd: Path,
+    expect: int = 0,
+    env_extra: dict | None = None,
+    stderr: bool = False,
+) -> str:
+    """Run an application script; return its stdout, followed by its stderr
+    when `stderr` is set (argparse writes its usage errors there)."""
     env = dict(os.environ)
     env.update(env_extra or {})
     # The scripts print α, ₂ and κ: without this, a Windows child writing to
@@ -46,7 +64,7 @@ def run(script: str, *args: str, cwd: Path, expect: int = 0, env_extra: dict | N
         f"{script} {' '.join(args)} exited {proc.returncode}, expected {expect}:\n"
         f"{proc.stdout[-3000:]}\n{proc.stderr[-3000:]}"
     )
-    return proc.stdout
+    return proc.stdout + proc.stderr if stderr else proc.stdout
 
 
 _FLOAT = re.compile(r"[-+]?(?:\d+\.\d+(?:e[-+]?\d+)?|nan|inf)", re.IGNORECASE)
@@ -133,6 +151,20 @@ class TestPrecisionShowcase:
         p64_rel, _ = table_row(out, "posit64", 2)
         assert p64_rel < 1e-8
 
+    @pytest.mark.parametrize("option", ["--harmonic-terms", "--n"])
+    @pytest.mark.parametrize("value", ["0", "-3"])
+    def test_a_size_below_one_is_a_usage_error(self, option, value, tmp_path):
+        # #300: --harmonic-terms 0 raised IndexError, and --n 0 LinAlgError,
+        # from deep inside the run. argparse refuses them, with exit status 2.
+        out = run("precision_showcase.py", option, value, cwd=tmp_path, expect=2, stderr=True)
+        assert f"argument {option}: must be at least 1, got {value}" in out
+        assert "Traceback" not in out
+
+    def test_the_docstring_names_the_fallback_reference(self):
+        # #300: it said "a long-double sum", which #269 replaced by math.fsum.
+        doc = load_app("precision_showcase").__doc__
+        assert "math.fsum" in doc and "long-double" not in doc
+
     def test_the_harmonic_reference_does_not_depend_on_mpmath_or_long_double(self, tmp_path):
         # #269: without mpmath the reference was a long double sum, which is
         # a double sum on MSVC and macOS arm64: 12.090146129863433, 6 ulps
@@ -174,6 +206,23 @@ class TestTruss:
         assert len(zero) == 2, out
         assert "-0.000" not in out
         assert not re.search(r"\s0\.000\s.*(Tension|Compress)", out)
+
+    def test_the_results_are_pinned(self, tmp_path):
+        # #300: only the labels were checked. The Warren truss is statically
+        # determinate, so its forces are exact: 20 kN in the top chord.
+        out = run("truss_analysis_2d.py", cwd=tmp_path)
+        assert "Max |stress| = 20.00 MPa" in out
+        assert "Max |displacement| = 1.8039 mm" in out
+        assert re.search(r"7\s+5-1\s+11\.180\s+11\.18\s+Tension", out), out
+        assert re.search(r"6\s+0\.3000\s+-1\.4053", out), out
+
+    def test_the_plot_colours_zero_members_by_the_tables_tolerance(self):
+        # #300: the plot coloured by forces[idx] > 0, so a zero-force member
+        # of -1e-12 N was drawn red, in compression, which the table calls Zero.
+        member_color = load_app("truss_analysis_2d").member_color
+        assert member_color(-1e-12, 1e-5) == member_color(1e-12, 1e-5) == "gray"
+        assert member_color(0.0, 1e-5) == "gray"
+        assert member_color(2e4, 1e-5) == "blue" and member_color(-2e4, 1e-5) == "red"
 
 
 # The largest RMSE each type may have, relative to f64's (see below).
@@ -238,11 +287,40 @@ class TestPandasSensorAnalysis:
         out = run("pandas_sensor_analysis.py", cwd=tmp_path)
         assert "aggregate dtypes: ['posit16']" in out
 
+    def test_the_grouped_sum_runs_and_is_compared_with_float64(self, tmp_path):
+        # #300: the closing remarks said groupby sum works on posit16, and the
+        # script never ran it. The posit16 sum is rounded at the sum's
+        # magnitude, about 1.6e4, where posit16's spacing is 64.
+        pytest.importorskip("pandas")
+        out = run("pandas_sensor_analysis.py", cwd=tmp_path)
+        header = next(line for line in out.splitlines() if "hum_sum_f64" in line).split()
+        row = next(line for line in out.splitlines() if line.startswith("sensor-00")).split()
+        values = dict(zip(header, map(float, row[1:])))
+        assert values["hum_sum"] == pytest.approx(16384.0)
+        assert values["hum_sum_f64"] == pytest.approx(16372.562, abs=1e-3)
+        assert abs(values["hum_sum"] - values["hum_sum_f64"]) <= 64
+        assert values["temp_mean"] == pytest.approx(21.641, abs=1e-3)
+
 
 class TestSklearnPipeline:
     def test_runs(self, tmp_path):
         pytest.importorskip("sklearn")
-        run("sklearn_pipeline.py", cwd=tmp_path)
+        out = run("sklearn_pipeline.py", cwd=tmp_path)
+        # #300: only the exit status was checked. The rows are seeded.
+        rows = {
+            line.split()[0]: [float(v) for v in line.split()[1:]]
+            for line in out.splitlines()
+            if line.split() and line.split()[0] in {"f64", "f32", "posit16", "fp16"}
+        }
+        assert set(rows) == {"f64", "f32", "posit16", "fp16"}, out
+        assert rows["f64"][2] == pytest.approx(1.0553e-02, rel=1e-4)
+        assert rows["f64"][3] == pytest.approx(0.9995293, abs=1e-7)
+        # Each 16-bit format's rounding stays under the noise, so it costs
+        # less than 0.1% of the MSE, which stays above the noise floor 1e-2.
+        for name in ("f32", "posit16", "fp16"):
+            assert rows[name][2] == pytest.approx(rows["f64"][2], rel=1e-3), name
+            assert rows[name][2] > 1e-2
+        assert rows["posit16"][1] < rows["fp16"][1] < 1e-2  # max |rounding|
 
 
 @pytest.mark.parametrize(
