@@ -521,3 +521,12 @@ class TestInputTypes:
         assert mtl5.sum_k(np.float32(2.5)) == 2.5
         assert mtl5.sum_k(np.array(7.0)) == 7.0
         assert mtl5.dot_k(2.0, 3.0) == np.dot(2.0, 3.0) == 6.0
+
+
+def test_a_strided_integer_array_is_summed_exactly():
+    """_ieee made it contiguous, then cast it: two copies, now one (#302)."""
+    x = np.arange(20, dtype=np.int32)[::3]
+    assert mtl5.sum_k(x) == float(x.sum())
+    assert mtl5.dot_k(x, x) == float(x.astype(np.int64) @ x)
+    h = np.arange(8, dtype=np.float16)[::2]
+    assert mtl5.sum_k(h) == float(h.astype(np.float32).sum())

@@ -171,3 +171,55 @@ class TestImportUniversalTypes:
         assert hasattr(mtl5, "vector_fp16")
         assert hasattr(mtl5, "matrix_fp8")
         assert hasattr(mtl5, "matrix_fp16")
+
+
+# --- #302 --------------------------------------------------------------------
+
+_UNIV = list(mtl5._UNIVERSAL_DTYPES)
+
+
+class TestUniversalCopy:
+    """Universal containers had no copy(): duplicating a posit matrix took a
+    round trip through float64, which drops a cascade's digits (#302)."""
+
+    @pytest.mark.parametrize("name", _UNIV)
+    def test_matrix_copy_is_bit_exact_and_independent(self, name):
+        A = (
+            mtl5.generators.hilbert(3, dtype=name)
+            if name in ("dd_cascade", "td_cascade", "qd_cascade", "posit64")
+            else mtl5.convert(np.array([[1 / 3, -2.5, 7.0], [0.1, 1e-3, 3.0]]), name)
+        )
+        C = A.copy()
+        assert type(C) is type(A) and C.shape == A.shape
+        np.testing.assert_array_equal(C._to_bits(), A._to_bits())
+        before = A._to_bits().copy()
+        C[0, 0] = 2.0
+        np.testing.assert_array_equal(A._to_bits(), before)
+
+    @pytest.mark.parametrize("name", _UNIV)
+    def test_vector_copy_is_bit_exact_and_independent(self, name):
+        v = mtl5.convert(np.array([1 / 3, -2.5, 7.0]), name)
+        c = v.copy()
+        assert type(c) is type(v) and len(c) == len(v)
+        np.testing.assert_array_equal(c._to_bits(), v._to_bits())
+        before = v._to_bits().copy()
+        c[0] = 2.0
+        np.testing.assert_array_equal(v._to_bits(), before)
+
+    def test_a_cascade_keeps_its_low_limbs(self):
+        A = mtl5.generators.hilbert(3, dtype="qd_cascade")
+        bits = A.copy()._to_bits().view(np.float64).reshape(3, 3, 4)
+        assert bits[0, 2, 1] != 0.0  # 1/3's second limb survives
+
+    @pytest.mark.parametrize("name", ["posit32", "qd_cascade"])
+    def test_empty(self, name):
+        assert mtl5.convert(np.zeros((0, 3)), name).copy().shape == (0, 3)
+        assert len(mtl5.convert(np.zeros(0), name).copy()) == 0
+
+    def test_only_copy_is_added(self):
+        """The decision on #302: copy() only; to_universal stays the way to
+        NumPy, and there is no to/T/@/is_view."""
+        cls = type(mtl5.convert(np.eye(2), "posit32"))
+        assert hasattr(cls, "copy")
+        for name in ("to", "T", "is_view", "__matmul__"):
+            assert not hasattr(cls, name), name

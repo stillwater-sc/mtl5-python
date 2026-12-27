@@ -785,3 +785,99 @@ class TestIsPositiveDefinite:
     def test_a_non_symmetric_matrix_is_not(self):
         N = np.triu(np.ones((3, 3))) + 2 * np.eye(3)
         assert not mtl5.is_positive_definite(M(N))
+
+
+# --- #302 --------------------------------------------------------------------
+
+
+class TestQRSolveTakesAnNdarray:
+    """QRFactor.solve took only an MTL5 vector; LUFactor.solve takes either."""
+
+    @pytest.mark.parametrize("dt", [np.float32, np.float64, np.complex64, np.complex128])
+    def test_ndarray_b(self, dt):
+        A = np.array([[2.0, 1.0], [1.0, 3.0], [0.0, 1.0]]).astype(dt)
+        x = np.array([1.0, -2.0]).astype(dt)
+        b = A @ x
+        got = mtl5.qr(A).solve(b).to_numpy()
+        np.testing.assert_allclose(got, x, rtol=1e-5 if dt in (np.float32, np.complex64) else 1e-12)
+        np.testing.assert_array_equal(got, mtl5.qr(A).solve(mtl5.vector(b.copy())).to_numpy())
+
+    def test_strided_and_read_only_b(self):
+        f = mtl5.qr(np.eye(3))
+        b = np.arange(6.0)[::2]
+        np.testing.assert_array_equal(f.solve(b).to_numpy(), b)
+        r = np.ones(3)
+        r.flags.writeable = False
+        np.testing.assert_array_equal(f.solve(r).to_numpy(), r)
+
+    def test_another_dtype_is_refused(self):
+        with pytest.raises(TypeError, match="b must be float64"):
+            mtl5.qr(np.eye(3)).solve(np.ones(3, np.float32))
+        with pytest.raises(TypeError, match="b must be complex128"):
+            mtl5.qr(np.eye(3, dtype=complex)).solve(np.ones(3))
+
+
+class TestQRRankDeficiency:
+    """QR does not pivot, so a numerically rank-deficient A solves to a
+    least-squares solution that is not the minimum-norm one. That is
+    documented, not refused: a rank threshold on R would also refuse a full
+    rank Hilbert matrix, which QR solves backward stably."""
+
+    def test_documented_behaviour(self):
+        x = mtl5.qr(np.ones((3, 2))).solve(np.ones(3)).to_numpy()
+        np.testing.assert_allclose(np.ones((3, 2)) @ x, np.ones(3), atol=1e-14)
+        assert np.linalg.norm(x) > np.linalg.norm([0.5, 0.5]) + 0.1  # not minimum-norm
+        for doc in (mtl5.qr.__doc__, mtl5._core.QRFactor_f64.solve.__doc__):
+            assert "minimum-norm" in doc and "svd" in doc
+
+    def test_ill_conditioned_full_rank_still_solves(self):
+        H = mtl5.generators.hilbert(12).to_numpy()
+        b = H @ np.ones(12)
+        x = mtl5.qr(H).solve(b).to_numpy()
+        assert np.linalg.norm(H @ x - b) <= 1e-14 * np.linalg.norm(b)
+
+
+class TestEighNeedsSymmetric:
+    """eigh/eigvalsh read the whole matrix as if symmetric: a non-symmetric A
+    gave eigenvalues of neither triangle from n = 3 up."""
+
+    @pytest.mark.parametrize("fn", ["eigh", "eigvalsh"])
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_non_symmetric_is_refused(self, fn, dt):
+        A = np.random.default_rng(0).standard_normal((4, 4)).astype(dt)
+        with pytest.raises(ValueError, match="not symmetric.*mtl5.eig"):
+            getattr(mtl5, fn)(mtl5.matrix(A))
+
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_a_rounded_product_passes(self, dt):
+        X = np.random.default_rng(1).standard_normal((40, 25)).astype(dt)
+        S = X @ X.T  # symmetric up to rounding, not bit for bit
+        w = mtl5.eigvalsh(mtl5.matrix(S))
+        ref = np.linalg.eigvalsh(S.astype(np.float64))
+        np.testing.assert_allclose(w, ref, atol=1e-3 * abs(ref).max() if dt == np.float32 else 1e-9)
+
+    def test_symmetric_matches_numpy(self):
+        X = np.random.default_rng(2).standard_normal((6, 6))
+        S = X + X.T
+        w, Q = mtl5.eigh(mtl5.matrix(S))
+        np.testing.assert_allclose(np.sort(w), np.linalg.eigvalsh(S), atol=1e-10)
+        np.testing.assert_allclose(Q @ np.diag(w) @ Q.T, S, atol=1e-10)
+
+    @pytest.mark.parametrize("fn", ["eigh", "eigvalsh"])
+    @pytest.mark.parametrize(
+        "where", [((0, 1), (1, 0)), ((0, 1),), ((2, 2),), ((1, 2), (2, 1))], ids=str
+    )
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_non_finite_is_refused_wherever_it_is(self, fn, where, bad):
+        """A NaN max was overwritten by the next finite entry, so the check
+        passed it on to MTL5, which caught it with its own message; the check
+        now refuses it itself, naming the call and the entry (local
+        CodeRabbit review)."""
+        S = np.eye(3)
+        for ij in where:
+            S[ij] = bad
+        with pytest.raises(ValueError, match=rf"^{fn}: A has a NaN or infinite entry at \["):
+            getattr(mtl5, fn)(mtl5.matrix(S))
+
+    def test_docstring(self):
+        assert "must be symmetric" in mtl5.eigh.__doc__
