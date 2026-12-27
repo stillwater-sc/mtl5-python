@@ -2755,6 +2755,39 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.22 (2026-12-27)
+
+### Bug Fixes
+
+- **ndarray, ops**: Checked zeros size, i32/i64 dot/norm/matmul accumulate wider, no silent dtype
+  conversion, NaN min/max, float32 sum in double, no operand copies in matvec/matmul
+  ([#303](https://github.com/stillwater-sc/mtl5-python/pull/303),
+  [`991a982`](https://github.com/stillwater-sc/mtl5-python/commit/991a982fbd479b7ff4619f06e76a5ee9d3b9de8e))
+
+- **ndarray, ops**: Checked zeros size, i32/i64 ops accumulate wider, no silent dtype conversion,
+  NaN min/max, float32 sum in double, no operand copies
+  ([#303](https://github.com/stillwater-sc/mtl5-python/pull/303),
+  [`991a982`](https://github.com/stillwater-sc/mtl5-python/commit/991a982fbd479b7ff4619f06e76a5ee9d3b9de8e))
+
+- **ops**: Count 128-bit wraps in the exact integer sum instead of a sticky flag
+  ([#303](https://github.com/stillwater-sc/mtl5-python/pull/303),
+  [`991a982`](https://github.com/stillwater-sc/mtl5-python/commit/991a982fbd479b7ff4619f06e76a5ee9d3b9de8e))
+
+- **ops**: Noconvert on the complex ndarray norm/dot; a mixed integer/float pair takes NumPy's
+  result type ([#303](https://github.com/stillwater-sc/mtl5-python/pull/303),
+  [`991a982`](https://github.com/stillwater-sc/mtl5-python/commit/991a982fbd479b7ff4619f06e76a5ee9d3b9de8e))
+
+- **ops**: Return an empty integer product before allocating its column buffer
+  ([#303](https://github.com/stillwater-sc/mtl5-python/pull/303),
+  [`991a982`](https://github.com/stillwater-sc/mtl5-python/commit/991a982fbd479b7ff4619f06e76a5ee9d3b9de8e))
+
+### Documentation
+
+- Session log and CHANGELOG for #291-#293 (#294, #295, #296)
+  ([#297](https://github.com/stillwater-sc/mtl5-python/pull/297),
+  [`73aabeb`](https://github.com/stillwater-sc/mtl5-python/commit/73aabeb57d2b801c8c31d4d349383d0887122812))
+
+
 ## v5.28.21 (2026-12-26)
 
 ### Bug Fixes
