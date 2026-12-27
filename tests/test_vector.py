@@ -410,6 +410,16 @@ class TestIntegerOpsAccumulateWider:
         with pytest.raises(OverflowError, match="128 bits"):
             mtl5.dot(x, x)
 
+    def test_partial_sums_may_leave_128_bits(self):
+        """Eight products of 2**124 reach 2**127, out of range, and eight more
+        bring the exact sum back to 0: the wrap is counted, not sticky."""
+        a = np.full(16, 2**62, np.int64)
+        b = np.array([2**62] * 8 + [-(2**62)] * 8, np.int64)
+        assert mtl5.dot(a, b) == 0.0
+        assert mtl5.dot(-a, b) == 0.0
+        m = mtl5.matrix(a.reshape(1, 16)) @ mtl5.matrix(b.reshape(16, 1))
+        assert m.to_numpy()[0, 0] == 0
+
     def test_int32_matmul_exact_when_it_fits(self):
         a = np.full((3, 3), 20000, np.int32)  # entries 1.2e9 < 2**31
         m = mtl5.matrix(a)

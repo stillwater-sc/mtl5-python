@@ -297,7 +297,10 @@ public:
         add(lo, hi);
     }
 
-    bool overflowed() const { return overflow_; }
+    /// The exact sum is outside the signed 128-bit range. Partial sums may
+    /// leave it and come back: hi:lo is exact modulo 2^128, so only the net
+    /// count of wraps says whether the final sum fits.
+    bool overflowed() const { return wraps_ != 0; }
 
     /// The sum as an int64, if it fits.
     bool to_int64(std::int64_t& out) const {
@@ -327,14 +330,15 @@ private:
         const std::uint64_t carry = new_lo < lo_ ? 1 : 0;
         const std::uint64_t new_hi = hi_ + hi + carry;
         // Signed overflow: both operands of one sign, the sum of the other.
+        // Counted, not flagged: later terms can bring the sum back in range.
         const bool sa = (hi_ >> 63) != 0, sb = (hi >> 63) != 0, sr = (new_hi >> 63) != 0;
-        if (sa == sb && sr != sa) overflow_ = true;
+        if (sa == sb && sr != sa) wraps_ += sa ? -1 : 1;
         lo_ = new_lo;
         hi_ = new_hi;
     }
 
     std::uint64_t lo_ = 0, hi_ = 0;
-    bool overflow_ = false;
+    std::int64_t wraps_ = 0;  // net wraps past +2^127 (+1) or below -2^127 (-1)
 };
 
 /// The exact dot product of n integers, as a double.
