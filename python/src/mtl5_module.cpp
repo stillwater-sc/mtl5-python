@@ -451,18 +451,26 @@ mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
         for (std::size_t j = 0; j < n; ++j) mb = std::max(mb, int_magnitude(B(p, j)));
 
     if (int64_sum_is_exact(ma, mb, k)) {
-        // B widened to int64 once, row-major, so the inner loop is a plain
-        // int64 multiply-add over contiguous rows.
-        std::vector<std::int64_t> Bw(k * n), crow(n);
-        for (std::size_t p = 0; p < k; ++p)
-            for (std::size_t j = 0; j < n; ++j) Bw[p * n + j] = static_cast<std::int64_t>(B(p, j));
+        // B's entries are widened in the multiply loop, not copied: a widened
+        // copy of all of B doubled an i32 operand's memory (local CodeRabbit
+        // review). Only one row of C is held in int64.
+        // Rows of B are read through a pointer when they are contiguous (a
+        // C-ordered matrix), which the compiler vectorizes; else through B(p, j).
+        const bool rows_contiguous = n < 2 || &B(0, 1) == &B(0, 0) + 1;
+        std::vector<std::int64_t> crow(n);
         for (std::size_t i = 0; i < m; ++i) {
             std::fill(crow.begin(), crow.end(), std::int64_t{0});
             for (std::size_t p = 0; p < k; ++p) {
                 const auto a = static_cast<std::int64_t>(A(i, p));
                 if (a == 0) continue;
-                const std::int64_t* b = Bw.data() + p * n;
-                for (std::size_t j = 0; j < n; ++j) crow[j] += a * b[j];
+                if (rows_contiguous) {
+                    const T* b = &B(p, 0);
+                    for (std::size_t j = 0; j < n; ++j)
+                        crow[j] += a * static_cast<std::int64_t>(b[j]);
+                } else {
+                    for (std::size_t j = 0; j < n; ++j)
+                        crow[j] += a * static_cast<std::int64_t>(B(p, j));
+                }
             }
             for (std::size_t j = 0; j < n; ++j) {
                 if (crow[j] < lo || crow[j] > hi) throw_matmul_entry_overflow(type_suffix<T>());
