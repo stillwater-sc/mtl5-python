@@ -651,8 +651,95 @@ class TestNonAsciiPaths:
         gz.write_bytes(gzip.compress(plain.read_bytes()))
         np.testing.assert_array_equal(mtl5.io.mm_read_dense(gz).to_numpy(), np.eye(2))
 
+    def test_a_non_ascii_suffix(self, tmp_path, platform, monkeypatch):
+        """The staged name is fixed ASCII: 'm.\u03bb.mtx' must not be staged
+        as 'in.\u03bb.mtx' (local CodeRabbit review). Linux opens either, so
+        the paths that reach MTL5 are recorded and checked."""
+        seen = []
+        real = mtl5.io._io
+
+        class Recording:
+            def __getattr__(self, name):
+                fn = getattr(real, name)
+
+                def call(*args):
+                    seen.extend(a for a in args if isinstance(a, str))
+                    return fn(*args)
+
+                return call
+
+        monkeypatch.setattr(mtl5.io, "_io", Recording())
+        for name in ("m.\u03bb.mtx", "m.\u03bb", "\u03bb"):
+            p = tmp_path / name
+            mtl5.io.mm_write(p, np.eye(2))
+            np.testing.assert_array_equal(mtl5.io.mm_read_dense(p).to_numpy(), np.eye(2))
+        paths = [a for a in seen if a]  # the comment argument is ""
+        assert len(paths) == 6
+        if platform == "as-windows":
+            assert all(p.isascii() for p in paths), paths
+
     def test_errors_are_open_s(self, tmp_path, platform):
         with pytest.raises(FileNotFoundError):
             mtl5.io.mm_read(tmp_path / f"{self.NAME}.mtx")
         with pytest.raises(FileNotFoundError):
             mtl5.io.mm_write(tmp_path / "missing" / f"{self.NAME}.mtx", np.eye(2))
+
+
+class TestStagingDirectory:
+    """On Windows the temporary directory can itself be non-ASCII (a user
+    name such as C:\\Users\\\u03bb); the staging directory must not be."""
+
+    @pytest.fixture
+    def as_windows(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(mtl5.io.sys, "platform", "win32")
+        bad = tmp_path / "temp-\u03bb"
+        bad.mkdir()
+        monkeypatch.setattr(mtl5.io.tempfile, "gettempdir", lambda: str(bad))
+        monkeypatch.setattr(mtl5.io, "_short_path", lambda p: None)
+        return tmp_path
+
+    def test_public_is_used(self, as_windows, monkeypatch):
+        public = as_windows / "public"
+        public.mkdir()
+        monkeypatch.setenv("PUBLIC", str(public))
+        used = []
+        real = mtl5.io.tempfile.TemporaryDirectory
+        monkeypatch.setattr(
+            mtl5.io.tempfile,
+            "TemporaryDirectory",
+            lambda dir=None: used.append(dir) or real(dir=dir),
+        )
+        p = as_windows / "\u00fc.mtx"
+        mtl5.io.mm_write(p, np.eye(2))
+        np.testing.assert_array_equal(mtl5.io.mm_read_dense(p).to_numpy(), np.eye(2))
+        assert used == [str(public), str(public)]
+
+    def test_a_short_path_is_used(self, as_windows, monkeypatch):
+        short = as_windows / "short"
+        short.mkdir()
+        monkeypatch.delenv("PUBLIC", raising=False)
+        monkeypatch.setattr(mtl5.io, "_short_path", lambda p: str(short))
+        assert mtl5.io._ascii_tmpdir() == str(short)
+
+    def test_no_ascii_directory(self, as_windows, monkeypatch):
+        monkeypatch.delenv("PUBLIC", raising=False)
+        with pytest.raises(OSError, match="set TEMP"):
+            mtl5.io.mm_write(as_windows / "\u00fc.mtx", np.eye(2))
+
+
+class TestSparseSubclass:
+    def test_a_subclass_of_a_scipy_matrix(self, tmp_path):
+        """A subclass is defined outside scipy.sparse; it was passed through
+        to the binding unconverted (local CodeRabbit review)."""
+        sp = pytest.importorskip("scipy.sparse")
+
+        class Mine(sp.csr_matrix):
+            pass
+
+        S = Mine(sp.eye(3, format="csr"))
+        mtl5.io.mm_write_sparse(tmp_path / "s.mtx", S)
+        mtl5.io.spy(S, tmp_path / "s.png")
+        assert (
+            mtl5.sparse.to_scipy(mtl5.io.mm_read(tmp_path / "s.mtx")).toarray().tolist()
+            == np.eye(3).tolist()
+        )

@@ -58,6 +58,40 @@ def _narrow_safe(path) -> bool:
     return sys.platform != "win32" or str(path).isascii()
 
 
+def _short_path(path: str) -> str | None:
+    """path's 8.3 short form on Windows, which is ASCII where 8.3 names are on."""
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
+    except (AttributeError, OSError):
+        return None
+    return buf.value if n else None
+
+
+def _ascii_tmpdir() -> str:
+    """A writable directory with an ASCII path to stage files in: the temporary
+    directory, its short form, or %PUBLIC%. The temporary directory itself can
+    be non-ASCII, under a user name such as C:\\Users\\λ."""
+    tmp = tempfile.gettempdir()
+    for cand in (tmp, _short_path(tmp), os.environ.get("PUBLIC")):
+        if cand and cand.isascii() and os.path.isdir(cand) and os.access(cand, os.W_OK):
+            return cand
+    raise OSError(
+        "mtl5.io: this path is not ASCII, and MTL5 opens paths in the ANSI code page "
+        f"on Windows. No writable ASCII directory was found to stage it in (the "
+        f"temporary directory is {tmp!r}): set TEMP to one."
+    )
+
+
+def _staged_name(prefix: str, path: str) -> str:
+    """A fixed ASCII file name; only .gz is kept, since MTL5 reads (and may
+    write) a .gz file through zlib. The rest of path's suffix may be
+    non-ASCII."""
+    return prefix + (".mtx.gz" if path.lower().endswith(".gz") else ".mtx")
+
+
 @contextlib.contextmanager
 def _readable(path):
     """path, or on Windows a temporary ASCII-named copy of it."""
@@ -65,10 +99,10 @@ def _readable(path):
     if _narrow_safe(path):
         yield str(path)
         return
-    with tempfile.TemporaryDirectory() as tmp:
-        # The suffix stays: a .gz file is read through zlib. copyfile raises
-        # open()'s OSError for a missing, unreadable or directory path.
-        name = os.path.join(tmp, "in" + "".join(os.path.basename(path).partition(".")[1:]))
+    with tempfile.TemporaryDirectory(dir=_ascii_tmpdir()) as tmp:
+        # copyfile raises open()'s OSError for a missing, unreadable or
+        # directory path.
+        name = os.path.join(tmp, _staged_name("in", str(path)))
         shutil.copyfile(path, name)
         yield name
 
@@ -81,8 +115,8 @@ def _writable(path):
     if _narrow_safe(path):
         yield str(path)
         return
-    with tempfile.TemporaryDirectory() as tmp:
-        name = os.path.join(tmp, "out" + os.path.splitext(path)[1])
+    with tempfile.TemporaryDirectory(dir=_ascii_tmpdir()) as tmp:
+        name = os.path.join(tmp, _staged_name("out", str(path)))
         yield name
         shutil.copyfile(name, path)
 
@@ -107,7 +141,10 @@ def mm_read_dense(path):
 
 
 def _is_scipy_sparse(A) -> bool:
-    return type(A).__module__.startswith("scipy.sparse")
+    """scipy.sparse.issparse, subclasses included; without importing SciPy,
+    since nothing can be a SciPy matrix before scipy.sparse is imported."""
+    mod = sys.modules.get("scipy.sparse")
+    return mod is not None and mod.issparse(A)
 
 
 def _coerce(A, sparse_ok: bool = True):
