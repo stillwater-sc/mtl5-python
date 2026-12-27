@@ -201,3 +201,113 @@ def test_magnitudes_of_complex_entries_whose_modulus_overflows():
     data = ax.images[0].get_array()
     assert not data.mask.any()
     assert data[0, 0] == pytest.approx(np.log10(1.3) + 308 + 0.5 * np.log10(2.0), rel=1e-12)
+
+
+# --- #298 --------------------------------------------------------------------
+
+
+def _forms(A):
+    ro = np.array(A)
+    ro.flags.writeable = False
+    return {"F": np.asfortranarray(A), "T": np.ascontiguousarray(A.T).T, "read-only": ro}
+
+
+@pytest.mark.parametrize("form", ["F", "T", "read-only"])
+def test_spectrum_and_singular_values_take_any_layout(form):
+    """mtl5.matrix() needs a C-contiguous, writable array (#298)."""
+    S = np.array([[2.0, 1.0], [1.0, -1.0]])
+    G = np.array([[1.0, 2.0], [0.0, 3.0]])
+    mp.plot_spectrum(_forms(S)[form])
+    mp.plot_spectrum(_forms(G)[form])
+    ax = mp.plot_singular_values(_forms(G)[form], dtypes=("fp16",))
+    np.testing.assert_allclose(
+        ax.lines[0].get_ydata(),
+        mtl5.svdvals(mtl5.matrix(G.copy())) / mtl5.svdvals(mtl5.matrix(G.copy()))[0],
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: mp.plot_spectrum(np.ones((2, 3))),
+        lambda: mp.plot_spectrum(np.eye(2), tol=-1.0),
+        lambda: mp.plot_pseudospectrum(np.zeros((0, 0))),
+        lambda: mp.plot_pseudospectrum(np.eye(2), re=np.zeros((2, 2)), im=[0.0]),
+        lambda: mp.plot_magnitudes(np.array(["a"])),
+        lambda: mp.plot_precision(("not-a-format",)),
+    ],
+    ids=[
+        "spectrum-shape",
+        "spectrum-tol",
+        "pseudo-empty",
+        "pseudo-grid",
+        "magnitudes",
+        "precision",
+    ],
+)
+def test_a_failed_call_leaves_no_figure(call):
+    """_axes(None) made the figure before the input was checked (#298)."""
+    plt.close("all")
+    with pytest.raises((ValueError, TypeError)):
+        call()
+    assert plt.get_fignums() == []
+
+
+def test_pseudospectrum_of_an_empty_matrix_is_refused():
+    with pytest.raises(ValueError, match="empty"):
+        mp.plot_pseudospectrum(np.zeros((0, 0)))
+
+
+def test_pseudospectrum_of_a_jordan_block_on_an_explicit_grid():
+    J = np.diag(np.ones(4)) + np.diag(np.ones(3), 1)
+    re, im = np.linspace(0, 2, 41), np.linspace(-1, 1, 41)
+    ax = mp.plot_pseudospectrum(J, re=re, im=im, levels=(-2, -4))
+    assert ax.get_xlim() == (0.0, 2.0) and ax.get_ylim() == (-1.0, 1.0)
+    # The eigenvalue marker sits at 1, the only eigenvalue, four times over.
+    offsets = ax.collections[-1].get_offsets()
+    np.testing.assert_allclose(np.asarray(offsets)[:, 0], 1.0, atol=1e-3)
+
+
+def test_pseudospectrum_of_a_complex_diagonal():
+    ax = mp.plot_pseudospectrum(np.diag([1j, -1j, 2.0]), points=31)
+    xs = np.asarray(ax.collections[-1].get_offsets())
+    assert sorted(map(tuple, np.round(xs, 12))) == [(0.0, -1.0), (0.0, 1.0), (2.0, 0.0)]
+
+
+def test_singular_values_without_labels_and_custom_roundoffs():
+    A = g.hilbert(6).to_numpy()
+    ax = mp.plot_singular_values(A, unit_roundoffs=("posit16", "f32"), label_unit_roundoffs=False)
+    assert len(ax.texts) == 0
+    marked = sorted(line.get_ydata()[0] for line in ax.lines[1:])
+    assert marked == sorted([P.unit_roundoff("posit16"), P.unit_roundoff("f32")])
+    ax = mp.plot_singular_values(A, unit_roundoffs=("posit16",))
+    assert [t.get_text() for t in ax.texts] == ["posit16 u"]
+
+
+def test_precision_f64_shortcut_and_empty_dtypes():
+    mags = np.logspace(-3, 3, 7)
+    ax = mp.plot_precision(("f64",), magnitudes=mags)
+    digits = ax.lines[0].get_ydata()
+    assert np.all((digits > 15.5) & (digits < 16.3))  # half float64's spacing
+    ax = mp.plot_precision((), magnitudes=mags)
+    assert [line for line in ax.lines if line.get_label() == "f64"] == []
+
+
+def test_precision_samples_and_seed():
+    mags = np.logspace(-2, 2, 5)
+    one = mp.plot_precision(("posit16",), magnitudes=mags, samples=1, seed=1).lines[0].get_ydata()
+    many = (
+        mp.plot_precision(("posit16",), magnitudes=mags, samples=256, seed=1).lines[0].get_ydata()
+    )
+    again = (
+        mp.plot_precision(("posit16",), magnitudes=mags, samples=256, seed=1).lines[0].get_ydata()
+    )
+    np.testing.assert_array_equal(many, again)
+    assert np.all(many <= one)  # more samples find a worse case, never a better one
+    np.testing.assert_array_equal(many, P.precision_profile("posit16", mags, samples=256, seed=1))
+
+
+def test_spectrum_of_an_empty_matrix_draws_no_legend(recwarn):
+    ax = mp.plot_spectrum(np.zeros((0, 0)))
+    assert ax.get_legend() is None
+    assert not [w for w in recwarn if "legend" in str(w.message)]

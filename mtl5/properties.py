@@ -108,6 +108,20 @@ def _real_array(x, name: str, ndim: int | None = None) -> np.ndarray:
     return a
 
 
+def _matrix(a: np.ndarray):
+    """a as an MTL5 matrix. mtl5.matrix() views a C-contiguous, writable
+    array; a Fortran-ordered, transposed or sliced array is made contiguous
+    first, and a read-only one copied, since every caller here only reads it
+    (#298: both raised TypeError)."""
+    a = np.ascontiguousarray(a)
+    return mtl5.matrix(a) if a.flags.writeable else mtl5.matrix_copy(a)
+
+
+def _nonempty(A: np.ndarray, what: str) -> None:
+    if A.shape[0] == 0:
+        raise ValueError(f"A is empty (0x0): {what} is undefined for it")
+
+
 def _square(A, name: str = "A", real: bool = True) -> np.ndarray:
     if real:
         a = _real_array(A, name, ndim=2)
@@ -259,15 +273,43 @@ def unit_roundoff(dtype: str) -> float:
 
     A cascade (``dd_cascade``, ``td_cascade``, ``qd_cascade``) gets its nominal
     ``2**-(53·m)``: it is beyond a float64 probe, and it has no fixed gap above
-    1 to probe.
+    1 to probe. ``posit64`` is also beyond a float64 probe, so it is probed in
+    its own arithmetic: ``2**-60``.
     """
     _check_dtype(dtype)
     if dtype in _CASCADE_UNIT_ROUNDOFF:
         return _CASCADE_UNIT_ROUNDOFF[dtype]
+    return _probed_unit_roundoff(dtype)
+
+
+@functools.cache
+def _probed_unit_roundoff(dtype: str) -> float:
+    # Up to 52 convert() probes; cached, as _saturation is (#298):
+    # plot_singular_values asks once per format it marks.
+    if dtype in _BEYOND_FLOAT64:
+        return _probed_in_type(dtype)
     for k in range(1, 53):
         if mtl5.convert(np.array([1.0 + 2.0**-k]), dtype).to_numpy()[0] == 1.0:
             return 2.0**-k
     return 2.0**-53
+
+
+# Formats with more precision near 1 than float64, whose 1 + 2**-k a float64
+# probe cannot form: posit64 has 59 fraction bits there, and was given
+# float64's 2**-53 (#298).
+_BEYOND_FLOAT64 = ("posit64",)
+
+
+def _probed_in_type(dtype: str) -> float:
+    # 1 + 2**-k formed in the format's own arithmetic, as [1, 2**-k] . [1, 1],
+    # and compared with 1 bit for bit.
+    one = mtl5.convert(np.array([1.0]), dtype)._to_bits()
+    ones = mtl5.convert(np.array([1.0, 1.0]), dtype)
+    for k in range(1, 200):
+        row = mtl5.convert(np.array([[1.0, 2.0**-k]]), dtype)
+        if np.array_equal(mtl5.mixed.matvec(row, ones)._to_bits(), one):
+            return 2.0**-k
+    raise AssertionError(f"no unit roundoff found for {dtype}")  # pragma: no cover
 
 
 def round_to(x, dtype: str) -> np.ndarray:
@@ -337,14 +379,15 @@ def residual(A, x, b) -> np.ndarray:
     Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
-    one = np.array([1.0])
-    ones_x = mtl5.vector(np.concatenate([one, x]))
-    return np.array(
-        [
-            mtl5.mixed.dot(mtl5.vector(np.concatenate([[b_i], -a_i])), ones_x, accumulator="exact")
-            for a_i, b_i in zip(A, b)
-        ]
-    )
+    # Row i of [b | -A] dotted with [1; x]. The rows are built once, as one
+    # C-contiguous array whose rows mixed.dot reads in place: no vector
+    # and no concatenation per row (#298).
+    M = np.empty((len(b), len(x) + 1))
+    M[:, 0] = b
+    np.negative(A, out=M[:, 1:])
+    ones_x = np.concatenate([[1.0], x])
+    dot = mtl5.mixed.dot
+    return np.array([dot(row, ones_x, accumulator="exact") for row in M], dtype=np.float64)
 
 
 def backward_error(A, x, b) -> float:
@@ -411,7 +454,11 @@ def solution_error(A, x, b) -> np.ndarray:
     error, and rounding the residual to float64 first could perturb e by up to
     κ(A)·u of itself.
 
-    Raises ``ValueError`` if A, x or b has a NaN or an inf.
+    Raises ``ValueError`` if A, x or b has a NaN or an inf. A singular A has
+    no x*, and :func:`mtl5.solve` raises ``RuntimeError`` for it: one with an
+    exactly zero pivot in quad-double. An A singular only to float64's
+    precision has an x*, and its error is that of the quad-double solve. An
+    empty system gives an empty error vector.
     """
     A, x, b = _system(A, x, b)
     e, _, t = _scaled_error(A, x, b)
@@ -430,7 +477,9 @@ def forward_error(A, x, b, norm="2") -> float:
     ``inf`` otherwise. So does a zero component of x* in the componentwise
     norm.
 
-    Raises ``ValueError`` if A, x or b has a NaN or an inf.
+    Raises ``ValueError`` if A, x or b has a NaN or an inf, and
+    :func:`mtl5.solve`'s ``RuntimeError`` for a singular A, as
+    :func:`solution_error` does. An empty system has error 0.
     """
     A, x, b = _system(A, x, b)
     if norm not in ("2", "inf", "componentwise"):
@@ -485,9 +534,11 @@ def componentwise_cond(A, x=None, b=None) -> float:
     alone neither overflows nor underflows it.
 
     Raises ``ValueError`` if A, x or b has a NaN or an inf, and for x = 0,
-    where cond(A, x) is undefined. A singular A raises NumPy's ``LinAlgError``.
+    where cond(A, x) is undefined, and for an empty A. A singular A raises
+    NumPy's ``LinAlgError``.
     """
     A = _square(A)
+    _nonempty(A, "the condition number")
     _check_finite(A=A)
     # cond is unchanged by A -> 2**-s A, x -> 2**-t x and b -> 2**-(s+t) b
     # (A⁻¹ scales by 2**s), so scale to entries near 1 first: |A||x| and A⁻¹
@@ -589,7 +640,7 @@ def inertia(A, tol=None) -> tuple[int, int, int]:
     """
     A = _square(A)
     _check_symmetric(A)
-    lam = np.asarray(mtl5.eigvalsh(mtl5.matrix(A)), dtype=np.float64)
+    lam = np.asarray(mtl5.eigvalsh(_matrix(A)), dtype=np.float64)
     tol = _zero_tolerance(lam) if tol is None else _check_tol(tol)
     return int((lam > tol).sum()), int((lam < -tol).sum()), int((np.abs(lam) <= tol).sum())
 
@@ -616,11 +667,12 @@ def pseudospectrum(A, re, im) -> np.ndarray:
     """σ_min(zI − A) on the grid z = re[j] + i·im[k], shape ``(len(im), len(re))``.
 
     The ε-pseudospectrum is the region where this is below ε. It is computed
-    with NumPy's batched SVD, one row of the grid at a time.
+    with NumPy's batched SVD, one row of the grid at a time. ``re`` and ``im``
+    are 1-D; an empty A raises ``ValueError``.
     """
     A = _square(A, real=False)
-    re = np.asarray(re, dtype=np.float64)
-    im = np.asarray(im, dtype=np.float64)
+    _nonempty(A, "σ_min")
+    re, im = _grid(re, "re"), _grid(im, "im")
     n = A.shape[0]
     eye = np.eye(n)
     out = np.empty((len(im), len(re)))
@@ -630,24 +682,31 @@ def pseudospectrum(A, re, im) -> np.ndarray:
     return out
 
 
+def _grid(v, name: str) -> np.ndarray:
+    # A scalar gave TypeError from len(), and a 2-D grid a broadcast error.
+    g = np.asarray(v, dtype=np.float64)
+    if g.ndim != 1:
+        raise ValueError(f"{name} must be 1-dimensional, got shape {g.shape}")
+    return g
+
+
 def field_of_values(A, m: int = 240) -> np.ndarray:
     """``m`` points on the boundary of the field of values ``W(A) = {x*Ax : ‖x‖ = 1}``.
 
     For each angle θ, the top eigenvector of the Hermitian part of e^{iθ}A
-    gives the boundary point ``x*Ax`` (Johnson's algorithm). The Hermitian part
-    S + iK is solved as the real symmetric [[S, −K], [K, S]] with
-    :func:`mtl5.eigh`.
+    gives the boundary point ``x*Ax`` (Johnson's algorithm). The n x n
+    Hermitian part is solved with NumPy's ``eigh``: MTL5's is real only, and
+    its real 2n x 2n form [[S, −K], [K, S]] cost 8 times as much per angle
+    (#298). An empty A raises ``ValueError``.
     """
     A = _square(A, real=False)
-    n = A.shape[0]
+    _nonempty(A, "the field of values")
     points = np.empty(m, dtype=np.complex128)
     for j, theta in enumerate(np.linspace(0, 2 * np.pi, m, endpoint=False)):
         R = np.exp(1j * theta) * A
         H = (R + R.conj().T) / 2
-        S, K = H.real, H.imag
-        _, vecs = mtl5.eigh(mtl5.matrix(np.block([[S, -K], [K, S]])))
-        top = np.asarray(vecs)[:, -1]
-        v = top[:n] + 1j * top[n:]
+        _, vecs = np.linalg.eigh(H)
+        v = vecs[:, -1]
         points[j] = np.vdot(v, A @ v) / np.vdot(v, v)
     return points
 
@@ -670,7 +729,7 @@ def eigenvalue_condition_numbers(A, tol: float = 1e-10) -> tuple[np.ndarray, np.
     large s as "defective or nearly so", with no meaningful digits (#247).
     """
     A = _real_array(A, "A", ndim=2)
-    w, V = mtl5.eig(mtl5.matrix(A), tol)
+    w, V = mtl5.eig(_matrix(A), tol)
     V = np.asarray(V)
     Yh = np.linalg.inv(V)
     s = np.linalg.norm(V, axis=0) * np.linalg.norm(Yh, axis=1) / np.abs(np.sum(Yh.T * V, axis=0))
@@ -692,6 +751,6 @@ def henrici_departure(A) -> float:
     # nor underflows.
     k = int(_exponent(m))
     A = np.ldexp(A, -k)
-    lam = np.asarray(mtl5.eigvals(mtl5.matrix(A)))
+    lam = np.asarray(mtl5.eigvals(_matrix(A)))
     dep = np.sqrt(max(np.linalg.norm(A, "fro") ** 2 - np.sum(np.abs(lam) ** 2), 0.0))
     return float(np.ldexp(dep, k))
