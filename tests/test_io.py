@@ -691,6 +691,8 @@ class TestStagingDirectory:
 
     @pytest.fixture
     def as_windows(self, monkeypatch, tmp_path):
+        if not str(tmp_path).isascii():
+            pytest.skip("pytest's temporary root is not ASCII")
         monkeypatch.setattr(mtl5.io.sys, "platform", "win32")
         bad = tmp_path / "temp-\u03bb"
         bad.mkdir()
@@ -698,10 +700,10 @@ class TestStagingDirectory:
         monkeypatch.setattr(mtl5.io, "_short_path", lambda p: None)
         return tmp_path
 
-    def test_public_is_used(self, as_windows, monkeypatch):
-        public = as_windows / "public"
-        public.mkdir()
-        monkeypatch.setenv("PUBLIC", str(public))
+    def test_a_short_path_is_used(self, as_windows, monkeypatch):
+        short = as_windows / "short"
+        short.mkdir()
+        monkeypatch.setattr(mtl5.io, "_short_path", lambda p: str(short))
         used = []
         real = mtl5.io.tempfile.TemporaryDirectory
         monkeypatch.setattr(
@@ -712,22 +714,31 @@ class TestStagingDirectory:
         p = as_windows / "\u00fc.mtx"
         mtl5.io.mm_write(p, np.eye(2))
         np.testing.assert_array_equal(mtl5.io.mm_read_dense(p).to_numpy(), np.eye(2))
-        assert used == [str(public), str(public)]
+        assert used == [str(short), str(short)]
 
-    def test_a_short_path_is_used(self, as_windows, monkeypatch):
-        short = as_windows / "short"
-        short.mkdir()
-        monkeypatch.delenv("PUBLIC", raising=False)
-        monkeypatch.setattr(mtl5.io, "_short_path", lambda p: str(short))
-        assert mtl5.io._ascii_tmpdir() == str(short)
+    def test_a_shared_directory_is_not_used(self, as_windows, monkeypatch):
+        """%PUBLIC% is ASCII and writable, but other accounts can read it."""
+        public = as_windows / "public"
+        public.mkdir()
+        monkeypatch.setenv("PUBLIC", str(public))
+        with pytest.raises(OSError, match="set TEMP"):
+            mtl5.io.mm_write(as_windows / "\u00fc.mtx", np.eye(2))
 
     def test_no_ascii_directory(self, as_windows, monkeypatch):
-        monkeypatch.delenv("PUBLIC", raising=False)
         with pytest.raises(OSError, match="set TEMP"):
             mtl5.io.mm_write(as_windows / "\u00fc.mtx", np.eye(2))
 
 
 class TestSparseSubclass:
+    def test_a_partly_imported_scipy_sparse_is_not_touched(self, monkeypatch, tmp_path):
+        """sys.modules holds a module before its import finishes; one with no
+        issparse yet must not raise for an MTL5 matrix (local CodeRabbit review)."""
+        import types
+
+        monkeypatch.setitem(sys.modules, "scipy.sparse", types.ModuleType("scipy.sparse"))
+        mtl5.io.spy(mtl5.matrix(np.eye(2)), tmp_path / "p.png")  # an ndarray returns earlier
+        assert (tmp_path / "p.png").exists()
+
     def test_a_subclass_of_a_scipy_matrix(self, tmp_path):
         """A subclass is defined outside scipy.sparse; it was passed through
         to the binding unconverted (local CodeRabbit review)."""

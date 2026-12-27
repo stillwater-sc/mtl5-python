@@ -71,11 +71,13 @@ def _short_path(path: str) -> str | None:
 
 
 def _ascii_tmpdir() -> str:
-    """A writable directory with an ASCII path to stage files in: the temporary
-    directory, its short form, or %PUBLIC%. The temporary directory itself can
-    be non-ASCII, under a user name such as C:\\Users\\λ."""
+    """A writable directory with an ASCII path to stage files in: the user's
+    temporary directory, or its 8.3 short form, which is ASCII where 8.3 names
+    are on. The temporary directory itself can be non-ASCII, under a user name
+    such as C:\\Users\\λ. No shared directory is used: the staged file holds
+    the whole matrix, and must stay private to the user."""
     tmp = tempfile.gettempdir()
-    for cand in (tmp, _short_path(tmp), os.environ.get("PUBLIC")):
+    for cand in (tmp, _short_path(tmp)):
         if cand and cand.isascii() and os.path.isdir(cand) and os.access(cand, os.W_OK):
             return cand
     raise OSError(
@@ -143,8 +145,10 @@ def mm_read_dense(path):
 def _is_scipy_sparse(A) -> bool:
     """scipy.sparse.issparse, subclasses included; without importing SciPy,
     since nothing can be a SciPy matrix before scipy.sparse is imported."""
-    mod = sys.modules.get("scipy.sparse")
-    return mod is not None and mod.issparse(A)
+    # getattr: the module is in sys.modules before its import finishes, so
+    # another thread may be importing it.
+    issparse = getattr(sys.modules.get("scipy.sparse"), "issparse", None)
+    return issparse is not None and issparse(A)
 
 
 def _coerce(A, sparse_ok: bool = True):
