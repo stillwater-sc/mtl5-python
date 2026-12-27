@@ -781,7 +781,9 @@ def det(A):
         except RuntimeError:  # a zero pivot, or a NaN, which _det gives as NaN
             return complex("nan+nanj") if _np.isnan(A.to_numpy()).any() else complex(0.0)
         swaps = int(_np.count_nonzero(f.pivots != _np.arange(len(f.pivots))))
-        d = complex(_np.prod(_np.diagonal(f.U.to_numpy())))
+        # In complex128: a complex64 product of [2**-80, 2**-80, 2**80, 2**80]
+        # underflows to 0 at its second step (local CodeRabbit review).
+        d = complex(_np.prod(_np.diagonal(f.U.to_numpy()), dtype=_np.complex128))
         return -d if swaps % 2 else d
     return _det(A)
 

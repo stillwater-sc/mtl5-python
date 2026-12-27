@@ -54,6 +54,12 @@ class TestComplexNdarray:
         np.testing.assert_allclose(d, np.linalg.det(A), rtol=tol(dt) * 10)
         np.testing.assert_allclose(mtl5.det(mtl5.matrix(A.astype(dt))), d)
 
+    def test_det_product_does_not_underflow_in_complex64(self):
+        """The determinant is exactly 1; the complex64 partial product
+        2**-160 underflowed to 0 (local CodeRabbit review)."""
+        d = np.diag(np.array([2.0**-80, 2.0**-80, 2.0**80, 2.0**80])).astype(np.complex64)
+        assert mtl5.det(d) == 1
+
     def test_det_edges(self):
         swap = np.array([[0, 1], [1, 0]], complex)
         assert mtl5.det(swap) == -1
