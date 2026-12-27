@@ -767,6 +767,21 @@ class TestCost298:
         np.testing.assert_array_equal(got, exact)
         assert got.dtype == np.float64
 
+    def test_residual_takes_no_second_matrix(self, monkeypatch):
+        """[b | -A] built whole was an n x n temporary (CodeRabbit on #306);
+        no allocation of n * (n + 1) entries is made."""
+        n = 40
+        A = np.random.default_rng(5).standard_normal((n, n))
+        x = np.ones(n)
+        sizes = []
+        real = np.empty
+        monkeypatch.setattr(
+            P.np, "empty", lambda shape, *a, **k: sizes.append(shape) or real(shape, *a, **k)
+        )
+        r = P.residual(A, x, A @ x)
+        assert r.shape == (n,)
+        assert all(np.prod(sz) <= n + 1 for sz in sizes), sizes
+
     def test_field_of_values_is_the_extreme_of_each_hermitian_part(self):
         A = np.random.default_rng(3).standard_normal((5, 5))
         m = 16

@@ -379,15 +379,18 @@ def residual(A, x, b) -> np.ndarray:
     Raises ``ValueError`` if A, x or b has a NaN or an inf.
     """
     A, x, b = _system(A, x, b)
-    # Row i of [b | -A] dotted with [1; x]. The rows are built once, as one
-    # C-contiguous array whose rows mixed.dot reads in place: no vector
-    # and no concatenation per row (#298).
-    M = np.empty((len(b), len(x) + 1))
-    M[:, 0] = b
-    np.negative(A, out=M[:, 1:])
+    # Row i of [b | -A] dotted with [1; x], each row written into one reused
+    # C-contiguous buffer: no vector and no concatenation per row (#298), and
+    # O(n) extra storage, not a second n x n matrix (CodeRabbit on #306).
+    row = np.empty(len(x) + 1)
     ones_x = np.concatenate([[1.0], x])
     dot = mtl5.mixed.dot
-    return np.array([dot(row, ones_x, accumulator="exact") for row in M], dtype=np.float64)
+    out = np.empty(len(b))
+    for i, (a_i, b_i) in enumerate(zip(A, b)):
+        row[0] = b_i
+        np.negative(a_i, out=row[1:])
+        out[i] = dot(row, ones_x, accumulator="exact")
+    return out
 
 
 def backward_error(A, x, b) -> float:
