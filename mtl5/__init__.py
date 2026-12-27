@@ -575,18 +575,48 @@ matmul = _refusing_narrowing(matmul, "A", "B")
 
 
 def _contiguous_floats(fn, *names):
-    """fn, with its floating and complex NumPy arguments made C-contiguous,
-    dtype kept, and a float32/float64 pair taken to the wider type. norm and
-    dot have integer overloads too (widening dot), so other dtypes pass
-    through to them unchanged."""
+    """fn, with its NumPy arguments made C-contiguous and a float32/float64
+    pair taken to the wider type.
+
+    The C++ ndarray overloads are noconvert, for float32/float64,
+    complex64/complex128 and int32/int64 (#301). They used to convert: a uint32
+    or uint8 array went to the float32 overload, and dot([16777217] uint32,
+    same) gave 281474976710656. So other dtypes are routed here, exactly:
+    integers of up to 32 bits to int64, whose dot and norm accumulate wider,
+    a mixed int32/int64 pair to int64, and float16 to float32. Any other
+    dtype raises TypeError naming the cast."""
     import functools
 
     import numpy as _np
 
+    exact = {"int32", "int64", *_NUMPY_TO_MTL5}
+
     def fix(a):
-        if isinstance(a, _np.ndarray) and a.dtype.name in _NUMPY_TO_MTL5:
+        if not isinstance(a, _np.ndarray):
+            return a
+        if a.dtype.name in exact:
             return _np.ascontiguousarray(a)
-        return a
+        if a.dtype.kind in "iu" and a.dtype.itemsize <= 4:
+            return _np.ascontiguousarray(a, dtype=_np.int64)
+        if a.dtype.name == "float16":
+            return _np.ascontiguousarray(a, dtype=_np.float32)
+        raise TypeError(
+            f"{fn.__name__}: NumPy arrays must be float, complex or integer, up to "
+            f"int64, got {a.dtype.name}. Cast it first, e.g. a.astype(np.int64) "
+            "if its values fit, or a.astype(np.float64)."
+        )
+
+    def same_int_width(vals):
+        if len(names) == 2 and len(vals) >= 2:
+            a, b = vals[0], vals[1]
+            if (
+                isinstance(a, ndarray)
+                and isinstance(b, ndarray)
+                and a.dtype.kind == b.dtype.kind == "i"
+                and a.dtype != b.dtype
+            ):
+                vals[0], vals[1] = a.astype(_np.int64), b.astype(_np.int64)
+        return vals
 
     ndarray = _np.ndarray
 
@@ -599,7 +629,7 @@ def _contiguous_floats(fn, *names):
             if not kwargs:
                 return fn(*args)
         vals, kwargs = _operands(names, args, kwargs)
-        vals = [fix(a) for a in vals]
+        vals = same_int_width([fix(a) for a in vals])
         return fn(*_promote_pair(vals, names), **{k: fix(v) for k, v in kwargs.items()})
 
     return wrapper
@@ -607,6 +637,44 @@ def _contiguous_floats(fn, *names):
 
 norm = _contiguous_floats(norm, "x")
 dot = _contiguous_floats(dot, "a", "b")
+
+
+def _factor_solve(cls, dtype_name):
+    """cls.solve, refusing an ndarray b of another dtype, as mtl5.solve does.
+
+    The ndarray overload of LUFactor/CholeskyFactor.solve used to convert any
+    b to the factor's type: an int64 b went to float64 silently, and a float64
+    b to a float32 factor lost its low digits (#301). A b of the factor's dtype
+    is made C-contiguous, as before."""
+    import functools
+
+    import numpy as _np
+
+    core = cls.solve
+
+    @functools.wraps(core)
+    def solve(self, b):
+        if isinstance(b, _np.ndarray):
+            if b.dtype.name != dtype_name:
+                raise TypeError(
+                    f"{type(self).__name__}.solve: b must be {dtype_name}, the "
+                    f"factor's dtype, got {b.dtype.name}. Cast it first, "
+                    f"b.astype(np.{dtype_name}), or factor A in the wider type."
+                )
+            b = _np.ascontiguousarray(b)
+        return core(self, b)
+
+    cls.solve = solve
+
+
+for _cls, _dt in (
+    (LUFactor_f32, "float32"),
+    (LUFactor_f64, "float64"),
+    (CholeskyFactor_f32, "float32"),
+    (CholeskyFactor_f64, "float64"),
+):
+    _factor_solve(_cls, _dt)
+del _cls, _dt
 
 
 # Re-export det (avoids shadowing the builtin namespace)

@@ -854,3 +854,47 @@ class TestPublicSurface:
         x = A.asarray(a)
         assert x.strides == [3, 1]
         assert a.strides == (24, 8)
+
+
+# --- #301 --------------------------------------------------------------------
+
+
+class TestZerosShapeOverflow:
+    @pytest.mark.parametrize("shape", [[2**40, 2**40], [2**31, 2**31], [2**62, 8]])
+    def test_a_size_that_does_not_fit_raises(self, shape):
+        """[2**40, 2**40] used to report its shape with size 0, and indexing
+        it crashed the process. The byte count must fit too ([2**31, 2**31]
+        has 2**62 elements but 2**65 bytes)."""
+        with pytest.raises(ValueError, match="zeros: the shape's size does not fit"):
+            A.zeros(shape)
+
+    @pytest.mark.parametrize("shape", [[0], [0, 5], [3, 0, 2]])
+    def test_zero_size_shapes(self, shape):
+        z = A.zeros(shape)
+        assert z.shape == shape and z.size == 0
+
+
+class TestReductionsAndNaN:
+    @pytest.mark.parametrize("vals", [[1.0, np.nan, 0.0], [np.nan, 1.0, 0.0], [0.0, 1.0, np.nan]])
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_min_max_are_nan_wherever_it_sits(self, vals, dt):
+        x = A.asarray(np.array(vals, dt))
+        assert np.isnan(x.min()) and np.isnan(x.max())
+
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_sum_and_mean_with_nan(self, dt):
+        x = A.asarray(np.array([1.0, np.nan], dt))
+        assert np.isnan(x.sum()) and np.isnan(x.mean())
+
+    def test_min_max_without_nan(self):
+        x = A.asarray(np.array([[3.0, -1.0], [2.0, 7.0]]))
+        assert x.min() == -1.0 and x.max() == 7.0
+        assert A.asarray(np.array([[3.0, -1.0], [2.0, 7.0]]).T).min() == -1.0
+
+    def test_float32_sum_accumulates_in_double(self):
+        """10**7 float32 0.1s summed in float32 one at a time gave 1087937."""
+        a = np.full(10**7, 0.1, np.float32)
+        expect = 10**7 * float(np.float32(0.1))
+        x = A.asarray(a)
+        assert x.sum() == pytest.approx(expect, rel=1e-12)
+        assert x.mean() == pytest.approx(float(np.float32(0.1)), rel=1e-12)

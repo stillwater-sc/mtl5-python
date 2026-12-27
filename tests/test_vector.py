@@ -363,3 +363,109 @@ class TestDeviceAPI:
         v = mtl5.vector(np.array([1.0]))
         with pytest.raises(RuntimeError, match="not available"):
             v.to("gpu")
+
+
+# --- i32/i64 accumulate wider (#301) ----------------------------------------
+# dot, norm and matmul summed in the element type and wrapped: norm of one
+# int64 2**40 was 0.0 and three int32 50000s dotted to -1089934592. The user's
+# decision: they accumulate wider. dot and matmul sum the exact products in
+# 128 bits; norm sums in double.
+
+
+class TestIntegerOpsAccumulateWider:
+    @pytest.mark.parametrize("wrap", [np.asarray, mtl5.vector], ids=["ndarray", "vector"])
+    def test_int32_dot_past_the_int32_range(self, wrap):
+        x = wrap(np.full(3, 50000, np.int32))
+        assert mtl5.dot(x, x) == 7.5e9
+
+    @pytest.mark.parametrize("wrap", [np.asarray, mtl5.vector], ids=["ndarray", "vector"])
+    def test_int64_norm_of_a_large_entry(self, wrap):
+        assert mtl5.norm(wrap(np.array([2**40], np.int64))) == 2.0**40
+
+    @pytest.mark.parametrize("ord_", [1, 2, -1])
+    def test_int32_norms(self, ord_):
+        x = np.full(6, 100000, np.int32)
+        expect = {1: 6e5, 2: np.sqrt(6) * 1e5, -1: 1e5}[ord_]
+        assert mtl5.norm(x, ord_) == pytest.approx(expect, rel=1e-15)
+
+    def test_int64_norm_of_the_most_negative_value(self):
+        """abs(INT64_MIN) does not fit in int64; the norm takes it in double."""
+        x = np.array([np.iinfo(np.int64).min], np.int64)
+        assert mtl5.norm(x, 1) == mtl5.norm(x, -1) == 2.0**63
+
+    def test_int64_dot_is_exact_before_rounding(self):
+        """Products past 2**64 are summed exactly: the int64 sum here would
+        wrap, and a float64 one would lose the +-1 terms entirely."""
+        a = np.array([2**40, 1, -(2**40)], np.int64)
+        b = np.array([2**40, 1, 2**40], np.int64)
+        assert mtl5.dot(a, b) == 1.0
+
+    def test_int64_dot_rounds_once(self):
+        a = np.array([3037000499, 7], np.int64)
+        exact = 3037000499**2 + 49
+        assert mtl5.dot(a, a) == float(exact)
+
+    def test_int64_dot_beyond_128_bits_raises(self):
+        x = np.full(4, np.iinfo(np.int64).min, np.int64)  # 4 * 2**126 = 2**128
+        with pytest.raises(OverflowError, match="128 bits"):
+            mtl5.dot(x, x)
+
+    def test_int32_matmul_exact_when_it_fits(self):
+        a = np.full((3, 3), 20000, np.int32)  # entries 1.2e9 < 2**31
+        m = mtl5.matrix(a)
+        np.testing.assert_array_equal((m @ m).to_numpy(), np.full((3, 3), 1_200_000_000))
+
+    def test_int32_matmul_that_does_not_fit_raises(self):
+        """The exact entry is 7.5e9: it no longer wraps to -1089934592."""
+        m = mtl5.matrix(np.full((3, 3), 50000, np.int32))
+        with pytest.raises(OverflowError, match="does not fit in i32"):
+            m @ m
+
+    def test_int64_matmul_and_matvec(self):
+        a = np.full((3, 3), 50000, np.int64)
+        m = mtl5.matrix(a)
+        np.testing.assert_array_equal((m @ m).to_numpy(), a @ a)
+        x = np.array([2**40, -1, 3], np.int64)
+        np.testing.assert_array_equal((m @ mtl5.vector(x)).to_numpy(), a @ x)
+
+    def test_int64_matmul_entry_past_int64_raises(self):
+        a = np.full((2, 2), 2**32, np.int64)  # entry 2 * 2**64
+        m = mtl5.matrix(a)
+        with pytest.raises(OverflowError, match="does not fit in i64"):
+            m @ m
+
+
+class TestNdarrayDtypesAreNotConverted:
+    """The ndarray norm/dot overloads were not noconvert, so a dtype with no
+    overload went to the float32 one (#301)."""
+
+    def test_uint32_dot_is_exact(self):
+        x = np.array([16777217], np.uint32)  # 2**24 + 1: not a float32
+        assert mtl5.dot(x, x) == 16777217.0**2
+
+    @pytest.mark.parametrize("dt", [np.int8, np.int16, np.uint8, np.uint16, np.uint32])
+    def test_narrow_ints_widen_exactly(self, dt):
+        x = np.array([3, 4, 12], dt)
+        assert mtl5.norm(x) == 13.0
+        assert mtl5.dot(x, x) == 169.0
+
+    def test_uint8_norm_is_not_float32(self):
+        assert mtl5.norm(np.ones(3, np.uint8)) == np.sqrt(3.0)
+
+    def test_float16_goes_to_float32_exactly(self):
+        x = np.array([0.1, 3.0], np.float16)
+        assert mtl5.dot(x, x) == pytest.approx(float(np.dot(x.astype(np.float64), x)), rel=1e-7)
+
+    def test_mixed_int_widths(self):
+        a = np.array([3], np.int32)
+        b = np.array([2**40], np.int64)
+        assert mtl5.dot(a, b) == 3.0 * 2**40
+
+    @pytest.mark.parametrize("dt", [np.uint64, np.bool_])
+    def test_other_dtypes_are_refused(self, dt):
+        with pytest.raises(TypeError, match="Cast it first"):
+            mtl5.norm(np.ones(3, dt))
+
+    def test_a_noncontiguous_int_array(self):
+        x = np.arange(10, dtype=np.int16)[::3]  # 0, 3, 6, 9
+        assert mtl5.dot(x, x) == 126.0
