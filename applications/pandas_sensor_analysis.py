@@ -123,23 +123,28 @@ def build_quantized_dataframe(df_f64: pd.DataFrame) -> pd.DataFrame:
 
 
 def per_sensor_summary(df: pd.DataFrame, label: str) -> None:
-    """Compute per-sensor mean/min/max and report."""
+    """Compute per-sensor mean/min/max/sum and report."""
     print(f"\nPer-Sensor Summary ({label})")
     print("=" * 60)
 
-    # mean, min and max group the posit16 columns directly, and their
+    # mean, min, max and sum group the posit16 columns directly, and their
     # results stay posit16. pandas has no grouped std for this dtype
     # (NotImplementedError), so that one column is converted to float64.
+    # The sum is a posit16 too, and so is rounded where the sum lies, far
+    # from 1 where posit16 is coarse: hum_sum_f64 is the float64 sum.
     grouped = df.groupby("sensor_id")
     summary = grouped.agg(
         temp_mean=("temperature_c", "mean"),
         temp_min=("temperature_c", "min"),
         temp_max=("temperature_c", "max"),
         hum_mean=("humidity_pct", "mean"),
+        hum_sum=("humidity_pct", "sum"),
     )
     print(f"  aggregate dtypes: {sorted({str(t) for t in summary.dtypes})}")
     temp_f64 = df["temperature_c"].astype("float64")
     summary.insert(1, "temp_std", temp_f64.groupby(df["sensor_id"]).std())
+    hum_f64 = df["humidity_pct"].astype("float64")
+    summary["hum_sum_f64"] = hum_f64.groupby(df["sensor_id"]).sum()
     summary = summary.astype("float64")  # for float_format below
 
     print(summary.to_string(float_format=lambda x: f"{x:8.3f}"))
@@ -207,6 +212,8 @@ def main():
     print("  error is well within sensor noise floors.")
     print("- pandas groupby mean/min/max/sum work directly on the posit16")
     print("  ExtensionDtype and return posit16; a grouped std needs float64.")
+    print("- A posit16 sum is rounded at the sum's magnitude, where posit16 is")
+    print("  coarse: compare hum_sum with hum_sum_f64 above.")
     print("- Real workloads can mix posit16 (measurements) and int (timestamps,")
     print("  IDs) columns in the same DataFrame.")
 

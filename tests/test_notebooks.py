@@ -11,13 +11,16 @@ the notebooks are linear demonstrations with no cell-order tricks, so this
 catches the failure that matters (an API drifted and the notebook no longer
 runs) without adding jupyter to the test dependencies.
 
-Skipped where matplotlib is absent — it is a `notebooks` extra, not a core one.
+The tests that run a notebook are skipped where matplotlib is absent: it is a
+`notebooks` extra, not a core one. The others read the notebooks as JSON, and
+run everywhere.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,9 +30,8 @@ import pytest
 
 import mtl5
 
-pytest.importorskip("matplotlib", reason="notebooks need the [notebooks] extra")
-
-NOTEBOOK_DIR = Path(__file__).resolve().parent.parent / "notebooks"
+REPO = Path(__file__).resolve().parent.parent
+NOTEBOOK_DIR = REPO / "notebooks"
 # The guide's notebooks, and the examples ported from MTL5 in examples/.
 NOTEBOOKS = (
     sorted([*NOTEBOOK_DIR.glob("*.ipynb"), *NOTEBOOK_DIR.glob("examples/*.ipynb")])
@@ -94,6 +96,9 @@ def test_bench_data_notebooks_are_exactly_those_that_read_the_variable():
 
 
 def run_notebook(path: Path, bench_data: str | None) -> None:
+    # Here, not at module level, where it skipped the tests that only read
+    # the notebooks' JSON as well (#300).
+    pytest.importorskip("matplotlib", reason="notebooks need the [notebooks] extra")
     env = dict(os.environ)
     env.pop("MTL5_BENCH_DATA", None)
     if bench_data is not None:
@@ -158,3 +163,31 @@ def test_notebooks_extra_allows_only_the_scipy_the_notebooks_need():
         "optional-dependencies"
     ]
     assert _scipy_floor(extras["notebooks"]) >= _scipy_floor(extras["docs"]) >= (1, 12)
+
+
+def toctree_entries(index: Path) -> set[str]:
+    """The entries of every toctree in a MyST page, as written."""
+    entries = set()
+    for block in re.findall(r"```\{toctree\}\n(.*?)```", index.read_text(encoding="utf-8"), re.S):
+        for line in block.splitlines():
+            line = line.strip()
+            if line and not line.startswith(":"):
+                entries.add(line)
+    return entries
+
+
+@pytest.mark.parametrize(
+    ("index", "pattern", "prefix"),
+    [
+        ("docs/guide/index.md", "*.ipynb", "../notebooks/"),
+        ("docs/examples/index.md", "examples/*.ipynb", "../notebooks/examples/"),
+    ],
+)
+def test_every_notebook_is_in_a_toctree(index: str, pattern: str, prefix: str):
+    """A notebook that no toctree lists is built but reachable from no page of
+    the site (#300): the guide lists the top-level notebooks, and the examples
+    index those under examples/."""
+    listed = toctree_entries(REPO / index)
+    assert listed, index
+    missing = sorted(p.name for p in NOTEBOOK_DIR.glob(pattern) if prefix + p.stem not in listed)
+    assert not missing, f"{index} lists no toctree entry for {missing}"
