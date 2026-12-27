@@ -15,6 +15,24 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **i32/i64 `dot`, `matmul` and `norm` accumulate in a wider type** (#301,
+  from the QA sweep in #284; the user's decision). `dot` and `matmul` sum
+  the exact products in a 128-bit integer, and `norm` sums in double.
+  - **Why:** they accumulated in the element type, so `norm` of one int64
+    2^40 was 0.0 and three int32 50000s dotted to -1089934592.
+  - **Errors:** a dot past 128 bits, or a `matmul` entry that does not fit
+    the element type, raises `OverflowError`.
+- **`eigh` and `eigvalsh` refuse a non-symmetric A** (#302, from the QA
+  sweep in #284), beyond sqrt(eps)·max|A|, and an A with a NaN or infinite
+  entry, with `ValueError`. For n >= 3 they returned wrong eigenvalues;
+  `mtl5.eig` is the routine for a general A.
+- **The ndarray `norm` and `dot` no longer convert dtypes silently** (#301):
+  - A uint32 array went to the float32 overload.
+  - Integers of up to 32 bits now go to int64, and float16 to float32, both
+    exactly. Other dtypes raise `TypeError` naming the cast to make.
+  - `LUFactor.solve` and `CholeskyFactor.solve` refuse a `b` of another
+    dtype, as `mtl5.solve` does.
+
 - **`mtl5.mg.multigrid_1d` solves the coarsest level exactly** (#286, from
   the QA sweep in #279), with a sparse LU factored once when the hierarchy is
   built, and refuses an even-sized A.
@@ -1056,6 +1074,65 @@ against, and semantic-release manages only the **patch** component.
   could break unnoticed, and one had (see Fixed).
 
 ### Fixed
+
+- **The notebooks' prose figures are asserted** (#300, from the QA sweep in
+  #284), so an MTL5 release cannot change one silently.
+  - **Corrected:** `structure_range`'s 32-bit claims about Hilbert(8)'s
+    inverse stated medians that its computed inverse (accurate to about
+    3e-6) does not fix.
+  - **Now shown:** `bandwidth` shows RCM's figures across eight shuffles
+    instead of claiming them.
+  - **Applications:**
+    - `precision_showcase.py` refuses a size below 1.
+    - The truss plot colours zero-force members grey.
+    - `pandas_sensor_analysis.py` runs the grouped posit16 `sum` it
+      describes.
+
+- **`mtl5.properties` and `mtl5.plot`** (#298, from the QA sweep in #282).
+  - **Input:** any memory layout and read-only arrays are accepted. Empty
+    input to `pseudospectrum`, `field_of_values` and `componentwise_cond`
+    raises `ValueError`, as does a grid that is not 1-D.
+  - **`unit_roundoff("posit64")`** is 2^-60, probed in posit64; it was capped
+    at float64's.
+  - **A failed plot call leaves no figure behind,** and no empty legend is
+    added.
+
+- **Factorizations and complex dispatch** (#302, from the QA sweep in #284).
+  - **Complex input:** `solve`, `inv`, `lu` and `matmul` take complex
+    ndarrays, and a float/complex pair is promoted by `np.result_type`.
+    Other mismatched element types raise `TypeError` saying so.
+    `dot(complex64, complex128)` works again.
+  - **`det` of a complex matrix** no longer underflows in complex64 or
+    overflows in complex128.
+  - **`QRFactor.solve`** takes an ndarray `b`.
+  - **The Universal vector and matrix have `copy()`** (the user's decision:
+    `copy()` only; `to_universal` stays the route to NumPy).
+  - **Documented, not refused:** QR of a rank-deficient A. A rank threshold
+    would refuse full-rank Hilbert matrices.
+
+- **Generators and `mtl5.io`** (#299, from the QA sweep in #283).
+  - **`geomspace(1e-300, 1e300, 5)`** gave three infs. It now interpolates in
+    log space when the ratio overflows.
+  - **`randsym` and `randspd`** refuse non-finite eigenvalues.
+  - **The rational generators** with a cascade or posit64 `dtype=` are
+    evaluated in that type: `hilbert(3, dtype="qd_cascade")` stored 1/3 as a
+    double.
+  - **The `mtl5.io` writers** raise `IsADirectoryError` or `PermissionError`,
+    as `open()` does, instead of `RuntimeError`.
+  - **Accepted:** big-endian arrays, and SciPy sparse input to
+    `mm_write_sparse` and the `spy` functions.
+  - **Windows:** a non-ASCII path is staged through an ASCII-named temporary
+    file in the user's temporary directory.
+
+- **The ndarray layer** (#301, from the QA sweep in #284).
+  - **`mtl5.array.zeros([2**40, 2**40])`** reported size 0, and indexing it
+    crashed the process. The size is now checked.
+  - **NaN:** `min` and `max` return NaN when an element is NaN, as NumPy
+    does.
+  - **`sum` and `mean`** of float32 accumulate in double: 10^7 float32 0.1s
+    summed to 1087937.
+  - **No operand copies:** `matvec`, `matmul` and `@` no longer copy their
+    operands. At n = 4000 a matvec went from 44 ms to 3.4 ms.
 
 - **`bench_blas.py`'s `vs f64` column** (#293, from the QA sweep in #281).
   - **A row with no `f64` reference read `baseline`:** any row whose ratio
