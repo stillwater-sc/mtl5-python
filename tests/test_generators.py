@@ -47,7 +47,7 @@ class TestKnownSpectra:
             assert np.trace(M) == pytest.approx(target)
 
     def test_magic_rejects_singly_even(self):
-        with pytest.raises((ValueError, RuntimeError)):
+        with pytest.raises(ValueError, match="singly-even"):
             g.magic(6)
 
 
@@ -501,3 +501,220 @@ class TestSeededRandomGenerators:
     def test_the_docstring_mentions_seed(self, call):
         for name in ("randorth", "randspd", "randsym", "randsym_indefinite", "randsvd"):
             assert "seed" in getattr(g, name).__doc__
+
+
+# --- #299 --------------------------------------------------------------------
+
+
+class TestGeomspaceRange:
+    """geomspace formed stop/start, which overflows: geomspace(1e-300, 1e300, 5)
+    gave [1e-300, inf, inf, inf, 1e300]."""
+
+    @pytest.mark.parametrize("endpoint", [True, False])
+    @pytest.mark.parametrize(
+        ("start", "stop"), [(1e-300, 1e300), (-1e-300, -1e300), (1e300, 1e-300)]
+    )
+    def test_extreme_ratios_match_numpy(self, start, stop, endpoint):
+        got = mtl5.geomspace(start, stop, 5, endpoint=endpoint).to_numpy()
+        assert np.all(np.isfinite(got))
+        np.testing.assert_allclose(got, np.geomspace(start, stop, 5, endpoint=endpoint), rtol=1e-12)
+        assert got[0] == start
+        if endpoint:
+            assert got[-1] == stop
+
+    def test_ordinary_ratios_keep_mtl5s_values(self):
+        """A normal ratio still goes through MTL5's start * ratio**t: the
+        values are MTL5's, to the ulp, as before #299."""
+        got = mtl5.geomspace(1, 1000, 4).to_numpy().tolist()
+        r = 1000.0
+        assert got == [1.0, r ** (1 / 3), r ** (2 / 3), 1000.0]
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_non_finite_endpoints_are_refused(self, bad):
+        with pytest.raises(ValueError, match="finite"):
+            mtl5.geomspace(bad, 1.0, 3)
+        with pytest.raises(ValueError, match="finite"):
+            mtl5.geomspace(1.0, bad, 3)
+
+
+class TestRandomSpectraValues:
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_randsym_refuses_non_finite_eigenvalues(self, bad):
+        """randspd and randsvd refused NaN; randsym built a matrix of NaN."""
+        with pytest.raises(ValueError, match="randsym: all eigenvalues must be finite"):
+            g.randsym(3, [1.0, bad, 2.0])
+
+    @pytest.mark.parametrize("bad", [np.nan, np.inf])
+    def test_randspd_refuses_non_finite_eigenvalues(self, bad):
+        """It refused NaN, but built a matrix of inf from an inf eigenvalue."""
+        with pytest.raises(ValueError, match="randspd"):
+            g.randspd(3, [1.0, bad, 2.0])
+
+    @pytest.mark.parametrize("fn", [g.randsym, g.randspd])
+    def test_an_empty_spectrum(self, fn):
+        with pytest.raises(ValueError):
+            fn(0, [])
+
+
+def _limbs(m, i, j):
+    """The float64 limbs of a cascade entry, from its bit-exact storage."""
+    pytest.importorskip("universal_dtypes")
+    return np.frombuffer(m.to_universal()[i, j : j + 1].tobytes(), np.float64)
+
+
+class TestWideDtypesKeepTheirDigits:
+    """hilbert(3, dtype="qd_cascade") stored 1/3 as [0.333..., 0, 0, 0]: the
+    entries were rounded from float64. The rational generators are evaluated
+    in a type wider than float64 now."""
+
+    @pytest.mark.parametrize(
+        ("dt", "nlimbs"), [("dd_cascade", 2), ("td_cascade", 3), ("qd_cascade", 4)]
+    )
+    @pytest.mark.parametrize(
+        ("name", "i", "j"), [("hilbert", 0, 2), ("lehmer", 0, 2), ("lotkin", 1, 1)]
+    )
+    def test_one_third_has_all_its_limbs(self, dt, nlimbs, name, i, j):
+        """Each of these entries is 1/3."""
+        m = getattr(g, name)(3, dtype=dt)
+        assert m.dtype == dt
+        limbs = _limbs(m, i, j)
+        assert len(limbs) == nlimbs
+        assert np.all(limbs[:nlimbs] != 0)
+        from fractions import Fraction
+
+        err = sum(Fraction(float(x)) for x in limbs) - Fraction(1, 3)
+        assert abs(err) < Fraction(1, 3) * 2.0 ** (-50 * nlimbs)
+
+    def test_lotkin_first_row_is_exactly_one(self):
+        limbs = _limbs(g.lotkin(3, dtype="qd_cascade"), 0, 1)
+        assert list(limbs) == [1.0, 0.0, 0.0, 0.0]
+
+    def test_posit64_has_more_than_float64(self):
+        h = g.hilbert(3, dtype="posit64")
+        assert h.dtype == "posit64"
+        # posit64 holds 1/3 to about 2**-59 near 1, so its bits differ from
+        # those of float64's 1/3 converted to posit64.
+        pytest.importorskip("universal_dtypes")
+        bits = h.to_universal()[0, 2:3].view(np.uint64)[0]
+        from_f64 = mtl5.convert(np.array([1 / 3]), "posit64").to_universal()[0:1].view(np.uint64)[0]
+        assert bits != from_f64
+
+    @pytest.mark.parametrize("dt", ["f32", "posit32", "fp16", "takum16", "lns16", "fixpnt16"])
+    def test_narrow_types_still_round_from_float64(self, dt):
+        np.testing.assert_array_equal(
+            g.hilbert(5, dtype=dt).to_numpy(), mtl5.convert(g.hilbert(5).to_numpy(), dt).to_numpy()
+        )
+
+    def test_docstrings_say_which(self):
+        assert "evaluated in that type" in g.hilbert.__doc__
+        assert "rounded from float64" in g.frank.__doc__
+
+
+class TestEntriesAgainstDefinitions:
+    """These were checked structurally only; each is pinned to its definition."""
+
+    def test_lotkin(self):
+        n = 4
+        ref = np.array([[1.0 / (i + j + 1) for j in range(n)] for i in range(n)])
+        ref[0, :] = 1.0
+        np.testing.assert_array_equal(g.lotkin(n).to_numpy(), ref)
+
+    def test_frank(self):
+        n = 5
+        ref = np.array(
+            [[n - max(i, j) if j >= i - 1 else 0 for j in range(n)] for i in range(n)], float
+        )
+        np.testing.assert_array_equal(g.frank(n).to_numpy(), ref)
+
+    def test_pascal(self):
+        from math import comb
+
+        n = 6
+        ref = np.array([[comb(i + j, i) for j in range(n)] for i in range(n)], float)
+        np.testing.assert_array_equal(g.pascal(n).to_numpy(), ref)
+
+    def test_lehmer_and_minij(self):
+        n = 5
+        idx = np.arange(1, n + 1)
+        np.testing.assert_allclose(
+            g.lehmer(n).to_numpy(),
+            np.minimum.outer(idx, idx) / np.maximum.outer(idx, idx),
+            rtol=0,
+            atol=0,
+        )
+        np.testing.assert_array_equal(
+            g.minij(n).to_numpy(), np.minimum.outer(idx, idx).astype(float)
+        )
+
+    def test_wilkinson(self):
+        n = 7
+        m = (n - 1) / 2
+        ref = np.diag(np.abs(np.arange(n) - m)) + np.eye(n, k=1) + np.eye(n, k=-1)
+        np.testing.assert_array_equal(g.wilkinson(n).to_numpy(), ref)
+
+    def test_forsythe(self):
+        ref = np.eye(4, k=1)
+        ref[-1, 0] = 0.25
+        np.testing.assert_array_equal(g.forsythe(4, 0.25).to_numpy(), ref)
+
+    def test_kahan(self):
+        """MATLAB's gallery('kahan', n, theta, 25): the 25 eps (n - i) on the
+        diagonal keeps column-pivoted QR from swapping tied columns."""
+        n, theta = 4, 1.2
+        s, c = np.sin(theta), np.cos(theta)
+        ref = np.diag(s ** np.arange(n)) @ (np.eye(n) - c * np.triu(np.ones((n, n)), 1))
+        ref += 25 * np.finfo(float).eps * np.diag(np.arange(n, 0, -1))
+        np.testing.assert_allclose(g.kahan(n, theta).to_numpy(), ref, rtol=1e-15, atol=0)
+
+    @pytest.mark.parametrize("n", [3, 4, 5, 8])
+    def test_magic_is_magic(self, n):
+        m = g.magic(n).to_numpy()
+        total = n * (n * n + 1) / 2
+        assert sorted(m.ravel()) == list(range(1, n * n + 1))
+        assert np.all(m.sum(axis=0) == total) and np.all(m.sum(axis=1) == total)
+        assert np.trace(m) == total and np.trace(np.fliplr(m)) == total
+
+    def test_rosser(self):
+        """The classic 8 x 8, whose eigenvalues are known in closed form."""
+        ev = np.sort(np.linalg.eigvalsh(g.rosser().to_numpy()))
+        ref = np.sort(
+            [
+                -10 * np.sqrt(10405),
+                0,
+                510 - 100 * np.sqrt(26),
+                1000,
+                1000,
+                1020,
+                510 + 100 * np.sqrt(26),
+                10 * np.sqrt(10405),
+            ]
+        )
+        np.testing.assert_allclose(ev, ref, atol=1e-9)
+
+    @pytest.mark.parametrize(("nx", "ny"), [(3, 2), (4, 4)])
+    def test_laplacian_2d_and_poisson2d(self, nx, ny):
+        import mtl5.sparse as ms
+
+        def t(k):
+            return 2 * np.eye(k) - np.eye(k, k=1) - np.eye(k, k=-1)
+
+        lap = np.kron(np.eye(ny), t(nx)) + np.kron(t(ny), np.eye(nx))
+        np.testing.assert_array_equal(ms.to_scipy(g.laplacian_2d(nx, ny)).toarray(), lap)
+        hx2, hy2 = (nx + 1) ** 2, (ny + 1) ** 2
+        poisson = np.kron(np.eye(ny), hx2 * t(nx)) + np.kron(hy2 * t(ny), np.eye(nx))
+        np.testing.assert_allclose(ms.to_scipy(g.poisson2d(nx, ny)).toarray(), poisson, rtol=1e-14)
+
+
+class TestDtypeAcrossFamilies:
+    """dtype= ran for f32, posit16, posit32, fp16 and fp8 only."""
+
+    @pytest.mark.parametrize(
+        "dt", ["takum16", "takum32", "lns16", "lns32", "fixpnt16", "dd_cascade"]
+    )
+    def test_hilbert_and_frank(self, dt):
+        for name in ("hilbert", "frank"):
+            m = getattr(g, name)(4, dtype=dt)
+            assert m.dtype == dt and m.shape == (4, 4)
+        np.testing.assert_array_equal(
+            g.frank(4, dtype=dt).to_numpy(), mtl5.convert(g.frank(4).to_numpy(), dt).to_numpy()
+        )

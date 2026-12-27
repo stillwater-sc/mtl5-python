@@ -549,3 +549,53 @@ class TestPublicSurface:
     def test_all_names_resolve(self):
         for name in mtt.__all__:
             assert hasattr(mtt, name), f"mtl5.tensor.{name} missing"
+
+
+# --- #299 --------------------------------------------------------------------
+
+
+class TestGaps299:
+    def test_rank2_rank1_index_string_length(self):
+        """The rank-2 x rank-1 overload's check (mtl5_tensor.cpp) was never run."""
+        a, x = mtt.asarray(A), mtt.asarray(X)
+        with pytest.raises(ValueError, match="match the ranks"):
+            mtt.contract(a, "ij", x, "jk")
+        with pytest.raises(ValueError, match="match the ranks"):
+            mtt.contract(a, "i", x, "i")
+
+    @pytest.mark.parametrize(
+        ("sa", "sb", "ref"), [("ij", "kj", A @ B.T), ("ji", "jk", A.T @ B), ("ji", "kj", A.T @ B.T)]
+    )
+    def test_float32_contract_every_pattern(self, sa, sb, ref):
+        a32, b32 = A.astype(np.float32), B.astype(np.float32)
+        got = mtt.contract(mtt.asarray(a32), sa, mtt.asarray(b32), sb)
+        assert got.dtype == "f32"
+        np.testing.assert_allclose(got.to_numpy(), ref.astype(np.float32), rtol=1e-6)
+
+    def test_float32_is_symmetric_tolerance(self):
+        """tol is clamped to float32's range rather than overflowing the cast."""
+        t = mtt.asarray(np.array([[1.0, 2.0, 0], [2.001, 1.0, 0], [0, 0, 1.0]], np.float32))
+        assert not mtt.is_symmetric(t)
+        assert mtt.is_symmetric(t, 0.01)
+        assert mtt.is_symmetric(t, 1e300)  # beyond float32's max: clamped, still a tolerance
+        with pytest.raises(ValueError, match="tol must be >= 0"):
+            mtt.is_symmetric(t, -1.0)
+
+    def test_to_numpy_does_not_alias(self):
+        t = mtt.asarray(A.copy())
+        out = t.to_numpy()
+        out[0, 0] = 1e9
+        assert t.to_numpy()[0, 0] == A[0, 0]
+
+    @pytest.mark.parametrize("dim", [2, 4])
+    def test_symmetric_tensor_every_pair(self, dim):
+        """sym2_index was reached at D=3 only."""
+        S = getattr(mtl5._core.tensor, f"SymmetricTensor_d{dim}_f64")()
+        ref = np.zeros((dim, dim))
+        for i in range(dim):
+            for j in range(i, dim):
+                S[i, j] = ref[i, j] = ref[j, i] = 10 * i + j + 1
+        for i in range(dim):
+            for j in range(dim):
+                assert S[i, j] == ref[i, j]
+        np.testing.assert_array_equal(S.to_dense().to_numpy(), ref)

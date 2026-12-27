@@ -714,9 +714,15 @@ def cholesky(A):  # noqa: F811
 # Generators and range vectors
 #
 # The C++ side produces float64. `dtype=` rounds to the requested element type,
-# which is the right semantics for a test matrix: the definitions are over the
-# reals, so you want the correctly rounded representation of the exact entry.
+# which is the right semantics for a test matrix of a type no wider than
+# float64: the definitions are over the reals, and rounding the float64 entry
+# loses nothing such a type could hold. A wider type (the cascades, posit64)
+# needs its own digits, so the rational generators are evaluated in it (#299).
 # ---------------------------------------------------------------------------
+_WIDE_DTYPES = ("dd_cascade", "td_cascade", "qd_cascade", "posit64")
+_WIDE_RATIONAL = ("hilbert", "lehmer", "lotkin")
+
+
 def _retype(obj, dtype: str):
     """Round a float64 generator result to `dtype`, or pass it through."""
     if dtype == "f64":
@@ -731,16 +737,29 @@ def _retype(obj, dtype: str):
 
 def _make_generator(name):
     fn = getattr(_generators, name)
+    wide = name in _WIDE_RATIONAL
 
     def wrapper(*args, dtype: str = "f64", **kwargs):
+        if wide and dtype in _WIDE_DTYPES:
+            return getattr(_generators, f"_{name}_{dtype}")(*args, **kwargs)
         return _retype(fn(*args, **kwargs), dtype)
 
     wrapper.__name__ = name
     doc = fn.__doc__ or ""
-    wrapper.__doc__ = (
-        doc + "\n\nGenerated in float64; pass dtype= to round to another "
-        "element type (see mtl5.dtypes())."
-    )
+    if wide:
+        note = (
+            "\n\nGenerated in float64; pass dtype= for another element type "
+            "(see mtl5.dtypes()). For a type no wider than float64 the float64 "
+            "entries are rounded to it; for one wider (" + ", ".join(_WIDE_DTYPES) + ") "
+            "each entry is evaluated in that type, so it keeps the type's digits."
+        )
+    else:
+        note = (
+            "\n\nGenerated in float64; pass dtype= to round to another element "
+            "type (see mtl5.dtypes()). The entries are rounded from float64, also "
+            "for a type wider than float64, such as the cascades."
+        )
+    wrapper.__doc__ = doc + note
     return wrapper
 
 

@@ -112,6 +112,30 @@ void require_writable_parent(const std::string& path) {
         raise_os_error(ENOTDIR, parent.string());
 }
 
+/// The parent's checks, then the target's own: a directory is
+/// IsADirectoryError and an existing file that cannot be opened for writing
+/// PermissionError, as open(path, "w") gives. MTL5 raised a bare RuntimeError
+/// for both (#299). An existing file is opened to append, which writes
+/// nothing; a missing one is left for MTL5 to create.
+void require_writable(const std::string& path) {
+    namespace fs = std::filesystem;
+    require_writable_parent(path);
+    std::error_code ec;
+    const auto st = fs::status(path, ec);
+    if (st.type() == fs::file_type::directory) raise_os_error(EISDIR, path);
+    if (st.type() != fs::file_type::regular) return;
+    int err = 0;
+    {
+        nogil guard;
+        errno = 0;
+        if (std::FILE* f = std::fopen(path.c_str(), "ab"))
+            std::fclose(f);
+        else
+            err = errno != 0 ? errno : EACCES;
+    }
+    if (err != 0) raise_os_error(err, path);
+}
+
 /// MTL5 writes the comment after a single "% ", so a line break in it began a
 /// line without the "%" that marks a comment, and mm_read then took that line
 /// for the size line (#248). Each line of the comment gets its own "% ".
@@ -137,7 +161,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("mm_write", [](const std::string& path, const MV& A,
                           const std::string& comment) {
-        require_writable_parent(path);
+        require_writable(path);
         const std::string c = comment_lines(comment);
         nogil guard;
         mtl::io::mm_write(path, A.mat, c);
@@ -146,7 +170,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("mm_write_sparse", [](const std::string& path, const SMat& A,
                                  const std::string& comment) {
-        require_writable_parent(path);
+        require_writable(path);
         const std::string c = comment_lines(comment);
         nogil guard;
         mtl::io::mm_write_sparse(path, A, c);
@@ -164,7 +188,7 @@ void register_io_for(nb::module_& io) {
     };
 
     io.def("spy", [opts](const MV& A, const std::string& path, std::size_t max_pixels) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, false);
         nogil guard;
         mtl::io::spy(A.mat, path, o);
@@ -172,7 +196,7 @@ void register_io_for(nb::module_& io) {
        "Binary non-zero pattern as a grayscale PNG (MATLAB `spy`)");
 
     io.def("spy", [opts](const SMat& A, const std::string& path, std::size_t max_pixels) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, false);
         nogil guard;
         mtl::io::spy(A, path, o);
@@ -180,7 +204,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("spy_magnitude", [opts](const MV& A, const std::string& path,
                                    std::size_t max_pixels, bool log_scale) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, log_scale);
         nogil guard;
         mtl::io::spy_magnitude(A.mat, path, o);
@@ -190,7 +214,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("spy_magnitude", [opts](const SMat& A, const std::string& path,
                                    std::size_t max_pixels, bool log_scale) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, log_scale);
         nogil guard;
         mtl::io::spy_magnitude(A, path, o);
@@ -198,7 +222,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("spy_density", [opts](const MV& A, const std::string& path,
                                  std::size_t max_pixels, bool log_scale) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, log_scale);
         nogil guard;
         mtl::io::spy_density(A.mat, path, o);
@@ -208,7 +232,7 @@ void register_io_for(nb::module_& io) {
 
     io.def("spy_density", [opts](const SMat& A, const std::string& path,
                                  std::size_t max_pixels, bool log_scale) {
-        require_writable_parent(path);
+        require_writable(path);
         auto o = opts(max_pixels, log_scale);
         nogil guard;
         mtl::io::spy_density(A, path, o);

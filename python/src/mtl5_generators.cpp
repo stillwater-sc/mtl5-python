@@ -8,16 +8,20 @@
 // and hand-rolling them in Python is both tedious and easy to get subtly wrong.
 //
 // Everything here generates in float64. The Python layer's `dtype=` argument
-// then rounds to the requested element type, which is the right semantics for
-// a test matrix: the definitions are over the reals, so you want the correctly
-// rounded representation of the exact entry rather than the result of
-// evaluating the formula in low-precision arithmetic. (For the common case
-// they coincide -- 1/(i+j+1) with an exactly representable denominator rounds
-// identically either way -- but the convert route is well-defined for every
-// generator, including the ones that build via a factorization.)
+// then rounds the float64 entries to the requested element type. For a type no
+// wider than float64 that is the right semantics for a test matrix: the
+// definitions are over the reals, and the float64 entry is the correctly
+// rounded exact value for the integer-valued generators and for 1/(i+j+1),
+// so rounding it again loses nothing a narrow type could hold. It also keeps
+// one instantiation per generator instead of one per (generator, dtype) pair.
 //
-// Doing it that way also keeps one instantiation per generator instead of one
-// per (generator, dtype) pair.
+// A type WIDER than float64 (the dd/td/qd cascades, posit64) cannot get its
+// digits from a float64 entry: hilbert(3, dtype="qd_cascade") stored 1/3 as
+// [0.333..., 0, 0, 0] (#299). So the rational generators (hilbert, lehmer,
+// lotkin) are also instantiated for those four types, as hilbert_<suffix> and
+// so on, and evaluate each entry in the type itself. The other generators are
+// integer-valued (exact either way), random, or built in float64 through a
+// factorization, and their docstrings say "rounded from float64".
 
 #include "mtl5_types.hpp"
 
@@ -54,6 +58,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -65,6 +70,10 @@ using namespace nb::literals;
 namespace {
 
 namespace gen = mtl::generators;
+
+void require_positive(std::size_t n, const char* who) {
+    if (n == 0) throw std::invalid_argument(std::string(who) + ": n must be >= 1");
+}
 
 /// Several generators (hilbert, lehmer, lotkin, minij, ones) are lazy
 /// expression types exposing operator()(r,c) rather than dense2D. Evaluate one
@@ -82,16 +91,68 @@ MatrixView<double> materialize(const Expr& e) {
     return MatrixView<double>(std::move(out));
 }
 
+/// hilbert, lehmer and lotkin evaluated in T, for the types wider than
+/// float64 (see the header comment). Private: mtl5/__init__.py picks them for
+/// dtype= of one of these types. A Universal matrix is bound as dense2D<T>
+/// itself, not as a MatrixView.
+template <typename T, typename Expr>
+mtl::mat::dense2D<T> materialize_universal(const Expr& e) {
+    const std::size_t rows = e.num_rows(), cols = e.num_cols();
+    mtl::mat::dense2D<T> out(rows, cols);
+    nogil guard;
+    for (std::size_t r = 0; r < rows; ++r)
+        for (std::size_t c = 0; c < cols; ++c) out(r, c) = e(r, c);
+    return out;
+}
+
+template <typename T>
+void register_wide_rational_generators(nb::module_& g) {
+    const std::string sfx = type_suffix<T>();
+    g.def(("_hilbert_" + sfx).c_str(), [](std::size_t n) {
+        require_positive(n, "hilbert");
+        return materialize_universal<T>(gen::hilbert<T>(n));
+    }, "n"_a);
+    g.def(("_lehmer_" + sfx).c_str(), [](std::size_t n) {
+        require_positive(n, "lehmer");
+        return materialize_universal<T>(gen::lehmer<T>(n));
+    }, "n"_a);
+    g.def(("_lotkin_" + sfx).c_str(), [](std::size_t n) {
+        require_positive(n, "lotkin");
+        return materialize_universal<T>(gen::lotkin<T>(n));
+    }, "n"_a);
+}
+
+/// geomspace without forming stop/start when that ratio is not a normal
+/// double: geomspace(1e-300, 1e300, 5) gave [1e-300, inf, inf, inf, 1e300]
+/// (#299). MTL5's start * ratio^t is kept where the ratio is normal, so those
+/// results are unchanged; otherwise each value is interpolated in log space,
+/// as NumPy does. The endpoints are pinned. MTL5's checks run first.
+mtl::vec::dense_vector<double> safe_geomspace(double start, double stop, std::size_t steps,
+                                              bool endpoint) {
+    if (!std::isfinite(start) || !std::isfinite(stop))
+        throw std::invalid_argument("geomspace: endpoints must be finite");
+    const double ratio = stop / start;
+    if (std::isnormal(ratio) || steps < 2)
+        return gen::geomspace<double>(start, stop, steps, endpoint);
+    // MTL5's checks (sign, zero, NaN) and the sized result; its values,
+    // inf here, are all replaced below.
+    auto v = gen::geomspace<double>(start, stop, steps, endpoint);
+    const double sign = start < 0 ? -1.0 : 1.0;
+    const double la = std::log(std::fabs(start)), lb = std::log(std::fabs(stop));
+    const double divisor = static_cast<double>(endpoint ? steps - 1 : steps);
+    for (std::size_t i = 0; i < steps; ++i)
+        v[i] = sign * std::exp(la + (lb - la) * (static_cast<double>(i) / divisor));
+    v[0] = start;
+    if (endpoint) v[steps - 1] = stop;
+    return v;
+}
+
 MatrixView<double> wrap(mtl::mat::dense2D<double>&& m) {
     return MatrixView<double>(std::move(m));
 }
 
 VectorView<double> wrapv(mtl::vec::dense_vector<double>&& v) {
     return VectorView<double>(std::move(v));
-}
-
-void require_positive(std::size_t n, const char* who) {
-    if (n == 0) throw std::invalid_argument(std::string(who) + ": n must be >= 1");
 }
 
 }  // namespace
@@ -101,6 +162,11 @@ void register_generators(nb::module_& m) {
     nb::module_ g = m.def_submodule(
         "generators", "Named test matrices with known pathologies, and "
                       "NumPy-style range vectors");
+
+    register_wide_rational_generators<dd_cascade>(g);
+    register_wide_rational_generators<td_cascade>(g);
+    register_wide_rational_generators<qd_cascade>(g);
+    register_wide_rational_generators<posit64>(g);
 
     // ----- square, size only -------------------------------------------------
     g.def("clement", [](std::size_t n) {
@@ -222,9 +288,11 @@ void register_generators(nb::module_& m) {
         require_positive(n, "randspd");
         if (eigenvalues.size() != n)
             throw std::invalid_argument("randspd: need exactly n eigenvalues");
+        // Finite too: an inf eigenvalue built a matrix of inf (#299).
         for (double e : eigenvalues)
-            if (e <= 0.0)
-                throw std::invalid_argument("randspd: all eigenvalues must be positive");
+            if (!(e > 0.0) || !std::isfinite(e))
+                throw std::invalid_argument(
+                    "randspd: all eigenvalues must be positive and finite");
         nogil guard;
         return wrap(seed ? gen::randspd<double>(n, eigenvalues, *seed)
                          : gen::randspd<double>(n, eigenvalues));
@@ -260,6 +328,11 @@ void register_generators(nb::module_& m) {
         require_positive(n, "randsym");
         if (eigenvalues.size() != n)
             throw std::invalid_argument("randsym: need exactly n eigenvalues");
+        // randspd and randsvd refuse a non-finite value; randsym built a
+        // matrix of NaN from one (#299).
+        for (double e : eigenvalues)
+            if (!std::isfinite(e))
+                throw std::invalid_argument("randsym: all eigenvalues must be finite");
         nogil guard;
         return wrap(seed ? gen::randsym<double>(n, eigenvalues, *seed)
                          : gen::randsym<double>(n, eigenvalues));
@@ -444,7 +517,7 @@ void register_generators(nb::module_& m) {
     m.def("geomspace", [](double start, double stop, std::size_t steps, bool endpoint) {
         if (start == 0.0 || stop == 0.0)
             throw std::invalid_argument("geomspace: endpoints must be nonzero");
-        nogil guard; return wrapv(gen::geomspace<double>(start, stop, steps, endpoint));
+        nogil guard; return wrapv(safe_geomspace(start, stop, steps, endpoint));
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true,
        "Geometric progression between the endpoints themselves — note this is a "
        "true geometric progression, not logspace's exponents");
