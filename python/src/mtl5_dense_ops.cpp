@@ -51,6 +51,8 @@
 #include <mtl/operation/syr2k.hpp>
 
 #include <complex>
+#include <cmath>
+#include <cstdio>
 #include <limits>
 #include <algorithm>
 #include <cstdint>
@@ -108,6 +110,38 @@ void register_eigen(nb::module_& m) {
         if (A.mat.num_rows() != A.mat.num_cols())
             throw std::invalid_argument(std::string(who) + ": matrix must be square");
     };
+    // eigh and eigvalsh read the whole matrix on the assumption it is
+    // symmetric: a non-symmetric A gave eigenvalues of neither triangle, with
+    // no warning, from n = 3 up (#302). NumPy's eigh reads one triangle by
+    // design; this one cannot, so it refuses an A that is not symmetric to
+    // sqrt(eps) of its largest entry, which a product such as X @ X.T, exact
+    // up to rounding, passes.
+    auto symmetric = [square](const MV& A, const char* who) {
+        square(A, who);
+        const auto& M = A.mat;
+        const std::size_t n = M.num_rows();
+        double amax = 0.0, worst = 0.0;
+        std::size_t wi = 0, wj = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                const double a = std::abs(static_cast<double>(M(i, j)));
+                if (!(a <= amax)) amax = a;  // NaN propagates
+                if (j > i) {
+                    const double d = std::abs(static_cast<double>(M(i, j)) -
+                                              static_cast<double>(M(j, i)));
+                    if (!(d <= worst)) { worst = d; wi = i; wj = j; }
+                }
+            }
+        const double tol = std::sqrt(static_cast<double>(std::numeric_limits<T>::epsilon())) * amax;
+        if (!(worst <= tol)) {
+            char nums[96];
+            std::snprintf(nums, sizeof nums, "%.3g, above sqrt(eps) * max|A| = %.3g", worst, tol);
+            throw std::invalid_argument(
+                std::string(who) + ": A is not symmetric: |A[" + std::to_string(wi) + ", " +
+                std::to_string(wj) + "] - A[" + std::to_string(wj) + ", " + std::to_string(wi) +
+                "]| = " + nums + ". Use mtl5.eig for a general matrix, or pass (A + A.T) / 2.");
+        }
+    };
 
     m.def("eigvals", [square](const MV& A_mv, double tol) {
         square(A_mv, "eigvals");
@@ -149,8 +183,8 @@ void register_eigen(nb::module_& m) {
        "Eigenvalues and right eigenvectors of a general square matrix, as "
        "(w, V) complex arrays with V's columns the eigenvectors");
 
-    m.def("eigvalsh", [square](const MV& A_mv, double tol) {
-        square(A_mv, "eigvalsh");
+    m.def("eigvalsh", [symmetric](const MV& A_mv, double tol) {
+        symmetric(A_mv, "eigvalsh");
         const std::size_t n = A_mv.mat.num_rows();
         std::vector<double> out(n);
         {
@@ -160,10 +194,11 @@ void register_eigen(nb::module_& m) {
         }
         return to_numpy_1d(out);
     }, "A"_a, "tol"_a = 1e-10,
-       "Eigenvalues of a symmetric matrix, real and ascending");
+       "Eigenvalues of a symmetric matrix, real and ascending. A that is not "
+       "symmetric, to sqrt(eps) of its largest entry, raises ValueError.");
 
-    m.def("eigh", [square](const MV& A_mv, double tol) {
-        square(A_mv, "eigh");
+    m.def("eigh", [symmetric](const MV& A_mv, double tol) {
+        symmetric(A_mv, "eigh");
         const std::size_t n = A_mv.mat.num_rows();
         std::vector<double> w(n), V(n * n);
         {
@@ -180,7 +215,9 @@ void register_eigen(nb::module_& m) {
         return std::make_pair(to_numpy_1d(w), Vn);
     }, "A"_a, "tol"_a = 1e-10,
        "Eigenvalues and eigenvectors of a symmetric matrix, as (w, Q) with "
-       "A = Q diag(w) Q^T");
+       "A = Q diag(w) Q^T. Unlike NumPy's eigh, which reads one triangle, A "
+       "must be symmetric, to sqrt(eps) of its largest entry, or it raises "
+       "ValueError; use eig for a general matrix.");
 
     m.def("svd", [](const MV& A_mv, double tol, bool full_matrices) {
         const std::size_t rows = A_mv.mat.num_rows(), cols = A_mv.mat.num_cols();

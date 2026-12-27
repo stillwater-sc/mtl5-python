@@ -700,6 +700,12 @@ struct LUFactor {
         int info = mtl::lu_factor(LU, pivot);
         if (info != 0) throw_singular("lu", info);
     }
+    // From a copy the caller already made (an ndarray's), which is factored in
+    // place rather than copied again (#302).
+    explicit LUFactor(mtl::mat::dense2D<T>&& A) : LU(std::move(A)), n(LU.num_rows()) {
+        int info = mtl::lu_factor(LU, pivot);
+        if (info != 0) throw_singular("lu", info);
+    }
 };
 
 // ===========================================================================
@@ -717,6 +723,14 @@ struct CholeskyFactor {
         for (std::size_t r = 0; r < n; ++r)
             for (std::size_t c = 0; c < n; ++c)
                 L(r, c) = A(r, c);
+        factor();
+    }
+    explicit CholeskyFactor(mtl::mat::dense2D<T>&& A) : L(std::move(A)), n(L.num_rows()) {
+        factor();
+    }
+
+private:
+    void factor() {
         int info = mtl::cholesky_factor(L);
         if (info != 0)
             throw std::runtime_error(
@@ -867,12 +881,11 @@ void register_native_dense_ops(nb::module_& m) {
     m.def("inv", [](const MV& A_mv) {
         if (A_mv.mat.num_cols() != A_mv.mat.num_rows())
             throw std::invalid_argument("inv: A must be square");
-        Mat Ainv(A_mv.mat.num_rows(), A_mv.mat.num_cols());
-        {
+        // Built in the lambda's return value: no n x n allocation to throw away.
+        Mat Ainv = [&] {
             nogil guard;
-            Mat A = copy_to_dense(A_mv);
-            Ainv = mtl::inv(A);
-        }
+            return mtl::inv(copy_to_dense(A_mv));
+        }();
         return MV(std::move(Ainv));
     }, "A"_a, "Compute matrix inverse via LU factorization");
 
@@ -880,12 +893,10 @@ void register_native_dense_ops(nb::module_& m) {
           [](nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::device::cpu> A_np) {
         if (A_np.shape(0) != A_np.shape(1))
             throw std::invalid_argument("inv: A must be square");
-        Mat Ainv(A_np.shape(0), A_np.shape(1));
-        {
+        Mat Ainv = [&] {
             nogil guard;
-            Mat A = copy_ndarray_to_dense<T>(A_np);
-            Ainv = mtl::inv(A);
-        }
+            return mtl::inv(copy_ndarray_to_dense<T>(A_np));
+        }();
         return MV(std::move(Ainv));
     }, nb::arg("A").noconvert());
 
@@ -951,8 +962,7 @@ void register_native_dense_ops(nb::module_& m) {
         if (A_np.shape(0) != A_np.shape(1))
             throw std::invalid_argument("lu: A must be square");
         nogil guard;
-        Mat A = copy_ndarray_to_dense<T>(A_np);
-        return LUF(A);
+        return LUF(copy_ndarray_to_dense<T>(A_np));
     }, nb::arg("A").noconvert());
 
     // -- Cholesky factorization object ------------------------------------
@@ -1007,8 +1017,7 @@ void register_native_dense_ops(nb::module_& m) {
         if (A_np.shape(0) != A_np.shape(1))
             throw std::invalid_argument("cholesky: A must be square");
         nogil guard;
-        Mat A = copy_ndarray_to_dense<T>(A_np);
-        return CF(A);
+        return CF(copy_ndarray_to_dense<T>(A_np));
     }, nb::arg("A").noconvert());
 }
 
@@ -1076,12 +1085,42 @@ void check_bit_transport() {
 // Registration for Universal types (fp8, fp16, posit, etc.)
 // These always copy (no NumPy dtype), but get device stubs
 // ===========================================================================
+// What a Universal container says of its float64 boundary (#302). Element
+// access, to_numpy() and np.asarray() go through float64; for a type wider
+// than float64, the cascades and posit64, that drops digits with no word of it
+// unless the docstring says so.
+template <typename T>
+constexpr bool wider_than_double_v =
+    std::numeric_limits<T>::digits > std::numeric_limits<double>::digits;
+
+template <typename T>
+std::string universal_doc(const char* kind) {
+    std::string d = std::string("A dense ") + kind + " of " + type_suffix<T>() +
+        ". NumPy has no dtype for it, so element access, to_numpy() and "
+        "np.asarray() give float64 values";
+    if constexpr (wider_than_double_v<T>)
+        d += ", which keep only float64's 53 bits of this type's " +
+             std::to_string(std::numeric_limits<T>::digits) + " bits";
+    d += ". copy() duplicates it bit for bit, and mtl5.to_universal() gives a "
+         "bit-exact universal_dtypes array.";
+    return d;
+}
+
+template <typename T>
+std::string universal_to_numpy_doc() {
+    std::string d = "Return a NumPy float64 array: each value is rounded to float64";
+    if constexpr (wider_than_double_v<T>)
+        d += ", which drops the digits of this type beyond float64's 53 bits";
+    d += ". For the encodings themselves, bit for bit, use mtl5.to_universal().";
+    return d;
+}
+
 template <typename T>
 void register_universal_vector(nb::module_& m) {
     using Vec = mtl::vec::dense_vector<T>;
     std::string name = std::string("DenseVector_") + type_suffix<T>();
 
-    nb::class_<Vec>(m, name.c_str())
+    nb::class_<Vec>(m, name.c_str(), universal_doc<T>("vector").c_str())
         .def("__len__", &Vec::size)
         .def("__getitem__", [](const Vec& v, nb::handle i) -> double {
             return static_cast<double>(v[mtl5py::vector_index(i, v.size())]);
@@ -1099,7 +1138,16 @@ void register_universal_vector(nb::module_& m) {
             double* buf = decode_to_double(v.data(), v.size());
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
-        }, "Return a NumPy float64 array (values converted from native precision)")
+        }, universal_to_numpy_doc<T>().c_str())
+        .def("copy", [](const Vec& v) {
+            Vec c(v.size());
+            {
+                nogil guard;
+                for (std::size_t i = 0; i < v.size(); ++i) c[i] = v[i];
+            }
+            return c;
+        }, "A copy, of the same dtype and bit for bit: unlike to_numpy(), no "
+           "value goes through float64 (#302).")
         .def("to_list", [](const Vec& v) {
             std::vector<double> result(v.size());
             for (std::size_t i = 0; i < v.size(); ++i)
@@ -1135,7 +1183,7 @@ void register_universal_matrix(nb::module_& m) {
     using Mat = mtl::mat::dense2D<T>;
     std::string name = std::string("DenseMatrix_") + type_suffix<T>();
 
-    nb::class_<Mat>(m, name.c_str())
+    nb::class_<Mat>(m, name.c_str(), universal_doc<T>("matrix").c_str())
         .def_prop_ro("num_rows", &Mat::num_rows)
         .def_prop_ro("num_cols", &Mat::num_cols)
         .def_prop_ro("shape", [](const Mat& M) {
@@ -1143,6 +1191,18 @@ void register_universal_matrix(nb::module_& m) {
         })
         .def_prop_ro("dtype", [](const Mat&) { return type_suffix<T>(); })
         .def_prop_ro("device", [](const Mat&) { return "cpu"; })
+        .def("copy", [](const Mat& M) {
+            Mat c(M.num_rows(), M.num_cols());
+            const std::size_t nn = M.num_rows() * M.num_cols();
+            {
+                nogil guard;
+                const T* src = M.data();
+                T* dst = c.data();
+                for (std::size_t i = 0; i < nn; ++i) dst[i] = src[i];
+            }
+            return c;
+        }, "A copy, of the same dtype and bit for bit: unlike to_numpy(), no "
+           "value goes through float64 (#302).")
         .def("__getitem__", [](const Mat& M, nb::handle key) -> double {
             const auto [i, j] = mtl5py::matrix_index(key, M.num_rows(), M.num_cols());
             return static_cast<double>(M(i, j));
@@ -1157,7 +1217,7 @@ void register_universal_matrix(nb::module_& m) {
             double* buf = decode_to_double(M.data(), M.num_rows() * M.num_cols());
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<2>>(buf, 2, shape, owner);
-        }, "Return a NumPy float64 array (values converted from native precision)")
+        }, universal_to_numpy_doc<T>().c_str())
         .def("_to_bits", [](const Mat& M) {
             // Row-major storage, so the bits of row r are contiguous and the
             // array is (rows, cols * words) -- a cascade's limbs sit side by side.

@@ -102,3 +102,10 @@ def test_each_dtype_has_its_classes_and_converts_to_them(name):
 def test_convert_refuses_the_integer_and_complex_types(name):
     with pytest.raises(ValueError, match="unknown dtype"):
         mtl5.convert(np.ones(3), name)
+
+
+def test_the_universal_dtype_list_is_every_non_native_type():
+    """_UNIVERSAL_DTYPES is hand-copied and drives cholesky's dispatch: a type
+    missing from it fell through to the native overloads (#302)."""
+    assert set(mtl5._UNIVERSAL_DTYPES) == BOUND - set(NATIVE)
+    assert len(mtl5._UNIVERSAL_DTYPES) == len(set(mtl5._UNIVERSAL_DTYPES))

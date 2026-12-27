@@ -227,3 +227,38 @@ class TestPublicSurface:
         assert np.allclose(Z, Z.conj().T), "fixture must be Hermitian"
         np.testing.assert_allclose(v.lower(mtl5.matrix(Z)).to_numpy(), np.tril(Z))
         np.testing.assert_allclose(v.hermitian(mtl5.matrix(Z)).to_numpy(), Z)
+
+
+# --- #302 --------------------------------------------------------------------
+
+
+class TestViewGaps302:
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda: mtl5.convert(np.eye(2), "posit32"),
+            lambda: mtl5.matrix(np.eye(2, dtype=np.int32)),
+        ],
+        ids=["posit32", "i32"],
+    )
+    def test_unbound_dtype_is_a_type_error(self, make):
+        """Views are bound for f32, f64, c64 and c128 only."""
+        with pytest.raises(TypeError):
+            mtl5.view.lower(make())
+
+    def test_map_with_empty_lists(self):
+        A = mtl5.matrix(np.arange(1.0, 10.0).reshape(3, 3))
+        assert mtl5.view.map(A, [], []).shape == (0, 0)
+        assert mtl5.view.map(A, [], [0, 1]).shape == (0, 2)
+        assert mtl5.view.map(A, [2], []).shape == (1, 0)
+
+    def test_hermitian_with_a_nan_real_diagonal_is_kept(self):
+        H = mtl5.view.hermitian(mtl5.matrix(np.array([[1 + 0j, 2j], [3, np.nan]])))
+        got = H.to_numpy()
+        assert np.isnan(got[1, 1].real) and got[1, 1].imag == 0
+        assert got[1, 0] == -2j
+
+    @pytest.mark.parametrize("d", [1 + 1j, complex(1, np.nan)])
+    def test_hermitian_refuses_a_non_real_diagonal(self, d):
+        with pytest.raises(ValueError, match="real diagonal"):
+            mtl5.view.hermitian(mtl5.matrix(np.array([[d, 2j], [3, 1]])))

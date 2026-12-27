@@ -213,7 +213,11 @@ void register_qr(nb::module_& m) {
             return wrap_vector<T>(std::move(x));
         }, "b"_a,
            "Least-squares solution of min ||A x - b||_2. An exact zero on R's "
-           "diagonal (A without full column rank) raises ValueError.")
+           "diagonal raises ValueError. QR does not pivot columns, so it does not "
+           "detect a numerically rank-deficient A: ones((3, 2)) has R[1, 1] = "
+           "1.6e-16 and solves to [1.3e-16, 1.0], a least-squares solution but "
+           "not the minimum-norm [0.5, 0.5]; mtl5.svd gives that one. b is an "
+           "MTL5 vector or a NumPy array of the factor's dtype.")
         .def("__repr__", [name](const Wrap& s) {
             return "mtl5." + name + "(shape=(" + std::to_string(s.nrows) + ", " +
                    std::to_string(s.ncols) + "))";
@@ -347,8 +351,9 @@ void register_ldlt(nb::module_& m) {
             std::size_t shape[1] = { s.n };
             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<double*>(p); });
             return nb::ndarray<nb::numpy, double, nb::ndim<1>>(buf, 1, shape, owner);
-        }, "The diagonal D. Its signs are the inertia: any negative entry means "
-           "A is indefinite, which is exactly the case Cholesky cannot handle.")
+        }, "The diagonal D, as float64 (rounded, for a type wider than float64). "
+           "Its signs are the inertia: any negative entry means A is indefinite, "
+           "which is exactly the case Cholesky cannot handle.")
         .def_prop_ro("L", [](const Wrap& s) {
             return wrap_matrix<T>(lower_factor(s.LD, true));
         }, "The unit lower triangular factor L of A = L D L^T, as a new matrix")

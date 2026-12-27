@@ -17,7 +17,20 @@ import mtl5
 
 X = np.arange(1.0, 7.0).reshape(2, 3)
 
-NATIVE = [np.float32, np.float64, np.int32, np.int64, np.complex64, np.complex128]
+NATIVE = [
+    np.float32,
+    np.float64,
+    np.int8,
+    np.int16,
+    np.int32,
+    np.int64,
+    np.uint8,
+    np.uint32,
+    np.complex64,
+    np.complex128,
+]
+UNIVERSAL = list(mtl5._UNIVERSAL_DTYPES)
+WIDE = ["dd_cascade", "td_cascade", "qd_cascade", "posit64"]
 
 
 class TestNative:
@@ -65,7 +78,7 @@ class TestNative:
 
 
 class TestUniversal:
-    @pytest.mark.parametrize("name", ["posit16", "fp16", "lns32"])
+    @pytest.mark.parametrize("name", UNIVERSAL)
     def test_matrix_converts_to_float64(self, name):
         P = mtl5.convert(X, name)
         a = np.asarray(P)
@@ -85,9 +98,79 @@ class TestUniversal:
 
 
 def test_every_dense_class_has_the_protocol():
+    """Each class answers np.asarray, with the kind of answer its storage
+    allows: a view of the same dtype, or a float64 copy (#302: this checked
+    only hasattr)."""
     names = [n for n in dir(mtl5._core) if n.startswith(("DenseVector_", "DenseMatrix_"))]
     assert names
-    assert all(hasattr(getattr(mtl5._core, n), "__array__") for n in names)
+    for n in names:
+        cls = getattr(mtl5._core, n)
+        sfx = n.split("_", 1)[1]
+        native = next((dt for dt in NATIVE if mtl5.vector(np.zeros(1, dt)).dtype == sfx), None)
+        if native is not None:
+            x = np.ones((2, 2) if n.startswith("DenseMatrix") else 2, native)
+            c = (mtl5.matrix if x.ndim == 2 else mtl5.vector)(x)
+            assert type(c) is cls
+            a = np.asarray(c)
+            assert a.dtype == native and np.shares_memory(a, x)
+        else:
+            x = np.ones((2, 2)) if n.startswith("DenseMatrix") else np.ones(2)
+            c = mtl5.convert(x, sfx)
+            assert type(c) is cls
+            a = np.asarray(c)
+            assert a.dtype == np.float64
+            np.testing.assert_array_equal(a, x)
+
+
+class TestGaps302:
+    @pytest.mark.parametrize("name", UNIVERSAL)
+    def test_copy_true_on_universal(self, name):
+        P = mtl5.convert(X, name)
+        a = np.array(P, copy=True)
+        b = np.array(P, copy=True)
+        a[0, 0] = 99.0
+        assert b[0, 0] != 99.0 and P[0, 0] != 99.0
+
+    @pytest.mark.parametrize("dt", NATIVE)
+    def test_empty_native(self, dt):
+        for shape in ((0,), (0, 3), (3, 0)):
+            x = np.zeros(shape, dt)
+            c = (mtl5.matrix if x.ndim == 2 else mtl5.vector)(x)
+            a = np.asarray(c)
+            assert a.shape == shape and a.dtype == dt
+
+    @pytest.mark.parametrize("name", UNIVERSAL)
+    def test_empty_universal(self, name):
+        for shape in ((0,), (0, 3), (3, 0)):
+            a = np.asarray(mtl5.convert(np.zeros(shape), name))
+            assert a.shape == shape and a.dtype == np.float64
+
+    def test_a_read_only_borrowed_array(self):
+        """matrix_copy/vector_copy of a read-only array own their storage, so
+        np.asarray gives a writable array that does not reach the original."""
+        r = X.copy()
+        r.flags.writeable = False
+        a = np.asarray(mtl5.matrix_copy(r))
+        assert a.flags.writeable and not np.shares_memory(a, r)
+        a[0, 0] = -5.0
+        assert r[0, 0] == X[0, 0]
+        with pytest.raises(TypeError, match="read-only"):
+            mtl5.matrix(r)
+
+    @pytest.mark.parametrize("name", WIDE)
+    def test_wide_types_lose_digits_under_asarray_and_say_so(self, name):
+        """np.asarray of a cascade gives float64: documented, and to_universal
+        is the bit-exact way (#302)."""
+        third = mtl5.generators.hilbert(3, dtype=name)  # entries evaluated in the type
+        a = np.asarray(third)
+        assert a.dtype == np.float64 and a[0, 2] == 1 / 3  # rounded to float64
+        for doc in (type(third).__doc__, type(third).to_numpy.__doc__):
+            assert "to_universal" in doc and "53 bits" in doc
+
+    @pytest.mark.parametrize("name", ["posit32", "fp16", "lns16"])
+    def test_narrow_types_do_not_claim_a_loss(self, name):
+        doc = type(mtl5.convert(X, name)).__doc__
+        assert "to_universal" in doc and "53 bits" not in doc
 
 
 def test_sparse_does_not_densify():

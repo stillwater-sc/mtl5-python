@@ -179,3 +179,50 @@ class TestRealMatrixNorms:
         x = np.array([3.0, -4.0])
         assert mtl5.norm(mtl5.vector(x)) == 5.0
         assert mtl5.norm(x, 1) == 7.0
+
+
+# --- #302 --------------------------------------------------------------------
+
+
+class TestNativeContainerMethods302:
+    def test_matrix_to(self):
+        A = mtl5.matrix(np.arange(6.0).reshape(2, 3))
+        B = A.to("cpu")
+        np.testing.assert_array_equal(B.to_numpy(), A.to_numpy())
+        with pytest.raises(RuntimeError, match="not available"):
+            A.to("cuda")
+
+    @pytest.mark.parametrize("dt", [np.float32, np.float64, np.complex128, np.int8, np.int64])
+    def test_matrix_T_is_the_transpose(self, dt):
+        X = np.arange(6).reshape(2, 3).astype(dt)
+        T = mtl5.matrix(X).T
+        assert T.shape == (3, 2)
+        np.testing.assert_array_equal(T.to_numpy(), X.T)
+
+    @pytest.mark.parametrize("dt", [np.float64, np.int8, np.int16, np.uint8, np.uint32])
+    def test_vector_copy_and_to(self, dt):
+        x = np.arange(4).astype(dt)
+        v = mtl5.vector(x)
+        c = v.copy()
+        c[0] = 3
+        assert x[0] == 0
+        np.testing.assert_array_equal(v.to("cpu").to_numpy(), x)
+        assert v.to("cpu").dtype == v.dtype
+
+
+class TestEmptyRealInput302:
+    """The reviewer probed these and they behave; pinned."""
+
+    @pytest.mark.parametrize("dt", [np.float32, np.float64])
+    def test_empty(self, dt):
+        e = np.zeros(0, dt)
+        assert mtl5.norm(e) == 0.0
+        assert mtl5.dot(e, e) == 0.0
+        C = mtl5.matmul(np.zeros((2, 0), dt), np.zeros((0, 3), dt))
+        assert C.shape == (2, 3)
+        np.testing.assert_array_equal(C.to_numpy(), np.zeros((2, 3)))
+        assert mtl5.solve(np.zeros((0, 0), dt), e).shape == (0,)
+        assert mtl5.det(np.zeros((0, 0), dt)) == 1.0
+        assert len(mtl5.vector(e)) == 0
+        assert mtl5.matrix(np.zeros((0, 3), dt)).shape == (0, 3)
+        assert mtl5.matrix(np.zeros((3, 0), dt)).shape == (3, 0)

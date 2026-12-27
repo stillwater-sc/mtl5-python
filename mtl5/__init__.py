@@ -320,11 +320,11 @@ _COMPLEX_SUFFIXES = ("c64", "c128")
 def _reject_complex(name: str, prefix: str, suffix: str, shown: str = "") -> None:
     """Raise for complex input to a factorization that has no complex form.
 
-    QR and LQ do have one — MTL5 gained a complex Householder — so the test is
-    whether the instantiation exists rather than a fixed list. Cholesky still
-    does not compile for complex upstream, and `ldlt` is LDL^T rather than
-    LDL^H; without this the caller would get nanobind's overload dump instead of
-    somewhere to go.
+    The test is whether the instantiation exists, not a fixed list: QR and LQ
+    have complex forms (a complex Householder), and so does Cholesky, as
+    A = L L^H. `ldlt` and `bunch_kaufman` have none, being LDL^T rather than
+    LDL^H; without this the caller would get nanobind's overload dump instead
+    of somewhere to go.
     """
     if suffix not in _COMPLEX_SUFFIXES:
         return
@@ -332,7 +332,7 @@ def _reject_complex(name: str, prefix: str, suffix: str, shown: str = "") -> Non
         return
     raise TypeError(
         f"{name}: not available for {shown or suffix} — MTL5 has no complex {name}. "
-        "Complex is supported for qr/lq/solve/lu/inv/matmul/matvec/norm/dot; "
+        "Complex is supported for qr/lq/cholesky/solve/lu/inv/det/matmul/matvec/norm/dot; "
         "use mtl5.solve() for a general complex system, or mtl5.ldlt_solve() "
         "for a complex symmetric one."
     )
@@ -416,7 +416,15 @@ def qr(A, mode: str = "reduced"):
     100000, so ask for it only when the orthogonal complement is wanted. Until
     #269 the complete form was the only one, so code that read `.Q` as m x m
     needs ``mode="complete"``. `.solve(b)` is the same in both modes, and
-    raises ValueError when R has an exact zero on its diagonal.
+    raises ValueError when R has an exact zero on its diagonal. `b` is an MTL5
+    vector or a NumPy array of the factor's dtype.
+
+    QR does not pivot columns, so `.solve` does not detect a numerically
+    rank-deficient A: for ``ones((3, 2))``, R[1, 1] is 1.6e-16 and the answer
+    is ``[1.3e-16, 1.0]``, a least-squares solution but not the minimum-norm
+    ``[0.5, 0.5]``. Use `mtl5.svd` for the minimum-norm solution. A full-rank
+    but ill-conditioned A, such as a Hilbert matrix, still solves backward
+    stably, which a rank threshold on R would refuse.
 
     From 16 bits up the Universal types factorize usefully; `fixpnt16` is
     coarse (residual about 1.5e-2 on an 8x8 in-range matrix) but honest. The
@@ -473,7 +481,7 @@ def ldlt(A):
     unit lower triangular factor, as a new matrix. It does not pivot, so a zero
     pivot raises.
 
-    Available for float32/float64 and all ten Universal dtypes, which is what
+    Available for float32/float64 and every Universal dtype, which is what
     makes a Cholesky-versus-LDL^T comparison across number systems possible.
     The integer element types (i32/i64) are not supported.
     """
@@ -533,19 +541,69 @@ def _operands(names, args, kwargs):
 
 
 def _promote_pair(vals, names):
+    """Two NumPy operands of different float or complex dtypes go to NumPy's
+    result type, which holds both exactly: float32 with complex128 is
+    complex128 (#302). A float32/float64 pair of an ndarray and a DenseVector
+    is _common_float's."""
     if len(names) == 2 and len(vals) >= 2:
-        vals[:2] = _common_float(vals[0], vals[1])
+        import numpy as _np
+
+        a, b = vals[0], vals[1]
+        if (
+            isinstance(a, _np.ndarray)
+            and isinstance(b, _np.ndarray)
+            and a.dtype != b.dtype
+            and {a.dtype.kind, b.dtype.kind} <= {"f", "c"}
+        ):
+            t = _np.result_type(a.dtype, b.dtype)
+            vals[0], vals[1] = a.astype(t, copy=False), b.astype(t, copy=False)
+        else:
+            vals[:2] = _common_float(a, b)
     return vals
 
 
-def _refusing_narrowing(fn, *names):
-    """fn, with its NumPy arguments checked and made contiguous first, and a
-    float32/float64 pair of operands, `names`, taken to float64.
+def _wrap_complex(a):
+    """A complex NumPy array as the MTL5 container its overloads take: the C++
+    complex overloads take containers only, so a complex ndarray got the
+    overload dump (#302). Zero-copy for a writable array; a read-only one is
+    copied, as the factorizations do."""
+    import numpy as _np
+
+    if not (isinstance(a, _np.ndarray) and a.dtype.kind == "c"):
+        return a
+    if a.ndim == 2:
+        return matrix(a) if a.flags.writeable else matrix_copy(a)
+    if a.ndim == 1:
+        return vector(a) if a.flags.writeable else vector_copy(a)
+    return a
+
+
+def _explain_mismatch(name, vals, err):
+    """A TypeError naming the operands' dtypes, for two MTL5 operands of
+    different element types: no overload mixes them, and nanobind's overload
+    dump does not say which operand is which (#302)."""
+    dts = [getattr(v, "dtype", None) if type(v).__module__ == "mtl5._core" else None for v in vals]
+    dts = [d for d in dts if isinstance(d, str)]
+    if len(dts) >= 2 and len(set(dts)) > 1:
+        raise TypeError(
+            f"{name}: the operands have different element types, {' and '.join(dts)}; "
+            "no overload mixes them. Convert one first, e.g. mtl5.matrix(A.to_numpy()"
+            ".astype(np.complex128)), or pass NumPy arrays, which are widened to a "
+            "common type."
+        ) from err
+
+
+def _refusing_narrowing(fn, *names, ndarray_result=False):
+    """fn, with its NumPy arguments checked and made contiguous first, a pair
+    of operands, `names`, of two float or complex dtypes taken to the common
+    one, and a complex ndarray wrapped as an MTL5 container. With
+    `ndarray_result`, a call on NumPy arrays returns a NumPy array, as the real
+    ndarray overload of solve does.
 
     A call with no NumPy argument, which is every call on mtl5 containers,
     goes straight to fn: the benchmark guard's per-call floor
     (tests/test_benchmark_regression.py) is a 1x1 matmul, and the full path
-    costs about 1.5 us."""
+    costs about 1.5 us. Its TypeError is looked at only after it is raised."""
     import functools
 
     import numpy as _np
@@ -559,16 +617,29 @@ def _refusing_narrowing(fn, *names):
                 break
         else:
             if not kwargs:
-                return fn(*args)
+                try:
+                    return fn(*args)
+                except TypeError as err:
+                    _explain_mismatch(fn.__name__, args, err)
+                    raise
         vals, kwargs = _operands(names, args, kwargs)
         vals = [_dense_array(fn.__name__, a) for a in vals]
         kwargs = {k: _dense_array(fn.__name__, v) for k, v in kwargs.items()}
-        return fn(*_promote_pair(vals, names), **kwargs)
+        vals = _promote_pair(vals, names)
+        wrapped = [_wrap_complex(a) for a in vals]
+        complex_nd = any(w is not v for w, v in zip(wrapped, vals))
+        kwargs = {k: _wrap_complex(v) for k, v in kwargs.items()}
+        try:
+            out = fn(*wrapped, **kwargs)
+        except TypeError as err:
+            _explain_mismatch(fn.__name__, wrapped, err)
+            raise
+        return out.to_numpy() if ndarray_result and complex_nd else out
 
     return wrapper
 
 
-solve = _refusing_narrowing(solve, "A", "b")
+solve = _refusing_narrowing(solve, "A", "b", ndarray_result=True)
 inv = _refusing_narrowing(inv, "A")
 lu = _refusing_narrowing(lu, "A")
 matmul = _refusing_narrowing(matmul, "A", "B")
@@ -642,13 +713,14 @@ norm = _contiguous_floats(norm, "x")
 dot = _contiguous_floats(dot, "a", "b")
 
 
-def _factor_solve(cls, dtype_name):
+def _factor_solve(cls, dtype_name, wrap=False):
     """cls.solve, refusing an ndarray b of another dtype, as mtl5.solve does.
 
     The ndarray overload of LUFactor/CholeskyFactor.solve used to convert any
     b to the factor's type: an int64 b went to float64 silently, and a float64
     b to a float32 factor lost its low digits (#301). A b of the factor's dtype
-    is made C-contiguous, as before."""
+    is made C-contiguous, as before. With `wrap`, for a solve that has no
+    ndarray overload (QRFactor's, #302), it is passed as an MTL5 vector."""
     import functools
 
     import numpy as _np
@@ -665,6 +737,8 @@ def _factor_solve(cls, dtype_name):
                     f"b.astype(np.{dtype_name}), or factor A in the wider type."
                 )
             b = _np.ascontiguousarray(b)
+            if wrap and b.ndim == 1:
+                b = vector(b) if b.flags.writeable else vector_copy(b)
         return core(self, b)
 
     cls.solve = solve
@@ -677,13 +751,39 @@ for _cls, _dt in (
     (CholeskyFactor_f64, "float64"),
 ):
     _factor_solve(_cls, _dt)
-del _cls, _dt
+for _sfx, _dt in (
+    ("f32", "float32"),
+    ("f64", "float64"),
+    ("c64", "complex64"),
+    ("c128", "complex128"),
+):
+    _factor_solve(getattr(_core, f"QRFactor_{_sfx}"), _dt, wrap=True)
+del _cls, _dt, _sfx
 
 
 # Re-export det (avoids shadowing the builtin namespace)
 def det(A):
-    """Compute the determinant of a matrix via LU factorization."""
-    return _det(_dense_array("det", A))
+    """Compute the determinant of a matrix via LU factorization. A is an MTL5
+    matrix or a float or complex NumPy array; a complex one gives a complex
+    determinant, the product of its LU factor's U diagonal with the sign of
+    the row interchanges."""
+    A = _wrap_complex(_dense_array("det", A))
+    if getattr(A, "dtype", None) in _COMPLEX_SUFFIXES:
+        # MTL5 binds det for float32/float64 only (#302).
+        import numpy as _np
+
+        if A.shape[0] != A.shape[1]:
+            raise ValueError("det: A must be square")
+        if A.shape[0] == 0:
+            return complex(1.0)
+        try:
+            f = lu(A)
+        except RuntimeError:  # a zero pivot, or a NaN, which _det gives as NaN
+            return complex("nan+nanj") if _np.isnan(A.to_numpy()).any() else complex(0.0)
+        swaps = int(_np.count_nonzero(f.pivots != _np.arange(len(f.pivots))))
+        d = complex(_np.prod(_np.diagonal(f.U.to_numpy())))
+        return -d if swaps % 2 else d
+    return _det(A)
 
 
 _native_cholesky = cholesky
@@ -786,16 +886,17 @@ def _ieee(a):
     """As _contiguous, and float32 or float64: an integer or boolean array (or
     a list of them) becomes float64, exactly up to 2**53, and float16
     becomes float32, exactly."""
-    a = _contiguous(a)
     if type(a).__module__ == "mtl5._core":
         return a
     import numpy as _np
 
+    # One copy at most: the cast and the layout in one step, not two (#302).
+    a = _np.asarray(a)
     if a.dtype.kind in "biu":
-        return a.astype(_np.float64)
+        return _np.ascontiguousarray(a, dtype=_np.float64)
     if a.dtype.kind == "f" and a.dtype.itemsize < 4:
-        return a.astype(_np.float32)
-    return a
+        return _np.ascontiguousarray(a, dtype=_np.float32)
+    return _np.ascontiguousarray(a)
 
 
 def _float_dtype(a):
