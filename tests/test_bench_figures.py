@@ -926,6 +926,12 @@ class TestEmptySelections:
     def test_roofline_areas(self, db):
         with pytest.raises(LookupError, match=r"areas 'blas9' are not in run .*; areas: .*blas3"):
             analyze.roofline(db, "i7-12700k", threads=1, areas=["blas9"])
+        # Beside an area that has rows, too (CodeRabbit on #315).
+        with pytest.raises(LookupError, match=r"areas 'blas9' are not in run"):
+            analyze.roofline(db, "i7-12700k", threads=1, areas=["blas3", "blas9"])
+        assert set(analyze.roofline(db, "i7-12700k", threads=1, areas=["blas3"])["area"]) == {
+            "blas3"
+        }
 
     @pytest.mark.parametrize(
         ("kwarg", "value"), [("operations", ["gemmm"]), ("backends", ["bliss"])]

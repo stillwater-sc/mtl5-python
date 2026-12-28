@@ -378,7 +378,9 @@ def roofline(
             """,
             [rid, None if areas is None else list(areas), None if areas is None else list(areas)],
         ).df()
-        if df.empty and areas is not None:
+        # Every area named, also when another of them has rows: areas are
+        # exact names, so one that is not in the run is a typo (CodeRabbit).
+        if areas is not None:
             have = sorted(
                 a
                 for (a,) in con.execute(
