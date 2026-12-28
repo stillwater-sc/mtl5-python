@@ -2832,6 +2832,31 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.28 (2026-12-28)
+
+### Bug Fixes
+
+- **bench**: One machine per name in every entry point, moved reports, checked sidecars
+  ([#315](https://github.com/stillwater-sc/mtl5-python/pull/315),
+  [`7f0d6dd`](https://github.com/stillwater-sc/mtl5-python/commit/7f0d6dd970569dff5231ca2ecb99c486288947c7))
+
+- **bench**: One machine per name in every entry point, moved reports, checked sidecars, vectorized
+  trends ([#315](https://github.com/stillwater-sc/mtl5-python/pull/315),
+  [`7f0d6dd`](https://github.com/stillwater-sc/mtl5-python/commit/7f0d6dd970569dff5231ca2ecb99c486288947c7))
+
+- **bench**: Roofline checks every area it is given
+  ([#315](https://github.com/stillwater-sc/mtl5-python/pull/315),
+  [`7f0d6dd`](https://github.com/stillwater-sc/mtl5-python/commit/7f0d6dd970569dff5231ca2ecb99c486288947c7))
+
+- **bench**: Roofline keeps an empty frame for a known area with nothing to place
+  ([#315](https://github.com/stillwater-sc/mtl5-python/pull/315),
+  [`7f0d6dd`](https://github.com/stillwater-sc/mtl5-python/commit/7f0d6dd970569dff5231ca2ecb99c486288947c7))
+
+- **bench**: Sweep_gap keeps its absent default libraries, points looks noise up by key
+  ([#315](https://github.com/stillwater-sc/mtl5-python/pull/315),
+  [`7f0d6dd`](https://github.com/stillwater-sc/mtl5-python/commit/7f0d6dd970569dff5231ca2ecb99c486288947c7))
+
+
 ## v5.28.27 (2026-12-28)
 
 ### Bug Fixes
