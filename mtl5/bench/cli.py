@@ -19,7 +19,8 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         # such root (NotADirectoryError), a database from another root
         # (ValueError), another tool's database, an old schema version or a
         # concurrent ingest (RuntimeError). The other subcommands print theirs
-        # the same way (#292).
+        # the same way (#292). A failure of DuckDB itself (not a database, a
+        # second process holding the file's lock) is printed by main (#311).
         print(f"mtl5-bench: {exc}", file=sys.stderr)
         return 1
     try:
@@ -88,6 +89,13 @@ def _cmd_figure(args: argparse.Namespace) -> int:
                 areas=args.area,
                 tiers=tiers,
             )
+            if df.empty:
+                # Nothing to draw: no passed entry with a work model (#311).
+                raise LookupError(
+                    f"no passed entry of the {args.machine!r} run has a work model "
+                    "(flops and bytes) to place on a roofline"
+                    + (f" in areas {', '.join(args.area)}" if args.area else "")
+                )
             fig = plot.roofline(df, label_entries=args.entry)
         elif args.kind == "scaling":
             df = analyze.thread_scaling(
@@ -439,7 +447,17 @@ def main(argv: list[str] | None = None) -> int:
         and not args.machine
     ):
         parser.error(f"figure {args.kind} needs --machine")
-    return args.func(args)
+    import duckdb
+
+    try:
+        return args.func(args)
+    except duckdb.Error as exc:
+        # The database itself failed: not a DuckDB file, a directory, or a
+        # file another process holds the lock on. One line, as the expected
+        # failures are, not a traceback (#311).
+        first = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+        print(f"mtl5-bench: the database {getattr(args, 'db', None)!r}: {first}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

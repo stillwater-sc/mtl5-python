@@ -412,15 +412,64 @@ def _bench_blas_doc():
     }
 
 
+_I7 = "12th Gen Intel(R) Core(TM) i7-12700K"
+
+
 class TestBenchBlas:
     REL = "i7-12700k/bench_blas/20261124T120000Z/bench_blas.json"
 
-    def _write(self, tree, doc, sidecar=True):
+    @staticmethod
+    def _sidecar(**edits):
+        """The i7-12700K native-t1 sidecar as bench_blas.py's: no benchmark
+        line, since it is an mtl5_bench run's (#311), with ``edits``."""
+        text = (P1 / "i7-12700k/mtl5_bench/20261111T190041Z/native-t1.json.sysinfo").read_text()
+        lines = [ln for ln in text.splitlines() if not ln.startswith("benchmark=")]
+        for key, value in edits.items():
+            lines = [ln for ln in lines if not ln.startswith(f"{key}=")] + [f"{key}={value}"]
+        return "\n".join(lines) + "\n"
+
+    def _write(self, tree, doc, sidecar=True, **edits):
         (tree / self.REL).parent.mkdir(parents=True)
         (tree / self.REL).write_text(json.dumps(doc))
         if sidecar:
-            text = (P1 / "i7-12700k/mtl5_bench/20261111T190041Z/native-t1.json.sysinfo").read_text()
+            text = sidecar if isinstance(sidecar, str) else self._sidecar(**edits)
             (tree / (self.REL + ".sysinfo")).write_text(text)
+
+    def test_an_mtl5_bench_sidecar_is_refused(self, tree):
+        """The pairing this class once built on purpose: an mtl5_bench run's
+        sidecar describes another run (#311)."""
+        text = (P1 / "i7-12700k/mtl5_bench/20261111T190041Z/native-t1.json.sysinfo").read_text()
+        assert "benchmark=mtl5_bench" in text
+        self._write(tree, _bench_blas_doc(), sidecar=text)
+        _, report = bench.ingest(tree)
+        o = _status(report, self.REL)
+        assert o.status == "rejected"
+        assert o.reasons == ["the sidecar is an mtl5_bench run's (benchmark=mtl5_bench)"]
+
+    def test_a_sidecar_of_another_cpu_is_refused(self, tree):
+        doc = _bench_blas_doc()
+        doc["meta"]["system_info"] = {"cpu_brand": "Apple M2"}
+        self._write(tree, doc)
+        _, report = bench.ingest(tree)
+        o = _status(report, self.REL)
+        assert o.status == "rejected"
+        assert o.reasons == [
+            "sidecar says cpu_brand='12th Gen Intel(R) Core(TM) i7-12700K', the file 'Apple M2'"
+        ]
+
+    def test_a_sidecar_of_another_thread_count_leaves_it_incomplete(self, tree):
+        doc = _bench_blas_doc()
+        doc["meta"]["num_threads"] = 16
+        self._write(tree, doc, pool_size=1)
+        con, report = bench.ingest(tree)
+        o = _status(report, self.REL)
+        assert o.status == "incomplete"
+        assert "sidecar pool_size=1 but the file ran 16 thread(s)" in o.reasons
+        # Its own CPU and thread count agree: ingested.
+        doc["meta"] |= {"num_threads": 1, "system_info": {"cpu_brand": _I7}}
+        (tree / self.REL).write_text(json.dumps(doc))
+        _, report = bench.ingest(tree, con)
+        assert _status(report, self.REL).status == "ingested"
 
     def test_a_timestamped_file_reads_no_git_log(self, tmp_path, monkeypatch):
         """Its run time is its directory's, so git is never asked; the git
@@ -650,3 +699,21 @@ def test_every_mtl5_csv_has_a_format():
     csvs = [o for o in report.outcomes if o.path.endswith(".csv")]
     assert csvs
     assert not [o for o in csvs if o.status in ("deferred", "rejected")]
+
+
+class TestSidecarAgreesWithTheFile:
+    """#311: a legacy file's sidecar was taken as written, while an mtl5_bench
+    run's is checked against the JSON (_parse_run)."""
+
+    def test_a_backend_that_is_not_the_label_is_refused(self, tree):
+        side = tree / (SWEEP + ".sysinfo")
+        side.write_text(side.read_text().replace("label=blis", "label=mkl"))
+        _, report = bench.ingest(tree, time_from_git=False)
+        o = _status(report, SWEEP)
+        assert o.status == "rejected"
+        assert o.reasons == ["sidecar says label='mkl', column 'backend' 'blis'"]
+
+    def test_the_backend_that_is_the_label_is_ingested(self, tree):
+        _, report = bench.ingest(tree, time_from_git=False)
+        assert _status(report, SWEEP).status in ("ingested", "incomplete")
+        assert not [r for r in _status(report, SWEEP).reasons if "sidecar says" in r]

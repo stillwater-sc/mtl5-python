@@ -473,6 +473,10 @@ def run(args) -> Report:
         if r.accumulator == DEFAULT_ACC and r.status == "ok"
     }
     for r in results:
+        # Only a measured result has a ratio: a too_slow row's seconds_per_op
+        # is its single warm-up call, which is no rate to compare (#311).
+        if r.status != "ok":
+            continue
         base = baseline.get((r.kernel, r.n))
         if base and r.seconds_per_op:
             r.slowdown_vs_baseline = r.seconds_per_op / base

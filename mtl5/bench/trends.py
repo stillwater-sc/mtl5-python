@@ -53,7 +53,16 @@ __all__ = [
 ]
 
 #: The run fields of the series key that can change along an entry's history.
-BREAK_FIELDS = ("backend", "build_config", "state_class", "class", "definition_version")
+#: ``machine_fingerprint`` is the hardware: a directory keeps its history
+#: across a hardware change, and the break says so (#311).
+BREAK_FIELDS = (
+    "backend",
+    "build_config",
+    "state_class",
+    "class",
+    "definition_version",
+    "machine_fingerprint",
+)
 
 #: Metrics where a larger value is better; for the others (times) smaller is.
 HIGHER_IS_BETTER = frozenset({"gflops", "gbytes_per_s", "roofline_pct"})
@@ -106,25 +115,38 @@ def _assign(df):
     commit already has a point earlier on; a point is a stretch of
     consecutive runs of one segment at one commit. So a rerun of an older
     commit after another series ran joins neither that series nor its own
-    earlier point.
+    earlier point. A missing commit or key equals a missing one.
     """
     d = df.assign(_log=_logs(df), _order=range(len(df)))
     d = d.sort_values(["entry_id", "run_timestamp", "run_id", "_order"], kind="stable")
-    segments, pts = [], []
-    prev = None
-    seg = pt = -1
-    for entry, key, commit in zip(d["entry_id"], d["series_key"], d["git_commit"]):
-        if prev is None or entry != prev[0]:
-            seg = pt = -1
-        if prev is None or entry != prev[0] or key != prev[1]:
-            seg += 1
-            pt += 1
-        elif commit != prev[2]:
-            pt += 1
-        segments.append(seg)
-        pts.append(pt)
-        prev = (entry, key, commit)
-    return d.assign(_segment=segments, _point=pts)
+
+    def changed(col):
+        v = d[col].astype(object).where(d[col].notna(), None).astype(str)
+        return v.ne(v.shift())
+
+    new_entry = changed("entry_id")
+    new_entry.iloc[:1] = True
+    new_seg = new_entry | changed("series_key")
+    new_pt = new_seg | changed("git_commit")
+    # Counted per entry: the first run of each entry is segment 0, point 0.
+    seg = new_seg.astype(int).groupby(new_entry.cumsum()).cumsum() - 1
+    pt = new_pt.astype(int).groupby(new_entry.cumsum()).cumsum() - 1
+    return d.assign(_segment=seg.to_numpy(), _point=pt.to_numpy())
+
+
+def _point_stats(d):
+    """Per (entry, point): its key, segment, run count, mean log and sum of
+    squared deviations, in entry then point order."""
+    g = d.groupby(["entry_id", "_point"], sort=True)
+    stats = g.agg(
+        series_key=("series_key", "first"),
+        _segment=("_segment", "first"),
+        n=("_log", "size"),
+        mean=("_log", "mean"),
+    )
+    dev = d["_log"] - g["_log"].transform("mean")
+    stats["ss"] = (dev * dev).groupby([d["entry_id"], d["_point"]], sort=True).sum()
+    return stats.reset_index()
 
 
 def noise(df):
@@ -134,36 +156,47 @@ def noise(df):
     of freedom (two or more, or one when nothing better exists),
     ``"differences"`` when successive points had to stand in, and ``"none"``
     when neither is possible.
+
+    Computed with grouped aggregates over the whole frame: a Python loop
+    over the series, with a grouped apply in each, took 3.6 s for 45,000
+    rows (#311).
     """
+    return _noise(_point_stats(_assign(df)))
+
+
+def _noise(pts):
     import numpy as np
     import pandas as pd
 
-    rows = []
-    d = _assign(df)
-    for (entry, key), g in d.groupby(["entry_id", "series_key"], sort=True):
-        within = g.groupby("_point")["_log"]
-        dof = int((within.count() - 1).clip(lower=0).sum())
-        ss = float(within.apply(lambda x: ((x - x.mean()) ** 2).sum()).sum())
-        if dof >= 2:
-            rows.append((entry, key, math.sqrt(ss / dof), dof, "repeats"))
-            continue
-        # Successive points within each unbroken stretch: a key that recurs
-        # after a break (A, B, A) must not difference across the B stretch.
-        means = g.groupby(["_segment", "_point"])["_log"].mean().sort_index()
-        diffs = np.concatenate(
-            [np.diff(m.to_numpy()) for _, m in means.groupby(level="_segment", sort=True)]
-        )
-        if len(diffs) >= 2:
-            # Median absolute difference: robust to the few steps a trend has.
-            # A difference of two noisy means has sqrt(2) times their noise.
-            s = 1.4826 * float(np.median(np.abs(diffs))) / math.sqrt(2)
-            rows.append((entry, key, s, len(diffs) - 1, "differences"))
-        elif dof == 1:
-            # One point's pair of sessions: an estimate, with a wide interval.
-            rows.append((entry, key, math.sqrt(ss), 1, "repeats"))
-        else:
-            rows.append((entry, key, float("nan"), 0, "none"))
-    return pd.DataFrame(rows, columns=["entry_id", "series_key", "s", "dof", "source"])
+    cols = ["entry_id", "series_key", "s", "dof", "source"]
+    if pts.empty:
+        return pd.DataFrame(columns=cols)
+    by = ["entry_id", "series_key"]
+    rep = pts.assign(_dof=(pts["n"] - 1).clip(lower=0)).groupby(by, sort=True)
+    dof = rep["_dof"].sum().astype(int)
+    ss = rep["ss"].sum()
+    # Successive points within each unbroken stretch: a key that recurs
+    # after a break (A, B, A) must not difference across the B stretch.
+    diffs = pts.groupby(["entry_id", "_segment"], sort=False)["mean"].diff()
+    ad = pts.assign(_d=diffs.abs()).dropna(subset=["_d"]).groupby(by, sort=True)["_d"]
+    n_diffs = ad.size().reindex(dof.index, fill_value=0)
+    med = ad.median().reindex(dof.index)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        s_rep = np.sqrt(ss / dof.where(dof > 0))
+    # Median absolute difference: robust to the few steps a trend has. A
+    # difference of two noisy means has sqrt(2) times their noise.
+    s_diff = 1.4826 * med / math.sqrt(2)
+    use_rep = dof >= 2
+    use_diff = ~use_rep & (n_diffs >= 2)
+    # One point's pair of sessions: an estimate, with a wide interval.
+    use_one = ~use_rep & ~use_diff & (dof == 1)
+    s = np.select([use_rep, use_diff, use_one], [s_rep, s_diff, np.sqrt(ss)], np.nan)
+    out_dof = np.select([use_rep, use_diff, use_one], [dof, n_diffs - 1, 1], 0)
+    source = np.select([use_rep | use_one, use_diff], ["repeats", "differences"], "none")
+    out = pd.DataFrame(
+        {"s": s.astype(float), "dof": out_dof.astype(int), "source": source}, index=dof.index
+    ).reset_index()
+    return out[cols]
 
 
 def points(df):
@@ -175,53 +208,67 @@ def points(df):
     count, ``segment`` the index of the unbroken stretch of the entry's
     history it belongs to, ``point`` its index in the entry's history, and
     ``break_fields`` the key fields that changed at the first point of a new
-    stretch.
+    stretch (:data:`BREAK_FIELDS`).
+
+    Vectorized: a per-point ``.loc`` into the noise took 11.6 s for 45,000
+    rows (#311).
     """
     import numpy as np
     import pandas as pd
 
-    nz = noise(df).set_index(["entry_id", "series_key"])
     d = _assign(df)
-    rows = []
-    for entry, e in d.groupby("entry_id", sort=True):
-        prev = None
-        for point, g in e.groupby("_point", sort=True):
-            first = g.iloc[0]
-            key = first["series_key"]
-            if prev is not None and first["_segment"] != prev["_segment"]:
-                changed = [f for f in BREAK_FIELDS if f in g and str(first[f]) != str(prev[f])]
-            else:
-                changed = []
-            n = len(g)
-            mean = float(g["_log"].mean())
-            s, dof = nz.loc[(entry, key), ["s", "dof"]]
-            if dof >= 1 and not math.isnan(s):
-                half = t975(dof) * s / math.sqrt(n)
-                lo, hi = math.exp(mean - half), math.exp(mean + half)
-            else:
-                lo = hi = float("nan")
-            rows.append(
-                {
-                    "entry_id": entry,
-                    "series_key": key,
-                    "segment": int(first["_segment"]),
-                    "point": int(point),
-                    "git_commit": first["git_commit"],
-                    "run_timestamp": g["run_timestamp"].min(),
-                    "n": n,
-                    "value": math.exp(mean),
-                    "ci_lo": lo,
-                    "ci_hi": hi,
-                    "break_fields": ", ".join(changed),
-                    "machine": first.get("machine"),
-                }
-            )
-            prev = first
-    out = pd.DataFrame(rows)
-    if out.empty:
-        return out
-    out["n"] = out["n"].astype(np.int64)
-    return out
+    if d.empty:
+        return pd.DataFrame()
+    pts = _point_stats(d)
+    nz = _noise(pts)
+    first = d.groupby(["entry_id", "_point"], sort=True).head(1).set_index(["entry_id", "_point"])
+    first = first.loc[pd.MultiIndex.from_frame(pts[["entry_id", "_point"]])]
+    t_min = d.groupby(["entry_id", "_point"], sort=True)["run_timestamp"].min()
+    # Looked up by key, row for row with pts: an inner merge keeps the left
+    # order only from pandas 2.2, and the bench extra allows 2.0 (CodeRabbit).
+    key = pd.MultiIndex.from_frame(pts[["entry_id", "series_key"]])
+    out = nz.set_index(["entry_id", "series_key"])[["s", "dof"]].reindex(key)
+    out["n"] = pts["n"].to_numpy()
+    out["mean"] = pts["mean"].to_numpy()
+    # The breaks compare each point's first run with the previous point's,
+    # within an entry.
+    entry = pts["entry_id"].to_numpy()
+    seg = pts["_segment"].to_numpy()
+    starts = np.r_[False, (entry[1:] == entry[:-1]) & (seg[1:] != seg[:-1])]
+    fields = [f for f in BREAK_FIELDS if f in d.columns]
+    changed = pd.Series([""] * len(pts), dtype=object)
+    if starts.any() and fields:
+        names = []
+        for f in fields:
+            v = first[f].astype(str).to_numpy()
+            prev = np.r_[v[:1], v[:-1]]
+            names.append(np.where(starts & (v != prev), f, ""))
+        changed = pd.Series([", ".join(x for x in row if x) for row in zip(*names)], dtype=object)
+    s = out["s"].to_numpy(float)
+    dof = out["dof"].to_numpy()
+    n = out["n"].to_numpy()
+    ok = (dof >= 1) & ~np.isnan(s)
+    tq = np.array([t975(int(x)) if x >= 1 else np.nan for x in dof])
+    with np.errstate(invalid="ignore"):
+        half = np.where(ok, tq * s / np.sqrt(n), np.nan)
+    mean = out["mean"].to_numpy(float)
+    res = pd.DataFrame(
+        {
+            "entry_id": pts["entry_id"].to_numpy(),
+            "series_key": pts["series_key"].to_numpy(),
+            "segment": seg.astype(int),
+            "point": pts["_point"].to_numpy().astype(int),
+            "git_commit": first["git_commit"].to_numpy(),
+            "run_timestamp": t_min.to_numpy(),
+            "n": n.astype(np.int64),
+            "value": np.exp(mean),
+            "ci_lo": np.exp(mean - half),
+            "ci_hi": np.exp(mean + half),
+            "break_fields": changed.to_numpy(),
+            "machine": first["machine"].to_numpy() if "machine" in first else None,
+        }
+    )
+    return res
 
 
 def _split(logs: Sequence, s: float, k: float, min_effect: float, lo: int, hi: int, cuts: list):
@@ -295,17 +342,31 @@ def change_points(df, *, k: float = 4.0, min_effect: float = 0.02):
         raise ValueError("k must be positive and min_effect non-negative")
     metric = _one(df, "metric")
     higher = metric in HIGHER_IS_BETTER
-    nz = noise(df).set_index(["entry_id", "series_key"])
     d = _assign(df)
+    nz = _noise(_point_stats(d)).set_index(["entry_id", "series_key"])["s"]
+    # The runs in (entry, segment, point) order, as arrays: slicing them per
+    # segment replaces a grouped iteration that built frames for every
+    # point, 5.6 s for 45,000 rows (#311).
+    d = d.sort_values(["entry_id", "_segment", "_point"], kind="stable")
+    entry = d["entry_id"].to_numpy()
+    seg = d["_segment"].to_numpy()
+    pt = d["_point"].to_numpy()
+    logs_all = d["_log"].to_numpy(float).tolist()
+    commit_all = d["git_commit"].to_numpy()
+    key_all = d["series_key"].to_numpy()
+    n = len(d)
+    new_seg = [i for i in range(1, n) if entry[i] != entry[i - 1] or seg[i] != seg[i - 1]]
+    seg_bounds = [0, *new_seg, n] if n else [0]
     rows = []
-    for (entry, segment), seg in d.groupby(["entry_id", "_segment"], sort=True):
-        key = seg["series_key"].iloc[0]
-        s = float(nz.loc[(entry, key), "s"])
-        groups = list(seg.groupby("_point", sort=True))
-        if math.isnan(s) or len(groups) < 2:
+    for lo, hi in zip(seg_bounds[:-1], seg_bounds[1:]):
+        key = key_all[lo]
+        s = float(nz.loc[(entry[lo], key)])
+        starts = [lo] + [i for i in range(lo + 1, hi) if pt[i] != pt[i - 1]]
+        if math.isnan(s) or len(starts) < 2:
             continue
-        logs = [list(g["_log"]) for _, g in groups]
-        commits = [g["git_commit"].iloc[0] for _, g in groups]
+        logs = [logs_all[i:j] for i, j in zip(starts, [*starts[1:], hi])]
+        commits = [commit_all[i] for i in starts]
+        segment = seg[lo]
         cuts: list = []
         _split(logs, s, k, min_effect, 0, len(logs), cuts)
         cuts.sort()
@@ -320,7 +381,7 @@ def change_points(df, *, k: float = 4.0, min_effect: float = 0.02):
             worse = ratio < 1 if higher else ratio > 1
             rows.append(
                 {
-                    "entry_id": entry,
+                    "entry_id": entry[lo],
                     "series_key": key,
                     "segment": int(segment),
                     "before": commits[c - 1],

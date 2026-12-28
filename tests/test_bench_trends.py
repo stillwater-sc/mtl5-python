@@ -648,3 +648,69 @@ class TestSplit:
 
     def test_change_points_of_a_flat_history(self):
         assert trends.change_points(_levels([2.0, 2.0, 2.0]), min_effect=0.0).empty
+
+
+# --- #311 -------------------------------------------------------------------------
+
+
+def test_a_hardware_change_is_named_as_the_break():
+    """The fingerprint is in the series key, so a hardware change broke the
+    series, but break_fields was empty: nothing named the change (#311)."""
+
+    def key(c):
+        return "K2" if c >= 3 else "K1"
+
+    df = synth(commits=6, keys=key)
+    df["machine_fingerprint"] = np.where(df["series_key"] == "K2", "F2", "F1")
+    p = trends.points(df)
+    assert list(p.loc[p["break_fields"] != "", "break_fields"]) == ["machine_fingerprint"]
+    assert p.loc[p["break_fields"] != "", "point"].tolist() == [3]
+
+
+def test_the_summary_names_its_breaks_and_noise():
+    """Only the empty frame's summary was tested (#311)."""
+
+    def key(c):
+        return "K2" if c >= 5 else "K1"
+
+    df = synth({7: 0.8}, commits=10, reps=3, keys=key, build=key)
+    s = trends.summary(df).iloc[0]
+    assert (s["commits"], s["runs"], s["series"]) == (10, 30, 2)
+    assert s["breaks"] == "0500000 (build_config)"
+    assert s["noise_source"] == "repeats" and s["noise_dof"] == 10
+    nz = trends.noise(df).set_index("series_key").loc["K2"]
+    assert s["noise_pct"] == pytest.approx((math.exp(nz["s"]) - 1) * 100)
+    assert 2 < s["noise_pct"] < 9  # the 5% noise synth draws, within its spread
+
+
+def test_trends_take_milliseconds_per_thousand_points():
+    """Per-point .loc and grouped applies took about 0.25 ms a point: 45,000
+    rows took 3.6 s (noise), 11.6 s (points) and 5.6 s (change_points)
+    (#311). An order-of-magnitude band, by the bench test policy (#293)."""
+    import time
+
+    frames = [
+        synth({100: 1.3}, commits=300, reps=1, seed=e).assign(entry_id=f"blas1/dot/e{e:03d}")
+        for e in range(150)
+    ]
+    df = pd.concat(frames, ignore_index=True)
+    assert len(df) == 45_000
+    for f in (trends.noise, trends.points, trends.change_points):
+        t0 = time.perf_counter()
+        f(df)
+        assert time.perf_counter() - t0 < 2.0, f.__name__
+
+
+def test_interleaved_series_keep_their_own_values():
+    """Keys A, B, A on one entry: each point's value and interval are its own
+    series' (an inner merge's order, which points read by position, is the
+    left frame's only from pandas 2.2; CodeRabbit on #311)."""
+    df = synth(commits=6, reps=3, keys=lambda c: "B" if c in (2, 3) else "A", noise=0.01)
+    df.loc[df["series_key"] == "B", "value"] *= 5
+    p = trends.points(df)
+    nz = trends.noise(df).set_index("series_key")
+    for r in p.itertuples():
+        runs = df[df["git_commit"] == r.git_commit]["value"]
+        assert r.value == pytest.approx(math.exp(np.log(runs).mean()))
+        half = trends.t975(int(nz.loc[r.series_key, "dof"])) * nz.loc[r.series_key, "s"]
+        assert r.ci_hi == pytest.approx(r.value * math.exp(half / math.sqrt(3)))

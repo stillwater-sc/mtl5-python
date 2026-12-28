@@ -195,35 +195,80 @@ def _runs(
     return df
 
 
+def _one_machine(machine: str, labels, dirs, fingerprints, origins, extra=None) -> list[bool]:
+    """Which rows ``machine`` names, refusing a name that names two machines.
+
+    A row is named by its label, its machine directory or its fingerprint
+    (or by ``extra``, another name per row, such as a sweep's CPU). The rows
+    named make one machine when they share one physical machine
+    (``origins``, as :func:`_origins` gives them), except that the rows of
+    the directory named count as one machine whatever their fingerprints, so
+    a directory keeps its history across a hardware change. A name that is
+    one machine's label and another's directory, or a label two machines
+    carry, names two machines and is refused with ``LookupError``, in every
+    entry point (#311): which of the two it meant would depend on the rule
+    each entry point used, and could change at the next ingest.
+    """
+    extra = [None] * len(origins) if extra is None else list(extra)
+    rows = list(zip(labels, dirs, fingerprints, origins, extra))
+    hit = [machine in (lb, d, fp, x) for lb, d, fp, _, x in rows]
+    in_dir = [d == machine for _, d, _, _, _ in rows]
+    dir_origins = {o for (_, _, _, o, _), h in zip(rows, in_dir) if h}
+    groups: dict[str, tuple] = {}
+    if any(in_dir):
+        groups["dir"] = (f"the machine directory {machine!r}",)
+    for (lb, d, fp, o, _), h, inside in zip(rows, hit, in_dir):
+        if h and not inside and o not in dir_origins:
+            groups.setdefault(o, (f"{fp} (directory {d!r})",))
+    if len(groups) > 1:
+        listing = "; ".join(g[0] for g in groups.values())
+        raise LookupError(
+            f"machine {machine!r} names {len(groups)} machines: {listing}. Give one's "
+            "fingerprint, or a directory no other machine's label repeats"
+        )
+    return hit
+
+
+def _machine_runs(con, machine, tiers, schema="mtl5-bench/1") -> set[str]:
+    """The run ids of the one machine ``machine`` names, among the current
+    runs of ``schema`` (all schemas for ``None``) in ``tiers``; see
+    :func:`_one_machine`. Empty when it names nothing."""
+    import posixpath
+
+    rows = con.execute(
+        """
+        SELECT r.run_id, r.machine, r.machine_dir, r.machine_fingerprint, r.path
+        FROM current_runs r
+        WHERE (?::VARCHAR IS NULL OR r.schema = ?)
+          AND list_contains(?::VARCHAR[], r.tier)
+          AND ? IN (r.machine, r.machine_dir, r.machine_fingerprint)
+        """,
+        [schema, schema, list(tiers), machine],
+    ).fetchall()
+    if not rows:
+        return set()
+    ids, labels, dirs, fps, paths = zip(*rows)
+    parents = [posixpath.dirname(posixpath.dirname(p or "")) for p in paths]
+    hit = _one_machine(machine, labels, dirs, fps, _origins(fps, parents))
+    return {r for r, h in zip(ids, hit) if h}
+
+
 def _one_run(con, machine, *, label, threads, run_id, tiers):
     """The latest matching run, from one machine.
 
-    ``machine`` naming a directory or a fingerprint selects within it: the
-    label matches of other machines are left out, and a directory keeps its
-    latest run even across a hardware change. A bare label that two machines
-    share is refused, since its latest run could switch boxes between two
-    ingests (#292); the machines are counted before the thread filter, which
-    could hide all but one (CodeRabbit on #295). A machine is its
-    fingerprint, as in :func:`_gap_runs` (#224).
+    ``machine`` is a label, a directory or a fingerprint, and must name one
+    machine (:func:`_one_machine`): a label two machines share, or one
+    machine's label that is another's directory, is refused, since its latest
+    run could switch boxes between two ingests (#292, #311). A directory
+    keeps its latest run even across a hardware change. ``run_id`` picks a
+    run outright.
     """
     runs = _runs(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
     if run_id is None and machine is not None and not runs.empty:
-        every = _runs(con, machine, label=label, tiers=tiers)
-        if machine in set(every["machine_dir"].dropna()):
-            runs = runs[runs["machine_dir"] == machine]
-        elif machine in set(every["machine_fingerprint"].dropna()):
-            runs = runs[runs["machine_fingerprint"] == machine]
-        else:
-            origins = _origins(every["machine_fingerprint"], every["machine_dir"])
-            if len(set(origins)) > 1:
-                seen = {}
-                for o, fp, d in zip(origins, every["machine_fingerprint"], every["machine_dir"]):
-                    seen.setdefault(o, (fp, d))
-                listing = "; ".join(f"{fp} (directory {d!r})" for fp, d in seen.values())
-                raise LookupError(
-                    f"machine {machine!r} names {len(seen)} machines: {listing}. Give one's "
-                    "fingerprint or directory as the machine, or a run_id"
-                )
+        # Counted over every run of the name, before the label and thread
+        # filters, which could hide all but one machine (CodeRabbit on #295).
+        mine = _machine_runs(con, machine, tiers)
+        runs = runs[runs["run_id"].isin(mine)]
     if runs.empty:
         what = [f"machine={machine!r}"]
         if label is not None:
@@ -267,10 +312,11 @@ def capability(
     (``fma_peak_*``, ``hw_fma_peak_*``, ``build_fma_peak_*``), the memory
     bandwidths, the last-level cache. Each probe is a column.
 
-    ``machine`` is a label, a machine directory or a fingerprint. A
-    directory or a fingerprint selects that machine alone; a bare label two
-    machines share (two fingerprints) raises ``LookupError`` unless
-    ``run_id`` picks the run.
+    ``machine`` is a label, a machine directory or a fingerprint, and must
+    name one machine: a label two machines share (two fingerprints), or one
+    machine's label that is another's directory, raises ``LookupError``
+    unless ``run_id`` picks the run (#311). A directory keeps its runs
+    across a hardware change. Every entry point resolves a name this way.
     """
     with _Db(db) as con:
         run = _one_run(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
@@ -310,10 +356,11 @@ def roofline(
     roofline bound for it and the percentage reached, plus the run's peaks and
     bandwidth as columns, so the frame holds the ceilings too.
 
-    ``machine`` is a label, a machine directory or a fingerprint. A
-    directory or a fingerprint selects that machine alone; a bare label two
-    machines share (two fingerprints) raises ``LookupError`` unless
-    ``run_id`` picks the run.
+    ``machine`` is a label, a machine directory or a fingerprint, and must
+    name one machine: a label two machines share (two fingerprints), or one
+    machine's label that is another's directory, raises ``LookupError``
+    unless ``run_id`` picks the run (#311). A directory keeps its runs
+    across a hardware change. Every entry point resolves a name this way.
     """
     with _Db(db) as con:
         run = _one_run(con, machine, label=label, threads=threads, run_id=run_id, tiers=tiers)
@@ -331,6 +378,25 @@ def roofline(
             """,
             [rid, None if areas is None else list(areas), None if areas is None else list(areas)],
         ).df()
+        # Every area named, also when another of them has rows: areas are
+        # exact names, so one that is not in the run is a typo (CodeRabbit).
+        if areas is not None:
+            have = sorted(
+                a
+                for (a,) in con.execute(
+                    "SELECT DISTINCT area FROM results WHERE run_id = ? AND area IS NOT NULL",
+                    [rid],
+                ).fetchall()
+            )
+            unknown = [a for a in areas if a not in have]
+            # A typo is refused; a run with nothing to place in an area it
+            # has (no passing result, no work model) stays an empty frame, as
+            # it is without areas (CodeRabbit on #315).
+            if unknown:
+                raise LookupError(
+                    f"roofline: areas {', '.join(map(repr, unknown))} are not in run {rid}; "
+                    f"areas: {', '.join(have) or 'none'}"
+                )
         probes = _probes(con, [rid])
     for probe, col in _ROOF_PROBES.items():
         df[col] = probes.at[rid, probe] if probe in probes.columns else None
@@ -510,6 +576,9 @@ def thread_scaling(
         runs = _runs(con, machine, label=label, tiers=tiers)
         if runs.empty:
             _one_run(con, machine, label=label, threads=None, run_id=None, tiers=tiers)
+        # One machine, by the rule every entry point uses (#311): the latest
+        # multi-threaded run carrying the name could be another box's.
+        runs = runs[runs["run_id"].isin(_machine_runs(con, machine, tiers))]
         # Two runs with no commit, or two dirty builds of one commit, may run
         # different code, and their ratio would not be a speedup.
         runs = _named_code(runs)
@@ -565,7 +634,11 @@ def thread_scaling(
         ).df()
     df = res.merge(chosen, on="run_id")
     if entries is not None:
-        df = df[_match_mask(df["entry_id"], entries)]
+        hit = df[_match_mask(df["entry_id"], entries)]
+        # A typo is refused; a run with no passing result stays an empty frame.
+        if hit.empty and not df.empty:
+            raise _no_entry_matches(entries, df["entry_id"], f"in the {machine!r} thread scaling")
+        df = hit
     base = df[df["threads"] == 1].set_index("entry_id")["median_s"]
     df = df[df["entry_id"].isin(base.index)].copy()
     df["speedup"] = df["entry_id"].map(base) / df["median_s"]
@@ -581,6 +654,7 @@ def rate_vs_size(
     backends: Sequence[str] | None = None,
     metric: str = "gflops",
     tiers: Sequence[str] = ("complete",),
+    _strict: bool = True,
 ):
     """A rate (GFLOP/s by default) against problem size, per operation and backend.
 
@@ -590,7 +664,9 @@ def rate_vs_size(
     ``samples``; rows of one point that differ in another column are refused
     with ``ValueError``, since they are different points. ``machine=None``
     reads every machine, including files committed outside a machine
-    directory.
+    directory; a ``machine`` must name one machine, as for
+    :func:`capability`. An operation or a backend that matches nothing
+    raises ``LookupError``.
     """
     import json
 
@@ -617,6 +693,40 @@ def rate_vs_size(
             """,
             [metric, list(tiers), machine, machine, ops, ops, bks, bks],
         ).df()
+        if machine is not None:
+            raw = raw[raw["run_id"].isin(_machine_runs(con, machine, tiers, schema=None))]
+        if _strict and (ops is not None or bks is not None):
+            # A typo matched nothing and gave an empty frame, as if the
+            # machine had never run it (#311).
+            known = con.execute(
+                f"""
+                SELECT DISTINCT m.params->>'operation', m.params->>'backend', r.run_id
+                FROM measurements m
+                JOIN current_runs r USING (run_id)
+                WHERE m.format LIKE 'bench_all/%' AND m.metric = ?
+                  AND m.valid AND m.value IS NOT NULL
+                  AND list_contains(?::VARCHAR[], r.tier)
+                  AND {_MATCH_MACHINE}
+                """,
+                [metric, list(tiers), machine, machine],
+            ).fetchall()
+            if machine is not None:
+                mine = _machine_runs(con, machine, tiers, schema=None)
+                known = [k for k in known if k[2] in mine]
+            for name, wanted, have in (
+                ("operations", ops, {k[0] for k in known}),
+                ("backends", bks, {k[1] for k in known}),
+            ):
+                missing = [w for w in wanted or () if w not in have]
+                # Nothing at all in these tiers is the callers' to explain
+                # (sweep_gap and the CLI point at the incomplete tier).
+                if missing and have:
+                    where = f" on {machine!r}" if machine is not None else ""
+                    raise LookupError(
+                        f"rate_vs_size: {name} {', '.join(map(repr, missing))} match no "
+                        f"bench_all {metric} measurement{where}; known: "
+                        f"{', '.join(sorted(h for h in have if h)) or 'none'}"
+                    )
     point = ["run_id", "operation", "series_backend", "size"]
     # Rows of one point may differ only in what describes a sample. A row that
     # differs in another column (a thread count, say) is another point, which
@@ -706,6 +816,9 @@ def _gap_runs(con, machine, threads, commit, labels, reference, tiers):
             [list(tiers), labels, machine, machine, threads, threads],
         ).df()
     )
+    if machine is not None:
+        # One machine, by the rule every entry point uses (#311).
+        runs = runs[runs["run_id"].isin(_machine_runs(con, machine, tiers))]
     if commit is not None:
         runs = runs[runs["git_commit"].map(lambda c: c.startswith(commit)).astype(bool)]
     parent = runs["path"].map(lambda p: posixpath.dirname(posixpath.dirname(p)))
@@ -1045,7 +1158,9 @@ def sweep_gap(
     import pandas as pd
 
     backends = list(dict.fromkeys([*mtl5, *references]))
-    rates = rate_vs_size(db, None, backends=backends, tiers=tiers)
+    # The defaults name every library a tree may hold: one it does not is
+    # no error here, as it is for an explicit rate_vs_size filter (#311).
+    rates = rate_vs_size(db, None, backends=backends, tiers=tiers, _strict=False)
     cols = list(dict.fromkeys(["machine", "machine_fingerprint", "threads", "operation", "size",
                                "mtl5", "reference", "pct", "best", "mtl5_gflops",
                                "reference_gflops", *PROVENANCE_COLUMNS]))  # fmt: skip
@@ -1072,13 +1187,14 @@ def sweep_gap(
             for m, fp in zip(rates["machine"], rates["machine_fingerprint"])
         ]
         if machine is not None:
-            hit = [
-                machine in (name, m, d, fp)
-                for name, m, d, fp in zip(
-                    names, rates["machine"], rates["machine_dir"], rates["machine_fingerprint"]
-                )
-            ]
-            # Every row of the machines selected, as the pairing below sees them.
+            # One machine, by the rule every entry point uses (#311); the
+            # name may also be the CPU a sweep outside a machine directory
+            # is named by.
+            hit = _one_machine(
+                machine, rates["machine"], rates["machine_dir"], rates["machine_fingerprint"],
+                origins, extra=names,
+            )  # fmt: skip
+            # Every row of the machine selected, as the pairing below sees it.
             chosen = {o for o, h in zip(origins, hit) if h}
             keep = [o in chosen for o in origins]
             rates = rates[keep]
@@ -1336,6 +1452,7 @@ def trend(
     metric: str = "gflops",
     label: str | None = "native",
     threads: int = 1,
+    _directory: bool = False,
 ):
     """An entry's history on one machine, one row per (run, entry).
 
@@ -1346,7 +1463,10 @@ def trend(
     ``definition_version``), so :mod:`mtl5.bench.trends` can tell a series
     break from a change. ``entries`` are ids or prefixes of whole segments;
     the area may be left out (``"gemm/f64"``). Entries that match nothing
-    raise ``LookupError``, as an unknown machine does.
+    raise ``LookupError``, as an unknown machine does. ``machine`` must name
+    one machine, as for :func:`capability`: a second box carrying the label
+    would pool into the series (#311). (``_directory`` reads the machine
+    directory ``machine`` alone, as a tracking report names it.)
 
     ``within_run_spread`` is ``(p90_s - p10_s) / median_s``, how widely the
     run's own samples scattered around the value (MTL5 #929). It is NaN for a
@@ -1378,6 +1498,10 @@ def trend(
             """,
             [machine, machine, label, label, threads],
         ).df()
+        if _directory:
+            df = df[df["machine_dir"] == machine]
+        elif not df.empty:
+            df = df[df["run_id"].isin(_machine_runs(con, machine, ("complete",)))]
         if df.empty:
             known = _machines(con, ("complete",))
     if df.empty:
@@ -1455,6 +1579,15 @@ def tracking(db, machine: str | None = None):
             """,
             [machine, machine],
         ).df()
+        if machine is not None and df["machine_dir"].nunique() > 1:
+            # A report's machine is its directory: a name that is one
+            # directory and another's label names two machines (#311).
+            dirs = ", ".join(repr(d) for d in sorted(df["machine_dir"].unique()))
+            raise LookupError(
+                f"machine {machine!r} names the tracking reports of {df['machine_dir'].nunique()} "
+                f"machine directories: {dirs}. Read tracking(db) whole and select by "
+                "machine_dir, or give the machines distinct labels"
+            )
         if df.empty and machine is not None:
             known = [
                 m
@@ -1732,9 +1865,11 @@ def tracking_trends(db, machine: str, *, k: float = 4.0, min_effect: float = 0.0
         for key, entries in wanted.items():
             machine_dir, label, threads = key
             try:
+                # The report's own directory: a box elsewhere carrying the
+                # same label would pool into the series (#311).
                 hist = trend(
                     con, machine_dir, sorted(entries), metric="median_s",
-                    label=label, threads=threads,
+                    label=label, threads=threads, _directory=True,
                 )  # fmt: skip
             except LookupError:
                 located[key] = None  # none of the entries is in the trend view
