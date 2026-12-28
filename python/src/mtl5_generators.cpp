@@ -61,6 +61,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -127,24 +128,198 @@ void register_wide_rational_generators(nb::module_& g) {
 /// (#299). MTL5's start * ratio^t is kept where the ratio is normal, so those
 /// results are unchanged; otherwise each value is interpolated in log space,
 /// as NumPy does. The endpoints are pinned. MTL5's checks run first.
-mtl::vec::dense_vector<double> safe_geomspace(double start, double stop, std::size_t steps,
-                                              bool endpoint) {
+///
+/// Templated on the element type for dtype= of a type wider than double
+/// (#312), where the arithmetic runs in T; the endpoints are doubles either way.
+template <typename T>
+mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t steps,
+                                         bool endpoint) {
     if (!std::isfinite(start) || !std::isfinite(stop))
         throw std::invalid_argument("geomspace: endpoints must be finite");
+    // The direct path needs the ratio in T's range as well as double's:
+    // posit64 saturates at 2**248, so geomspace(2**-200, 2**200, 3,
+    // dtype="posit64") had 2**-76 for its middle value (CodeRabbit on #314).
     const double ratio = stop / start;
-    if (std::isnormal(ratio) || steps < 2)
-        return gen::geomspace<double>(start, stop, steps, endpoint);
-    // MTL5's checks (sign, zero, NaN) and the sized result; its values,
-    // inf here, are all replaced below.
-    auto v = gen::geomspace<double>(start, stop, steps, endpoint);
-    const double sign = start < 0 ? -1.0 : 1.0;
-    const double la = std::log(std::fabs(start)), lb = std::log(std::fabs(stop));
-    const double divisor = static_cast<double>(endpoint ? steps - 1 : steps);
+    const double mag = std::fabs(ratio);
+    const bool in_range = std::isnormal(ratio) &&
+                          mag <= static_cast<double>(std::numeric_limits<T>::max()) &&
+                          mag >= static_cast<double>(std::numeric_limits<T>::min());
+    if (in_range || steps < 2)
+        return gen::geomspace<T>(T(start), T(stop), steps, endpoint);
+    // MTL5's checks, in its words; its start * ratio^t is not formed here.
+    if (start == 0.0 || stop == 0.0)
+        throw std::invalid_argument("geomspace: endpoints must be nonzero");
+    if ((start < 0.0) != (stop < 0.0))
+        throw std::invalid_argument("geomspace: endpoints must have the same sign");
+    using std::exp;
+    using std::log;
+    mtl::vec::dense_vector<T> v(steps);
+    const T sign = start < 0 ? T(-1.0) : T(1.0);
+    const T la = log(T(std::fabs(start))), lb = log(T(std::fabs(stop)));
+    const T divisor = T(static_cast<double>(endpoint ? steps - 1 : steps));
     for (std::size_t i = 0; i < steps; ++i)
-        v[i] = sign * std::exp(la + (lb - la) * (static_cast<double>(i) / divisor));
-    v[0] = start;
-    if (endpoint) v[steps - 1] = stop;
+        v[i] = sign * exp(la + (lb - la) * (T(static_cast<double>(i)) / divisor));
+    v[0] = T(start);
+    if (endpoint) v[steps - 1] = T(stop);
     return v;
+}
+
+/// A posit64 as an exact qd_cascade: d1 = double(p) rounds near 1, where
+/// posit64 has up to 59 fraction bits, but p - d1 then has a few bits only,
+/// well inside posit64's precision at its magnitude, so it and its double
+/// are exact.
+qd_cascade posit64_as_qd(const posit64& p) {
+    const double d1 = static_cast<double>(p);
+    const double d2 = static_cast<double>(p - posit64(d1));
+    return qd_cascade(d1) + qd_cascade(d2);
+}
+
+/// The rounding boundary between neighbours lo < hi (both positive): the
+/// value of the encoding one bit longer between them, as posit rounding goes
+/// by the encoding. When that bit is a fraction bit it is their arithmetic
+/// mean. When it is an exponent or regime bit, which is when lo and hi are
+/// powers of two 4 or 16 apart (2**240 and 2**242, 2**244 and 2**248), it is
+/// their geometric mean: Universal rounds 2**243 + 2**239 to 2**244.
+qd_cascade posit64_midpoint(const posit64& lo, const posit64& hi) {
+    const qd_cascade a = posit64_as_qd(lo), b = posit64_as_qd(hi);
+    auto pow2 = [](const qd_cascade& x) {
+        int e = 0;
+        return x[1] == 0.0 && std::frexp(x[0], &e) == 0.5;
+    };
+    if (pow2(a) && pow2(b)) {
+        const double r = b[0] / a[0];
+        if (r == 4.0) return qd_cascade(a[0] * 2.0);
+        if (r == 16.0) return qd_cascade(a[0] * 4.0);
+    }
+    return (a + b) * qd_cascade(0.5);
+}
+
+/// v rounded to posit64 once, as posit rounding is: by the encoding (see
+/// posit64_midpoint), ties to the even one, never to zero or past maxpos.
+/// Rounding the leading
+/// limb first and adding the rest lost the tail: the midpoint of
+/// linspace(2**33, 11 * 2**-22, 3) became 2**32 for 2**32 + 2**-19
+/// (CodeRabbit on #314). From a candidate near the answer, each step
+/// compares v with the exact midpoint of two neighbours in qd_cascade.
+posit64 posit64_nearest(const qd_cascade& value) {
+    if (value == qd_cascade(0.0)) return posit64(0.0);
+    const bool negative = value < qd_cascade(0.0);
+    const qd_cascade v = negative ? -value : value;
+    // Past maxpos or below minpos the answer is that end: posit rounding
+    // saturates. The limbs would saturate one by one and cancel:
+    // linspace(2**400, 3 * 2**346, 3, dtype="posit64") had about 2**-240 in
+    // the middle for maxpos (CodeRabbit on #314).
+    const posit64 maxpos = std::numeric_limits<posit64>::max();
+    const posit64 minpos = std::numeric_limits<posit64>::min();
+    if (v >= posit64_as_qd(maxpos)) return negative ? -maxpos : maxpos;
+    if (v <= posit64_as_qd(minpos)) return negative ? -minpos : minpos;
+    // The candidate: the limbs summed in posit64, smallest first, within an
+    // encoding or so of the answer. posit64(double(v)) is not: near 1
+    // posit64 has up to 59 fraction bits, more than double's 53, so double(v)
+    // can be ten encodings away.
+    posit64 c(v[3]);
+    c += posit64(v[2]);
+    c += posit64(v[1]);
+    c += posit64(v[0]);
+    for (int k = 0; k < 4; ++k) {  // up
+        posit64 n = c;
+        ++n;
+        if (n.isnar()) break;  // c is maxpos
+        const qd_cascade mid = posit64_midpoint(c, n);
+        if (v > mid || (v == mid && c.bits().test(0))) c = n;
+        else break;
+    }
+    for (int k = 0; k < 4; ++k) {  // down
+        posit64 n = c;
+        --n;
+        if (n.iszero()) break;  // c is minpos
+        const qd_cascade mid = posit64_midpoint(n, c);
+        if (v < mid || (v == mid && c.bits().test(0))) c = n;
+        else break;
+    }
+    return negative ? -c : c;
+}
+
+/// linspace in T by MTL5's difference form, start + i (stop - start)/d, with
+/// the endpoints pinned. For the cascades stop - start of two doubles is
+/// exact, and a constant run stays constant (a weighted sum of the endpoints
+/// halved the smallest subnormal to zero, CodeRabbit on #314).
+///
+/// posit64 tapers: at 2**240 it has fewer fraction bits than double, and
+/// 2**243 has no encoding, so the difference form in posit64 gave -2**239 for
+/// linspace(-2**240, 2**240, 3) and 0 for linspace(2**244, 2**240, 3)
+/// (CodeRabbit on #314). It is computed in qd_cascade, where stop - start is
+/// exact, and each value rounded to posit64 once (posit64_nearest).
+template <typename T>
+mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t steps,
+                                        bool endpoint) {
+    if constexpr (std::is_same_v<T, posit64>) {
+        const auto q = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
+        mtl::vec::dense_vector<T> v(steps);
+        for (std::size_t i = 0; i < steps; ++i) v[i] = posit64_nearest(q[i]);
+        if (steps > 0) v[0] = T(start);
+        if (endpoint && steps > 1) v[steps - 1] = T(stop);
+        return v;
+    } else {
+        mtl::vec::dense_vector<T> v(steps);
+        if (steps == 0) return v;
+        const T a(start), b(stop);
+        if (steps == 1) {
+            v[0] = a;
+            return v;
+        }
+        const std::size_t d = endpoint ? steps - 1 : steps;
+        const T step = (b - a) / T(static_cast<double>(d));
+        for (std::size_t i = 0; i < steps; ++i) v[i] = a + T(static_cast<double>(i)) * step;
+        v[0] = a;
+        if (endpoint) v[steps - 1] = b;
+        return v;
+    }
+}
+
+/// arange, linspace, logspace and geomspace evaluated in T, for dtype= of a
+/// type wider than float64 (#312): linspace(0, 1, 4, dtype="qd_cascade")[1]
+/// was 1/3 rounded to float64, [0.333..., 0, 0, 0]. Private, picked by
+/// mtl5/__init__.py as the wide rational generators are.
+template <typename T>
+void register_wide_range_generators(nb::module_& m) {
+    const std::string sfx = type_suffix<T>();
+    m.def(("_arange_" + sfx).c_str(), [](std::int64_t start, std::int64_t stop, std::int64_t step) {
+        if (step == 0) throw std::invalid_argument("arange: step must be nonzero");
+        nogil guard;
+        // MTL5's count and sequence, each integer converted exactly.
+        const std::size_t n = gen::arange<double>(start, stop, step).size();
+        mtl::vec::dense_vector<T> v(n);
+        std::int64_t sample = start;
+        for (std::size_t i = 0; i < n; ++i) {
+            v[i] = exact_from_int64<T>(sample);
+            if (i + 1 < n) sample += step;
+        }
+        return v;
+    }, "start"_a, "stop"_a, "step"_a = 1);
+    m.def(("_linspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                           bool endpoint) {
+        nogil guard;
+        return wide_linspace<T>(start, stop, steps, endpoint);
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true);
+    m.def(("_logspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                           bool endpoint, double base) {
+        nogil guard;
+        // MTL5's logspace is pow(base, linspace): the exponents come from
+        // wide_linspace here for the same reason.
+        using std::pow;
+        auto e = wide_linspace<T>(start, stop, steps, endpoint);
+        const T tb(base);
+        for (std::size_t i = 0; i < e.size(); ++i) e[i] = pow(tb, e[i]);
+        return e;
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true, "base"_a = 10.0);
+    m.def(("_geomspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
+                                            bool endpoint) {
+        if (start == 0.0 || stop == 0.0)
+            throw std::invalid_argument("geomspace: endpoints must be nonzero");
+        nogil guard;
+        return safe_geomspace<T>(start, stop, steps, endpoint);
+    }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true);
 }
 
 MatrixView<double> wrap(mtl::mat::dense2D<double>&& m) {
@@ -167,6 +342,10 @@ void register_generators(nb::module_& m) {
     register_wide_rational_generators<td_cascade>(g);
     register_wide_rational_generators<qd_cascade>(g);
     register_wide_rational_generators<posit64>(g);
+    register_wide_range_generators<dd_cascade>(m);
+    register_wide_range_generators<td_cascade>(m);
+    register_wide_range_generators<qd_cascade>(m);
+    register_wide_range_generators<posit64>(m);
 
     // ----- square, size only -------------------------------------------------
     g.def("clement", [](std::size_t n) {
@@ -517,7 +696,7 @@ void register_generators(nb::module_& m) {
     m.def("geomspace", [](double start, double stop, std::size_t steps, bool endpoint) {
         if (start == 0.0 || stop == 0.0)
             throw std::invalid_argument("geomspace: endpoints must be nonzero");
-        nogil guard; return wrapv(safe_geomspace(start, stop, steps, endpoint));
+        nogil guard; return wrapv(safe_geomspace<double>(start, stop, steps, endpoint));
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true,
        "Geometric progression between the endpoints themselves — note this is a "
        "true geometric progression, not logspace's exponents");

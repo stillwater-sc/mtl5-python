@@ -9,6 +9,8 @@ since its whole job is to be a known-pathology input.
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -556,6 +558,31 @@ class TestRandomSpectraValues:
             fn(0, [])
 
 
+def posit_value(bits: int, nbits: int = 64, es: int = 2) -> Fraction:
+    """The exact value of a posit<nbits, es> encoding (no NaR here)."""
+    if bits == 0:
+        return Fraction(0)
+    assert bits != 1 << (nbits - 1), "NaR"
+    negative = bits >> (nbits - 1)
+    if negative:
+        bits = (1 << nbits) - bits
+    body = format(bits, f"0{nbits}b")[1:]
+    run = len(body) - len(body.lstrip(body[0]))
+    k = run - 1 if body[0] == "1" else -run
+    rest = body[run + 1 :]
+    e = int((rest[:es] or "0").ljust(es, "0"), 2)
+    frac = rest[es:]
+    f = Fraction(int(frac, 2), 2 ** len(frac)) if frac else Fraction(0)
+    v = (1 + f) * Fraction(2) ** (k * 2**es + e)
+    return -v if negative else v
+
+
+def _vlimbs(v, i):
+    """The float64 limbs of a cascade vector entry."""
+    pytest.importorskip("universal_dtypes")
+    return np.frombuffer(v.to_universal()[i : i + 1].tobytes(), np.float64)
+
+
 def _limbs(m, i, j):
     """The float64 limbs of a cascade entry, from its bit-exact storage."""
     pytest.importorskip("universal_dtypes")
@@ -580,8 +607,6 @@ class TestWideDtypesKeepTheirDigits:
         limbs = _limbs(m, i, j)
         assert len(limbs) == nlimbs
         assert np.all(limbs[:nlimbs] != 0)
-        from fractions import Fraction
-
         err = sum(Fraction(float(x)) for x in limbs) - Fraction(1, 3)
         assert abs(err) < Fraction(1, 3) * 2.0 ** (-50 * nlimbs)
 
@@ -589,15 +614,20 @@ class TestWideDtypesKeepTheirDigits:
         limbs = _limbs(g.lotkin(3, dtype="qd_cascade"), 0, 1)
         assert list(limbs) == [1.0, 0.0, 0.0, 0.0]
 
-    def test_posit64_has_more_than_float64(self):
-        h = g.hilbert(3, dtype="posit64")
-        assert h.dtype == "posit64"
-        # posit64 holds 1/3 to about 2**-59 near 1, so its bits differ from
-        # those of float64's 1/3 converted to posit64.
+    @pytest.mark.parametrize(
+        ("name", "i", "j"), [("hilbert", 0, 2), ("lehmer", 0, 2), ("lotkin", 1, 1)]
+    )
+    def test_posit64_holds_one_third_to_its_precision(self, name, i, j):
+        """posit64 holds 1/3 to about 2**-59 near 1. The value is checked, not
+        only that its bits differ from float64's 1/3 (#312), and lehmer and
+        lotkin are reached too."""
+        m = getattr(g, name)(3, dtype="posit64")
+        assert m.dtype == "posit64"
         pytest.importorskip("universal_dtypes")
-        bits = h.to_universal()[0, 2:3].view(np.uint64)[0]
-        from_f64 = mtl5.convert(np.array([1 / 3]), "posit64").to_universal()[0:1].view(np.uint64)[0]
-        assert bits != from_f64
+        got = posit_value(int(m.to_universal()[i, j : j + 1].view(np.uint64)[0]))
+        err = abs(got - Fraction(1, 3))
+        assert err <= Fraction(1, 3) * Fraction(1, 2**59)
+        assert err < abs(Fraction(1 / 3) - Fraction(1, 3)) / 16
 
     @pytest.mark.parametrize("dt", ["f32", "posit32", "fp16", "takum16", "lns16", "fixpnt16"])
     def test_narrow_types_still_round_from_float64(self, dt):
@@ -608,6 +638,125 @@ class TestWideDtypesKeepTheirDigits:
     def test_docstrings_say_which(self):
         assert "evaluated in that type" in g.hilbert.__doc__
         assert "rounded from float64" in g.frank.__doc__
+
+
+class TestWideRangeFunctions:
+    """arange, linspace, logspace and geomspace with dtype= of a type wider
+    than float64 rounded from float64: linspace(0, 1, 4, dtype="qd_cascade")[1]
+    was [0.333..., 0, 0, 0] (#312). They are evaluated in the type now."""
+
+    CASCADES = [("dd_cascade", 2), ("td_cascade", 3), ("qd_cascade", 4)]
+
+    @pytest.mark.parametrize(("dt", "nlimbs"), CASCADES)
+    def test_linspace_one_third(self, dt, nlimbs):
+        v = mtl5.linspace(0, 1, 4, dtype=dt)
+        assert v.dtype == dt
+        limbs = _vlimbs(v, 1)
+        assert np.all(limbs != 0)
+        err = sum(Fraction(float(x)) for x in limbs) - Fraction(1, 3)
+        assert abs(err) < Fraction(1, 3) * 2.0 ** (-50 * nlimbs)
+
+    @pytest.mark.parametrize(("dt", "nlimbs"), CASCADES)
+    def test_arange_past_2_to_the_53(self, dt, nlimbs):
+        """Universal's cascade(long long) rounds through double; the integer
+        is split exactly instead."""
+        v = mtl5.arange(2**53, 2**53 + 3, dtype=dt)
+        for i in range(3):
+            assert sum(Fraction(float(x)) for x in _vlimbs(v, i)) == 2**53 + i
+
+    @pytest.mark.parametrize(("dt", "nlimbs"), CASCADES)
+    def test_logspace_and_geomspace_keep_digits(self, dt, nlimbs):
+        from decimal import Decimal, getcontext
+
+        getcontext().prec = 80
+        sqrt10, sqrt2 = Decimal(10).sqrt(), Decimal(2).sqrt()
+        for v, want in (
+            (mtl5.logspace(0, 1, 3, dtype=dt), sqrt10),
+            (mtl5.geomspace(1, 2, 3, dtype=dt), sqrt2),
+        ):
+            got = sum(Decimal(float(x)) for x in _vlimbs(v, 1))
+            assert abs(got - want) / want < Decimal(2) ** (-40 * nlimbs)
+
+    def test_geomspace_past_the_ratio_range(self):
+        v = mtl5.geomspace(1e-300, 1e300, 5, dtype="dd_cascade").to_numpy()
+        np.testing.assert_allclose(v, [1e-300, 1e-150, 1.0, 1e150, 1e300], rtol=1e-14)
+
+    def test_posit64_linspace(self):
+        v = mtl5.linspace(0, 1, 4, dtype="posit64")
+        assert v.dtype == "posit64"
+        pytest.importorskip("universal_dtypes")
+        got = posit_value(int(v.to_universal()[1:2].view(np.uint64)[0]))
+        assert abs(got - Fraction(1, 3)) <= Fraction(1, 3) * Fraction(1, 2**59)
+
+    def test_posit64_extremes(self):
+        """posit64 saturates at 2**248 and tapers toward it. geomspace's ratio
+        2**400 is not a posit64, and linspace's stop - start = 2**241 rounds to
+        2**240: the middle values were 2**-76 and -2**239 (CodeRabbit on
+        #314). linspace is computed in qd_cascade and rounded to posit64."""
+        g3 = mtl5.geomspace(2.0**-200, 2.0**200, 3, dtype="posit64").to_numpy()
+        np.testing.assert_allclose(g3, [2.0**-200, 1.0, 2.0**200], rtol=1e-15)
+        l3 = mtl5.linspace(-(2.0**240), 2.0**240, 3, dtype="posit64").to_numpy()
+        np.testing.assert_array_equal(l3, [-(2.0**240), 0.0, 2.0**240])
+        # Here posit64 holds only 2**240, 2**242 and 2**244, so the middle
+        # value is posit64's rounding of the exact midpoint 2**243 + 2**239
+        # (a double): 2**244, as posit rounding goes by the encoding. The
+        # difference form in posit64 gave 0 (CodeRabbit on #314).
+        mid = mtl5.linspace(2.0**244, 2.0**240, 3, dtype="posit64").to_numpy()[1]
+        exact = (2.0**244 + 2.0**240) / 2
+        assert mid == mtl5.convert(np.array([exact]), "posit64").to_numpy()[0]
+        assert 2.0**240 <= mid <= 2.0**244
+        # The midpoint 2**32 + 2**-20 + 3 * 2**-23 is just past a posit64 tie;
+        # rounding its leading limb first gave 2**32 (CodeRabbit on #314).
+        # A midpoint past maxpos (2**248) saturates to it, and one below
+        # minpos to minpos; the limbs saturated one by one and cancelled to
+        # about 2**-240 (CodeRabbit on #314).
+        top = mtl5.linspace(2.0**400, 3 * 2.0**346, 3, dtype="posit64").to_numpy()
+        assert top[1] == 2.0**248
+        low = mtl5.linspace(-(2.0**-400), -3 * 2.0**-346, 3, dtype="posit64").to_numpy()
+        assert low[1] == -(2.0**-248)
+        pytest.importorskip("universal_dtypes")
+        mid = mtl5.linspace(2.0**33, 11 * 2.0**-22, 3, dtype="posit64").to_universal()
+        bits = int(mid[1:2].view(np.uint64)[0])
+        assert posit_value(bits) == Fraction(2**32) + Fraction(1, 2**19)
+        np.testing.assert_allclose(
+            mtl5.logspace(-60, 60, 3, base=2.0, dtype="posit64").to_numpy(),
+            [2.0**-60, 1.0, 2.0**60],
+            rtol=1e-15,
+        )
+
+    @pytest.mark.parametrize("dt", ["dd_cascade", "td_cascade", "qd_cascade"])
+    def test_a_constant_subnormal_run_stays_constant(self, dt):
+        """The weighted form halved the smallest subnormal to zero in the
+        middle; same-sign endpoints take the difference form (CodeRabbit on
+        #314)."""
+        s = float.fromhex("0x0.0000000000001p-1022")
+        np.testing.assert_array_equal(mtl5.linspace(s, s, 3, dtype=dt).to_numpy(), [s, s, s])
+        np.testing.assert_array_equal(
+            mtl5.linspace(-s, -s, 4, dtype=dt).to_numpy(), [-s, -s, -s, -s]
+        )
+
+    @pytest.mark.parametrize("dt", ["dd_cascade", "posit64"])
+    def test_refusals_are_unchanged(self, dt):
+        with pytest.raises(ValueError, match="nonzero"):
+            mtl5.geomspace(0, 1, 3, dtype=dt)
+        with pytest.raises(ValueError, match="same sign"):
+            mtl5.geomspace(-1e-300, 1e300, 3, dtype=dt)
+        with pytest.raises(ValueError, match="finite"):
+            mtl5.geomspace(1, np.inf, 3, dtype=dt)
+        with pytest.raises(ValueError, match="step"):
+            mtl5.arange(0, 3, 0, dtype=dt)
+
+    @pytest.mark.parametrize("fn", ["arange", "linspace", "logspace", "geomspace"])
+    def test_narrow_types_still_round_from_float64(self, fn):
+        args = (1, 9, 2) if fn == "arange" else (1, 3, 5)
+        f = getattr(mtl5, fn)
+        np.testing.assert_array_equal(
+            f(*args, dtype="posit32").to_numpy(),
+            mtl5.convert(f(*args).to_numpy(), "posit32").to_numpy(),
+        )
+
+    def test_docstrings_say_which(self):
+        assert "evaluated in that type" in mtl5.linspace.__doc__
 
 
 class TestEntriesAgainstDefinitions:

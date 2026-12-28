@@ -300,27 +300,60 @@ run_solver(Solver which, const SMat<T>& A, const PCBase<T>& M,
            const Vec<T>& b, T rtol, int maxiter, int restart, int ell, int s,
            nb::callable* callback)
 {
-    Vec<T> x(A.num_rows(), T{0});
-    recording_iteration<T> iter(b, maxiter, rtol, callback);
     const PCRef<T> Mref{&M};
-    int info = 0;
-    {
+    auto solve = [&](Vec<T>& x, recording_iteration<T>& iter) {
         nogil guard;
         switch (which) {
-            case Solver::cg:       info = mtl::itl::cg(A, x, b, Mref, iter); break;
-            case Solver::bicg:     info = mtl::itl::bicg(A, x, b, Mref, iter); break;
-            case Solver::bicgstab: info = mtl::itl::bicgstab(A, x, b, Mref, iter); break;
-            case Solver::cgs:      info = mtl::itl::cgs(A, x, b, Mref, iter); break;
-            case Solver::minres:   info = mtl::itl::minres(A, x, b, Mref, iter); break;
-            case Solver::qmr:      info = mtl::itl::qmr(A, x, b, Mref, iter); break;
-            case Solver::tfqmr:    info = mtl::itl::tfqmr(A, x, b, Mref, iter); break;
-            case Solver::gmres:    info = mtl::itl::gmres(A, x, b, Mref, iter, restart); break;
-            case Solver::idr_s:    info = mtl::itl::idr_s(A, x, b, Mref, iter, s); break;
+            case Solver::cg:       return mtl::itl::cg(A, x, b, Mref, iter);
+            case Solver::bicg:     return mtl::itl::bicg(A, x, b, Mref, iter);
+            case Solver::bicgstab: return mtl::itl::bicgstab(A, x, b, Mref, iter);
+            case Solver::cgs:      return mtl::itl::cgs(A, x, b, Mref, iter);
+            case Solver::minres:   return mtl::itl::minres(A, x, b, Mref, iter);
+            case Solver::qmr:      return mtl::itl::qmr(A, x, b, Mref, iter);
+            case Solver::tfqmr:    return mtl::itl::tfqmr(A, x, b, Mref, iter);
+            case Solver::gmres:    return mtl::itl::gmres(A, x, b, Mref, iter, restart);
+            case Solver::idr_s:    return mtl::itl::idr_s(A, x, b, Mref, iter, s);
             case Solver::bicgstab_ell:
-                info = mtl::itl::bicgstab_ell(A, x, b, Mref, iter, ell); break;
+                return mtl::itl::bicgstab_ell(A, x, b, Mref, iter, ell);
         }
-    }
+        return 0;
+    };
+    Vec<T> x(A.num_rows(), T{0});
+    recording_iteration<T> iter(b, maxiter, rtol, callback);
+    int info = solve(x, iter);
     if (auto err = iter.callback_error()) std::rethrow_exception(err);
+
+    // A breakdown can leave x non-finite: bicgstab_ell with rtol=0 runs its
+    // residual into the denormals and divides 0 by 0, and returned x all NaN
+    // although it had reached 3.5e-16 (#312). The solvers are deterministic,
+    // so the solve is run again, without the callback, to the last iteration
+    // whose tested residual was finite, and that iterate is returned; info
+    // still reports the breakdown. With a non-finite b that is x0, zeros.
+    bool finite = true;
+    for (std::size_t i = 0; i < x.size() && finite; ++i)
+        finite = std::isfinite(static_cast<double>(x[i]));
+    if (!finite) {
+        const auto& h = iter.history();
+        int last = -1;
+        for (std::size_t k = 0; k < h.size(); ++k)
+            if (std::isfinite(h[k])) last = static_cast<int>(k);
+        Vec<T> x2(A.num_rows(), T{0});
+        if (last > 0) {
+            recording_iteration<T> again(b, last, rtol, nullptr);
+            solve(x2, again);
+            for (std::size_t i = 0; i < x2.size(); ++i)
+                if (!std::isfinite(static_cast<double>(x2[i]))) {
+                    x2 = Vec<T>(A.num_rows(), T{0});
+                    break;
+                }
+        }
+        x = std::move(x2);
+        // A non-finite x after info == 0 is no convergence: float32 cg of
+        // [[0.25]] x = [2**126] converges in the scaled system and overflows
+        // unscaling it (CodeRabbit on #314). Report it as the non-finite
+        // breakdown, 6; other breakdown codes are kept.
+        if (info == 0) info = 6;
+    }
 
     // The true residual, once: the solver's own final norm is preconditioned
     // for GMRES, and a breakdown leaves it at the last test.

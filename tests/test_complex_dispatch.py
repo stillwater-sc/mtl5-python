@@ -95,6 +95,23 @@ class TestComplexNdarray:
         with pytest.raises(ValueError, match="square"):
             mtl5.det(np.ones((2, 3), complex))
 
+    @pytest.mark.parametrize("dt", [np.complex64, np.complex128])
+    def test_det_of_an_inf_is_nan(self, dt):
+        """inf - inf in the elimination is a NaN pivot; the input had no NaN,
+        so this gave 0j, where real det and NumPy give NaN (#312)."""
+        a = np.array([[np.inf, 1], [np.inf, 1]], dt)
+        d = mtl5.det(a)
+        assert np.isnan(d.real) and np.isnan(d.imag)
+        assert np.isnan(mtl5.det(a.real.astype(np.float64)))
+
+    def test_det_of_a_1d_array(self):
+        """It wrapped to a DenseVector_c128 and raised AttributeError on
+        .shape; the real case raises TypeError (#312)."""
+        with pytest.raises(TypeError):
+            mtl5.det(np.ones(3))
+        with pytest.raises(TypeError, match="2-D"):
+            mtl5.det(np.ones(3, complex))
+
 
 class TestMixedTypes:
     @pytest.mark.parametrize(
@@ -146,3 +163,30 @@ def test_reject_complex_names_what_has_a_complex_form():
         mtl5.ldlt(np.eye(2, dtype=complex))
     assert "every Universal dtype" in mtl5.ldlt.__doc__
     assert "all ten" not in mtl5.ldlt.__doc__
+
+
+class TestAnMTL5OperandWithAnNdarray:
+    """An MTL5 container beside a NumPy array (#312)."""
+
+    def test_a_complex_ndarray_with_another_type_names_both(self):
+        """The complex ndarray is wrapped to c128 first; the mismatch then
+        names both element types, not nanobind's overload dump."""
+        A = mtl5.matrix(np.eye(2) * 2)
+        with pytest.raises(TypeError, match="f64 and c128"):
+            mtl5.solve(A, np.ones(2, complex))
+        with pytest.raises(TypeError, match="c128 and f32"):
+            mtl5.matmul(np.ones((2, 2), complex), mtl5.matrix(np.eye(2, dtype=np.float32)))
+
+    @pytest.mark.parametrize("dt", [np.float64, np.float32])
+    def test_a_real_matrix_with_an_ndarray_b(self, dt):
+        """This gave the overload dump even when both were float64."""
+        A = mtl5.matrix(np.eye(2) * 2)
+        x = mtl5.solve(A, np.ones(2, dt))
+        assert isinstance(x, np.ndarray) and x.dtype == np.float64
+        np.testing.assert_array_equal(x, [0.5, 0.5])
+
+    def test_a_real_matrix_with_an_ndarray_operand_of_matmul(self):
+        A = mtl5.matrix(np.eye(2) * 2)
+        np.testing.assert_array_equal(
+            np.asarray(mtl5.matmul(A, np.ones((2, 2)))), np.full((2, 2), 2.0)
+        )

@@ -254,7 +254,8 @@ class TestGilRelease:
         # Holding the GIL for the whole call would leave the main thread at ~0.
         assert spins > 1000, f"main thread made almost no progress ({spins} spins)"
 
-    def test_universal_vector_to_numpy_releases_gil(self):
+    @pytest.mark.parametrize("shape", [(2_000_000,), (2000, 1000)], ids=["vector", "matrix"])
+    def test_universal_to_numpy_releases_gil(self, shape):
         """DenseVector.to_numpy decodes element by element (about 1.8 s for 1e7
         posit32), and held the GIL for it while DenseMatrix.to_numpy did not
         (#291). spins > 1000 cannot tell the two apart (the interpreter's
@@ -263,7 +264,8 @@ class TestGilRelease:
         about 0.01 with the GIL held, about 1 without."""
         import time
 
-        v = mtl5.convert(np.random.default_rng(2).random(2_000_000), "posit32")
+        # The matrix's snapshot path (#294) was untested (#312).
+        v = mtl5.convert(np.random.default_rng(2).random(shape), "posit32")
 
         def rate(work):
             t0 = time.perf_counter()

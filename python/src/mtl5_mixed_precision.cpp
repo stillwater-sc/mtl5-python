@@ -766,6 +766,47 @@ vec_ctor vec_ctor_for(const std::string& dtype) {
     throw std::invalid_argument("unknown dtype '" + dtype + "'; " + kDtypeHelp);
 }
 
+template <typename T>
+nb::object vec_from_i64(const std::int64_t* src, std::size_t n) {
+    mtl::vec::dense_vector<T> out(n);
+    {
+        nogil guard;
+        for (std::size_t i = 0; i < n; ++i) out[i] = exact_from_int64<T>(src[i]);
+    }
+    return nb::cast(std::move(out));
+}
+
+template <typename T>
+nb::object mat_from_i64(const std::int64_t* src, std::size_t rows, std::size_t cols) {
+    mtl::mat::dense2D<T> out(rows, cols);
+    {
+        nogil guard;
+        for (std::size_t r = 0; r < rows; ++r)
+            for (std::size_t c = 0; c < cols; ++c)
+                out(r, c) = exact_from_int64<T>(src[r * cols + c]);
+    }
+    return nb::cast(std::move(out));
+}
+
+/// int64 into a type wider than double, exactly; nullopt for any other dtype.
+std::optional<nb::object> wide_vec_from_i64(const std::string& dtype, const std::int64_t* p,
+                                            std::size_t n) {
+    if (dtype == "posit64")    return vec_from_i64<posit64>(p, n);
+    if (dtype == "dd_cascade") return vec_from_i64<dd_cascade>(p, n);
+    if (dtype == "td_cascade") return vec_from_i64<td_cascade>(p, n);
+    if (dtype == "qd_cascade") return vec_from_i64<qd_cascade>(p, n);
+    return std::nullopt;
+}
+
+std::optional<nb::object> wide_mat_from_i64(const std::string& dtype, const std::int64_t* p,
+                                            std::size_t r, std::size_t c) {
+    if (dtype == "posit64")    return mat_from_i64<posit64>(p, r, c);
+    if (dtype == "dd_cascade") return mat_from_i64<dd_cascade>(p, r, c);
+    if (dtype == "td_cascade") return mat_from_i64<td_cascade>(p, r, c);
+    if (dtype == "qd_cascade") return mat_from_i64<qd_cascade>(p, r, c);
+    return std::nullopt;
+}
+
 mat_ctor mat_ctor_for(const std::string& dtype) {
     if (dtype == "f32")      return &native_mat_from_f64<float>;
     if (dtype == "f64")      return &native_mat_from_f64<double>;
@@ -962,6 +1003,30 @@ void register_mixed_precision(nb::module_& m) {
                 "convert: " + dtype + " has no NaN, and would store one as 0 "
                 "(entry " + std::to_string(bad) + ")");
     };
+    // int64 input to a type wider than double is converted exactly (#312):
+    // through the float64 overloads below, 2**53 + 1 into dd_cascade lost its
+    // 1. Registered first, and noconvert so a float array never matches it;
+    // into any other type it goes through float64 as before.
+    m.def("convert", [](nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig,
+                                    nb::device::cpu> a,
+                        const std::string& dtype) -> nb::object {
+        const std::int64_t* p = a.data();
+        const std::size_t n = a.shape(0);
+        if (auto wide = wide_vec_from_i64(dtype, p, n)) return *wide;
+        std::vector<double> d(p, p + n);
+        return vec_ctor_for(dtype)(d.data(), n);
+    }, nb::arg("a").noconvert(), "dtype"_a);
+
+    m.def("convert", [](nb::ndarray<const std::int64_t, nb::ndim<2>, nb::c_contig,
+                                    nb::device::cpu> a,
+                        const std::string& dtype) -> nb::object {
+        const std::int64_t* p = a.data();
+        const std::size_t r = a.shape(0), c = a.shape(1);
+        if (auto wide = wide_mat_from_i64(dtype, p, r, c)) return *wide;
+        std::vector<double> d(p, p + r * c);
+        return mat_ctor_for(dtype)(d.data(), r, c);
+    }, nb::arg("a").noconvert(), "dtype"_a);
+
     m.def("convert", [refuse_nan](nb::ndarray<const double, nb::ndim<1>, nb::c_contig,
                                               nb::device::cpu> a,
                                   const std::string& dtype) {

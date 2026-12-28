@@ -449,6 +449,23 @@ class TestComplexInputIsRefused:
         with pytest.raises(TypeError):
             mtl5.Posit16Array(np.array([1.0])) + (1 + 1j)
 
+    @pytest.mark.parametrize(
+        "values",
+        [[1, 2.5, 3 + 0j], [1.0, None, 2j], [1.0, pd.NA, np.complex64(1)], [2j]],
+        ids=["int-float-complex", "none", "pd-na", "only-complex"],
+    )
+    def test_every_mix_with_a_complex_is_refused(self, values):
+        """The check runs pandas' infer_dtype first and the Python loop only for
+        the kinds it cannot rule out (#312); every mix still finds the complex."""
+        with pytest.raises(TypeError, match="complex"):
+            mtl5.Posit16Array(np.array(values, dtype=object))
+
+    def test_object_arrays_of_reals_still_convert(self):
+        a = mtl5.Posit16Array(np.array([1, 2.5, None, pd.NA, np.nan], dtype=object))
+        got = a.astype(float)
+        np.testing.assert_array_equal(got[:2], [1.0, 2.5])
+        assert np.isnan(got[2:]).all()
+
     def test_a_complex_nan_is_refused_too(self):
         """pandas counts complex(1, nan) as missing; it is still complex, and
         refused on every path as scalar assignment refuses it."""
