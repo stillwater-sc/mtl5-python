@@ -466,7 +466,11 @@ class TestSpy:
             "except ValueError as e:\n"
             "    print('refused:', e)\n"
         )
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        # From tmp_path: at the repository root `python -c` imports the source
+        # mtl5/, which has no compiled _core (a non-editable install).
+        r = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path
+        )
         assert r.returncode == 0, (r.returncode, r.stderr)
         where = "(1, 0)" if form == "sparse" else "(0, 0)"
         assert f"refused: {fn}: A has a non-finite entry at {where}" in r.stdout, r.stdout

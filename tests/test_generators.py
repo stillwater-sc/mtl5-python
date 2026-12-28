@@ -862,7 +862,7 @@ class TestSizeOverflow:
             "g.poisson2d(2**32, 2**32)",
         ],
     )
-    def test_a_size_that_overflows_is_refused(self, call):
+    def test_a_size_that_overflows_is_refused(self, call, tmp_path):
         code = (
             "import mtl5\n"
             "g = mtl5.generators\n"
@@ -871,7 +871,11 @@ class TestSizeOverflow:
             "except ValueError as e:\n"
             "    print('refused:', e)\n"
         )
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        # From tmp_path: at the repository root `python -c` imports the source
+        # mtl5/, which has no compiled _core (a non-editable install).
+        r = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path
+        )
         assert r.returncode == 0, (r.returncode, r.stderr[-500:])
         assert "refused:" in r.stdout and "too large" in r.stdout, r.stdout
 
