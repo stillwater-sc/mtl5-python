@@ -58,7 +58,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -355,16 +354,32 @@ void register_wide_range_generators(nb::module_& m) {
             // pow in posit64 rounded the exponent and then the power (#319):
             // both in qd_cascade, rounded to posit64 once.
             auto e = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
-            const qd_cascade qb(base);
+            // qd_cascade's pow is NaN for a negative base, where posit64's pow
+            // gave the signed power at an integer exponent, as double's does:
+            // the power of |base| takes the sign of (-1)**e, and a fractional
+            // exponent of a negative base stays NaR (CodeRabbit review, #322).
+            const qd_cascade qb(std::fabs(base));
             mtl::vec::dense_vector<T> v(e.size());
             const posit64 minpos = std::numeric_limits<posit64>::min();
+            const posit64 nar = posit64_nearest(qd_cascade(std::nan("")));
             for (std::size_t i = 0; i < e.size(); ++i) {
+                bool negate = false;
+                if (base < 0.0) {
+                    const double whole = std::trunc(static_cast<double>(e[i]));
+                    if (e[i] != qd_cascade(whole)) {
+                        v[i] = nar;
+                        continue;
+                    }
+                    negate = std::fmod(whole, 2.0) != 0.0;
+                }
                 const qd_cascade q = pow(qb, e[i]);
                 // A power below double's range underflows to an exact zero in
                 // qd_cascade, but is not zero: posit rounding saturates it to
                 // minpos, as it does any value below 2**-248 (local CodeRabbit
                 // review). A zero base gives a true zero, kept.
-                v[i] = q == qd_cascade(0.0) && base != 0.0 ? minpos : posit64_nearest(q);
+                const posit64 p =
+                    q == qd_cascade(0.0) && base != 0.0 ? minpos : posit64_nearest(q);
+                v[i] = negate ? -p : p;
             }
             return v;
         } else {

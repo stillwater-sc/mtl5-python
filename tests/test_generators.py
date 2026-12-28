@@ -825,6 +825,18 @@ class TestWideRangeFunctions:
         assert mtl5.logspace(2, 2, 1, base=1e300, dtype="posit64").to_numpy()[0] == 2.0**248
         assert mtl5.logspace(1, 1, 1, base=0.0, dtype="posit64").to_numpy()[0] == 0.0
 
+    def test_posit64_logspace_of_a_negative_base(self):
+        """qd_cascade's pow is NaN for a negative base; posit64 logspace gave
+        the signed power at an integer exponent before #319, as float64 does,
+        and does again (CodeRabbit review, #322). A fractional exponent of a
+        negative base is NaR, float64's NaN; tiny powers keep their sign."""
+        got = mtl5.logspace(0, 3, 4, base=-2.0, dtype="posit64").to_numpy()
+        assert got.tolist() == [1.0, -2.0, 4.0, -8.0]
+        half = mtl5.logspace(0, 1, 3, base=-2.0, dtype="posit64").to_numpy()
+        assert half[0] == 1.0 and np.isnan(half[1]) and half[2] == -2.0
+        tiny = mtl5.logspace(3, 3, 1, base=-1e-300, dtype="posit64").to_numpy()
+        assert tiny[0] == -(2.0**-248)
+
     def test_posit64_arange_rounds_once(self):
         """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
         2**62 + 2**17 + 1 is just past the tie between 2**62 and 2**62 + 2**18,
