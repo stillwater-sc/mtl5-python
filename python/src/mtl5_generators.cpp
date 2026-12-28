@@ -164,38 +164,48 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
     return v;
 }
 
-/// linspace in T. For endpoints of opposite signs it is a weighted sum,
-/// start (d - i)/d + stop i/d, so stop - start is never formed: in posit64
-/// 2**241 rounds to 2**240, and linspace(-2**240, 2**240, 3) had -2**239 for
-/// its middle value (CodeRabbit on #314). The endpoints are pinned, as MTL5
-/// pins them.
+/// linspace in T by MTL5's difference form, start + i (stop - start)/d, with
+/// the endpoints pinned. For the cascades stop - start of two doubles is
+/// exact, and a constant run stays constant (a weighted sum of the endpoints
+/// halved the smallest subnormal to zero, CodeRabbit on #314).
+///
+/// posit64 tapers: at 2**240 it has fewer fraction bits than double, and
+/// 2**243 has no encoding, so the difference form in posit64 gave -2**239 for
+/// linspace(-2**240, 2**240, 3) and 0 for linspace(2**244, 2**240, 3)
+/// (CodeRabbit on #314). It is computed in qd_cascade, where stop - start is
+/// exact, and each value rounded to posit64: its limbs summed smallest first,
+/// so the last addition, of the leading limb, does the rounding.
 template <typename T>
 mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t steps,
                                         bool endpoint) {
-    mtl::vec::dense_vector<T> v(steps);
-    if (steps == 0) return v;
-    const T a(start), b(stop);
-    if (steps == 1) {
+    if constexpr (std::is_same_v<T, posit64>) {
+        const auto q = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
+        mtl::vec::dense_vector<T> v(steps);
+        for (std::size_t i = 0; i < steps; ++i) {
+            T p(q[i][3]);
+            p += T(q[i][2]);
+            p += T(q[i][1]);
+            p += T(q[i][0]);
+            v[i] = p;
+        }
+        if (steps > 0) v[0] = T(start);
+        if (endpoint && steps > 1) v[steps - 1] = T(stop);
+        return v;
+    } else {
+        mtl::vec::dense_vector<T> v(steps);
+        if (steps == 0) return v;
+        const T a(start), b(stop);
+        if (steps == 1) {
+            v[0] = a;
+            return v;
+        }
+        const std::size_t d = endpoint ? steps - 1 : steps;
+        const T step = (b - a) / T(static_cast<double>(d));
+        for (std::size_t i = 0; i < steps; ++i) v[i] = a + T(static_cast<double>(i)) * step;
         v[0] = a;
+        if (endpoint) v[steps - 1] = b;
         return v;
     }
-    const std::size_t d = endpoint ? steps - 1 : steps;
-    const T dt(static_cast<double>(d));
-    if ((start < 0.0) == (stop < 0.0)) {
-        // Same sign: stop - start is no larger than either endpoint, so it
-        // cannot overflow, and the difference form keeps a constant run
-        // constant. The weighted form halved a subnormal endpoint to zero:
-        // linspace(s, s, 3, dtype="dd_cascade") had a zero middle value for
-        // the smallest subnormal s (CodeRabbit on #314).
-        const T step = (b - a) / dt;
-        for (std::size_t i = 0; i < steps; ++i) v[i] = a + T(static_cast<double>(i)) * step;
-    } else {
-        for (std::size_t i = 0; i < steps; ++i)
-            v[i] = a * (T(static_cast<double>(d - i)) / dt) + b * (T(static_cast<double>(i)) / dt);
-    }
-    v[0] = a;
-    if (endpoint) v[steps - 1] = b;
-    return v;
 }
 
 /// arange, linspace, logspace and geomspace evaluated in T, for dtype= of a

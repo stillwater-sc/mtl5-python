@@ -689,13 +689,22 @@ class TestWideRangeFunctions:
         assert abs(got - Fraction(1, 3)) <= Fraction(1, 3) * Fraction(1, 2**59)
 
     def test_posit64_extremes(self):
-        """posit64 saturates at 2**248. geomspace's ratio 2**400 is not a
-        posit64, and linspace's stop - start = 2**241 rounds to 2**240: the
-        middle values were 2**-76 and -2**239 (CodeRabbit on #314)."""
+        """posit64 saturates at 2**248 and tapers toward it. geomspace's ratio
+        2**400 is not a posit64, and linspace's stop - start = 2**241 rounds to
+        2**240: the middle values were 2**-76 and -2**239 (CodeRabbit on
+        #314). linspace is computed in qd_cascade and rounded to posit64."""
         g3 = mtl5.geomspace(2.0**-200, 2.0**200, 3, dtype="posit64").to_numpy()
         np.testing.assert_allclose(g3, [2.0**-200, 1.0, 2.0**200], rtol=1e-15)
         l3 = mtl5.linspace(-(2.0**240), 2.0**240, 3, dtype="posit64").to_numpy()
         np.testing.assert_array_equal(l3, [-(2.0**240), 0.0, 2.0**240])
+        # Here posit64 holds only 2**240, 2**242 and 2**244, so the middle
+        # value is posit64's rounding of the exact midpoint 2**243 + 2**239
+        # (a double): 2**244, as posit rounding goes by the encoding. The
+        # difference form in posit64 gave 0 (CodeRabbit on #314).
+        mid = mtl5.linspace(2.0**244, 2.0**240, 3, dtype="posit64").to_numpy()[1]
+        exact = (2.0**244 + 2.0**240) / 2
+        assert mid == mtl5.convert(np.array([exact]), "posit64").to_numpy()[0]
+        assert 2.0**240 <= mid <= 2.0**244
         np.testing.assert_allclose(
             mtl5.logspace(-60, 60, 3, base=2.0, dtype="posit64").to_numpy(),
             [2.0**-60, 1.0, 2.0**60],
