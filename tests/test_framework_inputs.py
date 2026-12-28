@@ -26,14 +26,19 @@ def framework(request):
         def strided(a):
             return torch.from_numpy(np.ascontiguousarray(a))[::2]
 
-        return make, strided
+        yield make, strided
+        return
     jnp = pytest.importorskip("jax.numpy")
-    pytest.importorskip("jax").config.update("jax_enable_x64", True)
+    jax = pytest.importorskip("jax")
+    # Set for these tests only: left on, it leaked into any later JAX test.
+    was = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", True)
 
     def make_jax(a):
         return jnp.asarray(a)
 
-    return make_jax, None
+    yield make_jax, None
+    jax.config.update("jax_enable_x64", was)
 
 
 class TestDotAndNorm:
@@ -59,6 +64,14 @@ class TestDotAndNorm:
         x[-1] = 1
         t = strided(x)  # ten 32767s and a 1
         assert mtl5.dot(t, t) == float(10 * 32767**2 + 1)
+
+    def test_by_keyword(self, framework):
+        """A tensor passed by keyword takes the NumPy route too (#319: only
+        positional arguments were tested)."""
+        make, _ = framework
+        x = np.array([3, 4], np.int16)
+        assert mtl5.dot(a=make(x), b=make(x)) == 25.0
+        assert mtl5.norm(x=make(x)) == 5.0
 
     def test_floats_match_numpy(self, framework):
         make, _ = framework

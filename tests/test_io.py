@@ -438,6 +438,47 @@ class TestSpy:
         raw = height * (1 + width * channels)  # +1 filter byte per scanline
         assert path.stat().st_size == pytest.approx(raw, rel=0.02)
 
+    @pytest.mark.parametrize("fn", ["spy", "spy_magnitude", "spy_density"])
+    @pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
+    @pytest.mark.parametrize("form", ["dense", "sparse", "float32"])
+    @pytest.mark.parametrize("log_scale", [False, True])
+    def test_a_non_finite_entry_is_refused(self, tmp_path, fn, value, form, log_scale):
+        """An infinite entry made spy_magnitude's colour scale NaN, and MTL5
+        cast it to an int: a segfault (#319). Every spy function refuses inf
+        and NaN now (the user's decision). Run in a subprocess, so a crash
+        fails this test rather than the test run."""
+        if fn == "spy" and log_scale:
+            pytest.skip("spy has no log scale")
+        if form == "sparse":
+            pytest.importorskip("scipy.sparse")
+        make = {
+            "dense": "A = np.array([[{v}, 1.0], [0.0, 1.0]])",
+            "float32": "A = np.array([[{v}, 1.0], [0.0, 1.0]], np.float32)",
+            "sparse": "A = sp.csr_matrix(np.array([[1.0, 0.0], [{v}, 1.0]]))",
+        }[form].format(v=f"float('{value}')")
+        extra = ", log_scale=True" if log_scale else ""
+        code = (
+            "import numpy as np, scipy.sparse as sp, mtl5\n"
+            f"{make}\n"
+            "try:\n"
+            f"    mtl5.io.{fn}(A, {str(tmp_path / 'x.png')!r}{extra})\n"
+            "except ValueError as e:\n"
+            "    print('refused:', e)\n"
+        )
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        where = "(1, 0)" if form == "sparse" else "(0, 0)"
+        assert f"refused: {fn}: A has a non-finite entry at {where}" in r.stdout, r.stdout
+
+    def test_finite_extremes_are_drawn(self, tmp_path):
+        """The refusal is for inf and NaN only: the largest double and a
+        subnormal are drawn, on both scales."""
+        A = np.array([[np.finfo(np.float64).max, 5e-324], [0.0, -1.0]])
+        for log_scale in (False, True):
+            path = tmp_path / f"e{log_scale}.png"
+            mtl5.io.spy_magnitude(A, path, log_scale=log_scale)
+            assert png_header(path)[:2] == (2, 2)
+
 
 class TestGzip:
     """Transparent `.gz` reading is compiled in only with MTL5_WITH_ZLIB, which
@@ -590,6 +631,25 @@ class TestInputForms:
         A = np.array([[0.1, 1 / 3], [np.pi, 1e-300]])
         mtl5.io.mm_write(tmp_path / "d.mtx", A)
         np.testing.assert_array_equal(mtl5.io.mm_read_dense(tmp_path / "d.mtx").to_numpy(), A)
+
+    @pytest.mark.parametrize("dt", [np.float64, np.float32])
+    def test_non_finite_and_edge_values_round_trip(self, tmp_path, dt):
+        """inf, -inf, NaN, -0.0 and the smallest subnormal come back as written
+        (#319): the reader takes them through from_chars, which no test
+        reached."""
+        tiny = np.finfo(dt).smallest_subnormal
+        A = np.array([[np.inf, -np.inf], [np.nan, -0.0], [tiny, 1.0]], dtype=dt)
+        mtl5.io.mm_write(tmp_path / "e.mtx", A)
+        back = mtl5.io.mm_read_dense(tmp_path / "e.mtx").to_numpy().astype(dt)
+        np.testing.assert_array_equal(back, A)  # NaN equals NaN here
+        assert np.signbit(back[1, 1]) and back[2, 0] == tiny
+
+    def test_non_finite_values_round_trip_sparse(self, tmp_path):
+        sp = pytest.importorskip("scipy.sparse")
+        S = sp.csr_matrix(np.array([[np.inf, 0.0], [5e-324, np.nan]]))
+        mtl5.io.mm_write_sparse(tmp_path / "s.mtx", S)
+        back = mtl5.sparse.to_scipy(mtl5.io.mm_read(tmp_path / "s.mtx")).toarray()
+        np.testing.assert_array_equal(back, S.toarray())
 
     def test_mm_write_sparse_takes_scipy(self, tmp_path):
         sp = pytest.importorskip("scipy.sparse")

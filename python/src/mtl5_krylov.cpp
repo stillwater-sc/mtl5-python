@@ -327,7 +327,8 @@ run_solver(Solver which, const SMat<T>& A, const PCBase<T>& M,
     // residual into the denormals and divides 0 by 0, and returned x all NaN
     // although it had reached 3.5e-16 (#312). The solvers are deterministic,
     // so the solve is run again, without the callback, to the last iteration
-    // whose tested residual was finite, and that iterate is returned; info
+    // whose tested residual was finite (or an earlier one, below), and that
+    // iterate is returned; info
     // still reports the breakdown. With a non-finite b that is x0, zeros.
     bool finite = true;
     for (std::size_t i = 0; i < x.size() && finite; ++i)
@@ -337,15 +338,21 @@ run_solver(Solver which, const SMat<T>& A, const PCBase<T>& M,
         int last = -1;
         for (std::size_t k = 0; k < h.size(); ++k)
             if (std::isfinite(h[k])) last = static_cast<int>(k);
+        // x can go non-finite at an iteration whose tested residual was
+        // finite (an overflow, or a GMRES update that breaks down after the
+        // test), so the rerun to `last` rebuilds the same x. Earlier
+        // iterations are then tried, one back and then halving, so the reruns
+        // stay O(log last); zeros (x0) only when none is finite (#319).
         Vec<T> x2(A.num_rows(), T{0});
-        if (last > 0) {
-            recording_iteration<T> again(b, last, rtol, nullptr);
-            solve(x2, again);
-            for (std::size_t i = 0; i < x2.size(); ++i)
-                if (!std::isfinite(static_cast<double>(x2[i]))) {
-                    x2 = Vec<T>(A.num_rows(), T{0});
-                    break;
-                }
+        bool found = false;
+        for (int k = last, tries = 0; k > 0 && !found; k = tries++ == 0 ? k - 1 : k / 2) {
+            Vec<T> xk(A.num_rows(), T{0});
+            recording_iteration<T> again(b, k, rtol, nullptr);
+            solve(xk, again);
+            found = true;
+            for (std::size_t i = 0; i < xk.size() && found; ++i)
+                found = std::isfinite(static_cast<double>(xk[i]));
+            if (found) x2 = std::move(xk);
         }
         x = std::move(x2);
         // A non-finite x after info == 0 is no convergence: float32 cg of

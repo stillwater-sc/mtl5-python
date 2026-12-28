@@ -1303,8 +1303,22 @@ class TestInt64IntoWideTypes:
         a = np.array([2**53 + 1, 0, 2**53 + 3, 0], np.int64)[::2]
         assert self._limb_sums(mtl5.convert(a, "dd_cascade")) == [2**53 + 1, 2**53 + 3]
 
+    def test_posit64_rounds_once(self):
+        """posit64 has 44 fraction bits near 2**62, an ulp of 2**18:
+        2**62 + 2**17 + 1 is just past the tie and rounds up. Through double it
+        became the tie 2**62 + 2**17 and went to the even 2**62. The vector
+        and matrix paths had no test (#319)."""
+        n = 2**62 + 2**17 + 1
+        want = [2.0**62 + 2.0**18, -(2.0**62 + 2.0**18)]
+        v = mtl5.convert(np.array([n, -n], np.int64), "posit64")
+        assert v.dtype == "posit64" and v.to_numpy().tolist() == want
+        m = mtl5.convert(np.array([[n, -n]], np.int64), "posit64")
+        assert m.to_numpy().tolist() == [want]
+
     @pytest.mark.parametrize("dt", ["posit32", "fp16", "f32", "lns32"])
     def test_other_types_still_go_through_float64(self, dt):
+        """A pin, not a regression test: these types took float64 before #312
+        too, and still do."""
         a = np.array([2**53 + 1, -5, 3], np.int64)
         np.testing.assert_array_equal(
             mtl5.convert(a, dt).to_numpy(), mtl5.convert(a.astype(np.float64), dt).to_numpy()

@@ -229,14 +229,29 @@ class TestEntryValidation:
         assert info == 1
 
     @pytest.mark.parametrize(
-        "solver", ["bicgstab", "bicgstab_ell", "tfqmr", "idr_s", "cgs", "gmres", "bicg", "qmr"]
+        "solver",
+        [
+            "cg",
+            "minres",
+            "bicgstab",
+            "bicgstab_ell",
+            "tfqmr",
+            "idr_s",
+            "cgs",
+            "gmres",
+            "bicg",
+            "qmr",
+        ],
     )
     def test_rtol_zero_keeps_a_finite_solution(self, solver):
         """rtol=0 runs each solver past machine precision into a breakdown.
         bicgstab_ell's left x all NaN although it had reached 3.5e-16; x is
         now the last iterate whose residual was finite (#312)."""
         rng = np.random.default_rng(0)
-        A = scipy_sparse.csr_matrix(rng.standard_normal((6, 6)) + 6 * np.eye(6))
+        M = rng.standard_normal((6, 6))
+        if solver in ("cg", "minres"):  # these need a symmetric A (#319 added them)
+            M = M + M.T
+        A = scipy_sparse.csr_matrix(M + 6 * np.eye(6))
         x, info = msp.iterative_solve(A, np.ones(6), solver=solver, rtol=0.0, maxiter=200)
         assert np.isfinite(x).all(), (solver, info)
         assert np.linalg.norm(A @ x - 1) < 1e-13, (solver, info)
@@ -253,6 +268,48 @@ class TestEntryValidation:
         assert np.isfinite(x).all()
         if info == 0:
             assert x[0] == np.float32(2.0 ** (e + 2))
+
+    @pytest.mark.parametrize("solver", ["cg", "gmres"])
+    def test_an_earlier_finite_iterate_is_returned(self, solver):
+        """float32 diag(0.25, 0.5) x = [2**126, 2**119]: x overflows at the
+        last iteration although the residual tested there was finite, so the
+        rerun to that iteration rebuilt the same x, and zeros were returned
+        (#319). The iterate one step earlier is finite, and is returned."""
+        A = scipy_sparse.csr_matrix(np.diag([0.25, 0.5]).astype(np.float32))
+        b = np.array([2.0**126, 2.0**119], np.float32)
+        x, info, report = getattr(msp, solver)(A, b, full_output=True)
+        assert info == 6
+        assert np.isfinite(x).all() and (x != 0).all(), x
+        assert report.relative_residual < 0.01
+        assert report.iterations == 2  # the run that broke down
+
+    def test_the_rerun_does_not_call_the_callback(self):
+        """The breakdown rerun runs without the callback (#312): it is called
+        once per iteration of the run the caller asked for, no more (#319)."""
+        rng = np.random.default_rng(0)
+        A = scipy_sparse.csr_matrix(rng.standard_normal((6, 6)) + 6 * np.eye(6))
+        calls = []
+        x, info, report = msp.bicgstab_ell(
+            A,
+            np.ones(6),
+            rtol=0.0,
+            maxiter=200,
+            callback=lambda k, r: calls.append(k),
+            full_output=True,
+        )
+        assert info > 1 and np.isfinite(x).all()
+        # A rerun with the callback would start again from iteration 0.
+        assert calls == sorted(calls) and calls.count(0) == 1, calls
+        assert max(calls) == report.iterations
+
+    @pytest.mark.parametrize("arg", ["maxiter", "restart", "ell", "s"])
+    def test_below_int_min_is_refused(self, spd_poisson_1d, arg):
+        """Below -2**31 nanobind gave its overload dump too (#319); the value
+        gets the message _krylov gives for -1."""
+        solver = {"restart": "gmres", "ell": "bicgstab_ell", "s": "idr_s"}.get(arg, "cg")
+        least = ">= 0" if arg == "maxiter" else "at least 1"
+        with pytest.raises(ValueError, match=rf"{arg} must be {least}, got -2147483649"):
+            msp.iterative_solve(spd_poisson_1d, np.ones(30), solver=solver, **{arg: -(2**31) - 1})
 
     @pytest.mark.parametrize("arg", ["maxiter", "restart", "ell", "s"])
     def test_past_int_max_is_refused(self, spd_poisson_1d, arg):

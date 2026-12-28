@@ -9,6 +9,8 @@ since its whole job is to be a known-pathology input.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from fractions import Fraction
 
 import numpy as np
@@ -757,6 +759,113 @@ class TestWideRangeFunctions:
 
     def test_docstrings_say_which(self):
         assert "evaluated in that type" in mtl5.linspace.__doc__
+
+    @pytest.mark.parametrize(
+        ("start", "stop", "middle"),
+        [(2.0**-260, 2.0**-100, 2.0**-180), (2.0**-300, 2.0**200, 2.0**-50)],
+    )
+    def test_posit64_geomspace_endpoints_past_its_range(self, start, stop, middle):
+        """posit64's range is [2**-248, 2**248]. The endpoints were clamped to
+        it before the progression was computed, so the middle values were
+        2**-174 and 2**-24 (#319). They are computed from the exact endpoints
+        in qd_cascade now; an endpoint past the range is that end."""
+        v = mtl5.geomspace(start, stop, 3, dtype="posit64").to_numpy()
+        assert v[1] == middle
+        assert v[0] == 2.0**-248
+
+    @staticmethod
+    def _posit64_exact(v, i):
+        pytest.importorskip("universal_dtypes")
+        return posit_value(int(v.to_universal()[i : i + 1].view(np.uint64)[0]))
+
+    @pytest.mark.parametrize(
+        ("make", "want", "half_ulp"),
+        [
+            # The ratio 1e60 kept about 10 fraction bits in posit64: the middle
+            # missed 1 by 1.9e-4 (#319). Near 1 a posit64 ulp is 2**-59.
+            (lambda: mtl5.geomspace(1e-30, 1e30, 3, dtype="posit64"), "sqrt(1e-30*1e30)", 2**-60),
+            (lambda: mtl5.geomspace(3.0, 7.0, 3, dtype="posit64"), "sqrt(21)", 2**-58),
+            (lambda: mtl5.logspace(0.0, 1.0, 3, dtype="posit64"), "sqrt(10)", 2**-59),
+        ],
+    )
+    def test_posit64_geomspace_and_logspace_round_once(self, make, want, half_ulp):
+        """Each value is computed in qd_cascade and rounded to posit64 once, so
+        it is within half an ulp of the exact value (#319)."""
+        from decimal import Decimal, getcontext
+
+        getcontext().prec = 80
+        exact = {
+            "sqrt(1e-30*1e30)": (Decimal(1e-30) * Decimal(1e30)).sqrt(),
+            "sqrt(21)": Decimal(21).sqrt(),
+            "sqrt(10)": Decimal(10).sqrt(),
+        }[want]
+        got = self._posit64_exact(make(), 1)
+        err = abs(Decimal(got.numerator) / Decimal(got.denominator) - exact)
+        assert err <= Decimal(half_ulp), err
+
+    @pytest.mark.parametrize(
+        ("start", "stop", "middle"),
+        [
+            # posit64 has 49 fraction bits at 2**40, an ulp of 2**-9: the
+            # midpoints are exact ties, and go to the even encoding.
+            (2.0**40, 2.0**40 + 2.0**-9, 2.0**40),
+            (2.0**40 + 2.0**-9, 2.0**40 + 2.0**-8, 2.0**40 + 2.0**-8),
+            (-(2.0**40), -(2.0**40 + 2.0**-9), -(2.0**40)),
+        ],
+    )
+    def test_posit64_ties_go_to_even(self, start, stop, middle):
+        """posit64_nearest's tie branch, which no test reached (#319)."""
+        assert mtl5.linspace(start, stop, 3, dtype="posit64").to_numpy()[1] == middle
+
+    def test_posit64_arange_rounds_once(self):
+        """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
+        2**62 + 2**17 + 1 is just past the tie between 2**62 and 2**62 + 2**18,
+        so it rounds up; through double it became the tie, 2**62 + 2**17, and
+        went to the even 2**62 (#319: this path had no test)."""
+        v = mtl5.arange(2**62 + 2**17 + 1, 2**62 + 2**17 + 2, dtype="posit64").to_numpy()
+        assert v.tolist() == [2.0**62 + 2.0**18]
+
+    def test_wide_arange_counts_like_mtl5(self):
+        """The count is MTL5's closed form now, not the size of a float64
+        vector built for it (#319)."""
+        for args in [(0, 10, 3), (10, 0, -3), (0, 0, 1), (5, 0, 1), (-(2**63), 2**63 - 1, 2**62)]:
+            assert len(mtl5.arange(*args, dtype="qd_cascade").to_numpy()) == len(
+                mtl5.arange(*args).to_numpy()
+            ), args
+
+
+class TestSizeOverflow:
+    """dense2D allocates rows * cols with no overflow check: ones(2**32, 2**32)
+    wrapped to a zero-size block, and the fill wrote past it, a segfault
+    (#319). Each generator checks the size first."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "g.ones(2**32, 2**32)",
+            "g.ones(2**33, 2**31)",
+            "g.hilbert(2**32)",
+            "g.hilbert(2**31, dtype='qd_cascade')",
+            "g.clement(2**32)",
+            "g.kahan(2**32)",
+            "g.randorth(2**32)",
+            "g.randsvd(2**32, 2**32, 10.0)",
+            "g.laplacian_2d(2**32, 2**32)",
+            "g.poisson2d(2**32, 2**32)",
+        ],
+    )
+    def test_a_size_that_overflows_is_refused(self, call):
+        code = (
+            "import mtl5\n"
+            "g = mtl5.generators\n"
+            "try:\n"
+            f"    {call}\n"
+            "except ValueError as e:\n"
+            "    print('refused:', e)\n"
+        )
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        assert r.returncode == 0, (r.returncode, r.stderr[-500:])
+        assert "refused:" in r.stdout and "too large" in r.stdout, r.stdout
 
 
 class TestEntriesAgainstDefinitions:

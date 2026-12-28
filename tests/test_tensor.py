@@ -406,6 +406,27 @@ class TestMetric:
         twice = mtt.raise_index(once, g).to_numpy()
         np.testing.assert_allclose(twice, v)
 
+    def test_raising_contracts_the_inverse_metric_on_its_own_index(self):
+        """With Euclidean and Minkowski metrics (their own inverses, diagonal)
+        raise could not be told from lower, nor raise_first from raise_second
+        (#319). A symmetric metric that is not diagonal tells them apart."""
+        g_inv = np.array([[2.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 4.0]])
+        G = mtt.asarray(g_inv)
+        v = np.array([1.0, 2.0, 3.0])
+        t = np.arange(1.0, 10.0).reshape(3, 3)
+        np.testing.assert_allclose(mtt.raise_index(mtt.asarray(v), G).to_numpy(), g_inv @ v)
+        np.testing.assert_allclose(mtt.raise_first(mtt.asarray(t), G).to_numpy(), g_inv @ t)
+        np.testing.assert_allclose(mtt.raise_second(mtt.asarray(t), G).to_numpy(), t @ g_inv)
+        assert not np.allclose(g_inv @ t, t @ g_inv)
+
+    def test_a_big_endian_array_is_converted(self):
+        """'>f8' is float64 by name but matched no binding: nanobind's
+        overload dump (#319). It is converted to native order, as mtl5.io
+        does (#299)."""
+        a = np.arange(9.0).reshape(3, 3)
+        np.testing.assert_array_equal(mtt.asarray(a.astype(">f8")).to_numpy(), a)
+        assert mtt.asarray(a.astype(">f4")).to_numpy().dtype == np.float32
+
     def test_rank2_index_operations(self):
         g = mtt.minkowski_metric()
         t = np.arange(16.0).reshape(4, 4)
