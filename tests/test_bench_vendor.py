@@ -937,3 +937,17 @@ class TestOneMachine:
         hit = analyze._one_machine("i7", ["a", "b"], ["", ""], ["F", "G"], ["F", "G"],
                                    extra=["i7", "m2"])  # fmt: skip
         assert hit == [True, False]
+
+
+def test_sweep_gap_reads_the_libraries_a_tree_has(tmp_path):
+    """Its default list names five backends; a tree with fewer is compared,
+    not refused as rate_vs_size refuses an explicit typo (CodeRabbit)."""
+    root = tmp_path / "data"
+    shutil.copytree(SAMPLE, root)
+    for f in root.rglob("*_sweep_mkl.csv*"):
+        f.unlink()
+    con, _ = bench.ingest(root, time_from_git=False)
+    have = set(analyze.rate_vs_size(con, tiers=BOTH)["backend"])
+    assert "mkl" not in have and {"native", "blis"} <= have
+    s = analyze.sweep_gap(con, tiers=BOTH)
+    assert not s.empty and set(s["reference"]) <= have

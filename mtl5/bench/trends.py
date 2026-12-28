@@ -224,9 +224,14 @@ def points(df):
     first = d.groupby(["entry_id", "_point"], sort=True).head(1).set_index(["entry_id", "_point"])
     first = first.loc[pd.MultiIndex.from_frame(pts[["entry_id", "_point"]])]
     t_min = d.groupby(["entry_id", "_point"], sort=True)["run_timestamp"].min()
-    out = pts.merge(nz[["entry_id", "series_key", "s", "dof"]], on=["entry_id", "series_key"])
-    # The merge keeps pts' order; the breaks compare each point's first run
-    # with the previous point's, within an entry.
+    # Looked up by key, row for row with pts: an inner merge keeps the left
+    # order only from pandas 2.2, and the bench extra allows 2.0 (CodeRabbit).
+    key = pd.MultiIndex.from_frame(pts[["entry_id", "series_key"]])
+    out = nz.set_index(["entry_id", "series_key"])[["s", "dof"]].reindex(key)
+    out["n"] = pts["n"].to_numpy()
+    out["mean"] = pts["mean"].to_numpy()
+    # The breaks compare each point's first run with the previous point's,
+    # within an entry.
     entry = pts["entry_id"].to_numpy()
     seg = pts["_segment"].to_numpy()
     starts = np.r_[False, (entry[1:] == entry[:-1]) & (seg[1:] != seg[:-1])]

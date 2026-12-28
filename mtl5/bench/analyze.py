@@ -651,6 +651,7 @@ def rate_vs_size(
     backends: Sequence[str] | None = None,
     metric: str = "gflops",
     tiers: Sequence[str] = ("complete",),
+    _strict: bool = True,
 ):
     """A rate (GFLOP/s by default) against problem size, per operation and backend.
 
@@ -691,7 +692,7 @@ def rate_vs_size(
         ).df()
         if machine is not None:
             raw = raw[raw["run_id"].isin(_machine_runs(con, machine, tiers, schema=None))]
-        if ops is not None or bks is not None:
+        if _strict and (ops is not None or bks is not None):
             # A typo matched nothing and gave an empty frame, as if the
             # machine had never run it (#311).
             known = con.execute(
@@ -1154,7 +1155,9 @@ def sweep_gap(
     import pandas as pd
 
     backends = list(dict.fromkeys([*mtl5, *references]))
-    rates = rate_vs_size(db, None, backends=backends, tiers=tiers)
+    # The defaults name every library a tree may hold: one it does not is
+    # no error here, as it is for an explicit rate_vs_size filter (#311).
+    rates = rate_vs_size(db, None, backends=backends, tiers=tiers, _strict=False)
     cols = list(dict.fromkeys(["machine", "machine_fingerprint", "threads", "operation", "size",
                                "mtl5", "reference", "pct", "best", "mtl5_gflops",
                                "reference_gflops", *PROVENANCE_COLUMNS]))  # fmt: skip

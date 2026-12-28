@@ -699,3 +699,18 @@ def test_trends_take_milliseconds_per_thousand_points():
         t0 = time.perf_counter()
         f(df)
         assert time.perf_counter() - t0 < 2.0, f.__name__
+
+
+def test_interleaved_series_keep_their_own_values():
+    """Keys A, B, A on one entry: each point's value and interval are its own
+    series' (an inner merge's order, which points read by position, is the
+    left frame's only from pandas 2.2; CodeRabbit on #311)."""
+    df = synth(commits=6, reps=3, keys=lambda c: "B" if c in (2, 3) else "A", noise=0.01)
+    df.loc[df["series_key"] == "B", "value"] *= 5
+    p = trends.points(df)
+    nz = trends.noise(df).set_index("series_key")
+    for r in p.itertuples():
+        runs = df[df["git_commit"] == r.git_commit]["value"]
+        assert r.value == pytest.approx(math.exp(np.log(runs).mean()))
+        half = trends.t975(int(nz.loc[r.series_key, "dof"])) * nz.loc[r.series_key, "s"]
+        assert r.ci_hi == pytest.approx(r.value * math.exp(half / math.sqrt(3)))
