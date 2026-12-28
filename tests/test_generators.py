@@ -707,6 +707,13 @@ class TestWideRangeFunctions:
         assert 2.0**240 <= mid <= 2.0**244
         # The midpoint 2**32 + 2**-20 + 3 * 2**-23 is just past a posit64 tie;
         # rounding its leading limb first gave 2**32 (CodeRabbit on #314).
+        # A midpoint past maxpos (2**248) saturates to it, and one below
+        # minpos to minpos; the limbs saturated one by one and cancelled to
+        # about 2**-240 (CodeRabbit on #314).
+        top = mtl5.linspace(2.0**400, 3 * 2.0**346, 3, dtype="posit64").to_numpy()
+        assert top[1] == 2.0**248
+        low = mtl5.linspace(-(2.0**-400), -3 * 2.0**-346, 3, dtype="posit64").to_numpy()
+        assert low[1] == -(2.0**-248)
         pytest.importorskip("universal_dtypes")
         mid = mtl5.linspace(2.0**33, 11 * 2.0**-22, 3, dtype="posit64").to_universal()
         bits = int(mid[1:2].view(np.uint64)[0])

@@ -205,6 +205,14 @@ posit64 posit64_nearest(const qd_cascade& value) {
     if (value == qd_cascade(0.0)) return posit64(0.0);
     const bool negative = value < qd_cascade(0.0);
     const qd_cascade v = negative ? -value : value;
+    // Past maxpos or below minpos the answer is that end: posit rounding
+    // saturates. The limbs would saturate one by one and cancel:
+    // linspace(2**400, 3 * 2**346, 3, dtype="posit64") had about 2**-240 in
+    // the middle for maxpos (CodeRabbit on #314).
+    const posit64 maxpos = std::numeric_limits<posit64>::max();
+    const posit64 minpos = std::numeric_limits<posit64>::min();
+    if (v >= posit64_as_qd(maxpos)) return negative ? -maxpos : maxpos;
+    if (v <= posit64_as_qd(minpos)) return negative ? -minpos : minpos;
     // The candidate: the limbs summed in posit64, smallest first, within an
     // encoding or so of the answer. posit64(double(v)) is not: near 1
     // posit64 has up to 59 fraction bits, more than double's 53, so double(v)
