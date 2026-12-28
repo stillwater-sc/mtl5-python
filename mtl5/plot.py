@@ -326,8 +326,9 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
         m, shift = np.abs(a.astype(np.float64)), 0.0
     with np.errstate(divide="ignore"):
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m) + shift))
-    cmap = plt.get_cmap("Blues").copy()
-    cmap.set_bad(SURFACE)
+    # A copy with the bad colour set: Colormap.set_bad, which changes the
+    # colormap in place, is pending deprecation (#313).
+    cmap = plt.get_cmap("Blues").with_extremes(bad=SURFACE)
     ax = _axes(ax)  # after the data, which can raise (#298)
     image = ax.matshow(logm, cmap=cmap)
     ax.set_xticks([])

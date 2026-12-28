@@ -15,6 +15,13 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from mtl5 import plot as mp  # noqa: E402
 
+# A deprecation in matplotlib fails these tests while the old call still
+# works: Colormap.set_bad's pending deprecation only warned (#313).
+pytestmark = [
+    pytest.mark.filterwarnings("error::PendingDeprecationWarning"),
+    pytest.mark.filterwarnings("error::matplotlib.MatplotlibDeprecationWarning"),
+]
+
 g = mtl5.generators
 
 
@@ -209,10 +216,21 @@ def test_magnitudes_of_complex_entries_whose_modulus_overflows():
 def _forms(A):
     ro = np.array(A)
     ro.flags.writeable = False
-    return {"F": np.asfortranarray(A), "T": np.ascontiguousarray(A.T).T, "read-only": ro}
+    # Every other row and column of a larger array: neither C- nor
+    # F-contiguous ("T" is F-contiguous, like "F"; #313).
+    big = np.zeros((2 * A.shape[0], 2 * A.shape[1]), dtype=A.dtype)
+    big[::2, ::2] = A
+    strided = big[::2, ::2]
+    assert not strided.flags.c_contiguous and not strided.flags.f_contiguous
+    return {
+        "F": np.asfortranarray(A),
+        "T": np.ascontiguousarray(A.T).T,
+        "read-only": ro,
+        "strided": strided,
+    }
 
 
-@pytest.mark.parametrize("form", ["F", "T", "read-only"])
+@pytest.mark.parametrize("form", ["F", "T", "read-only", "strided"])
 def test_spectrum_and_singular_values_take_any_layout(form):
     """mtl5.matrix() needs a C-contiguous, writable array (#298)."""
     S = np.array([[2.0, 1.0], [1.0, -1.0]])
@@ -311,3 +329,27 @@ def test_spectrum_of_an_empty_matrix_draws_no_legend(recwarn):
     ax = mp.plot_spectrum(np.zeros((0, 0)))
     assert ax.get_legend() is None
     assert not [w for w in recwarn if "legend" in str(w.message)]
+
+
+def test_plot_magnitudes_does_not_call_the_deprecated_set_bad(monkeypatch):
+    """Colormap.set_bad is pending deprecation on recent matplotlib; the one
+    here may not warn yet, so it is made to, for a call from mtl5.plot
+    itself (matplotlib's own with_extremes still calls it here; #313)."""
+    import sys
+    import warnings
+    from pathlib import Path
+
+    from matplotlib.colors import Colormap
+
+    real = Colormap.set_bad
+
+    def set_bad(self, *args, **kwargs):
+        caller = Path(sys._getframe(1).f_code.co_filename)
+        if caller == Path(mp.__file__):
+            warnings.warn("Colormap.set_bad is pending deprecation", PendingDeprecationWarning, 2)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Colormap, "set_bad", set_bad)
+    ax = mp.plot_magnitudes(np.array([[0.0, 2.0], [3.0, 0.0]]))
+    cmap = ax.images[0].get_cmap()
+    assert matplotlib.colors.to_hex(cmap.get_bad()) == matplotlib.colors.to_hex(mp.SURFACE)
