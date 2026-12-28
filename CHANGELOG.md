@@ -2832,6 +2832,23 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.29 (2026-12-28)
+
+### Bug Fixes
+
+- **notebooks**: Platform bands for the solver-dependent figures
+  ([#316](https://github.com/stillwater-sc/mtl5-python/pull/316),
+  [`3600a57`](https://github.com/stillwater-sc/mtl5-python/commit/3600a57738187eec9a4b2225cce60f65b6c16ed2))
+
+- **notebooks**: Rounding-error figures asserted as bounds, not bands
+  ([#316](https://github.com/stillwater-sc/mtl5-python/pull/316),
+  [`3600a57`](https://github.com/stillwater-sc/mtl5-python/commit/3600a57738187eec9a4b2225cce60f65b6c16ed2))
+
+- **notebooks, plot**: Hilbert's exact inverse, figures asserted and corrected, set_bad, plot-path
+  tests ([#316](https://github.com/stillwater-sc/mtl5-python/pull/316),
+  [`3600a57`](https://github.com/stillwater-sc/mtl5-python/commit/3600a57738187eec9a4b2225cce60f65b6c16ed2))
+
+
 ## v5.28.28 (2026-12-28)
 
 ### Bug Fixes
