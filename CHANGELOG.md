@@ -15,6 +15,49 @@ against, and semantic-release manages only the **patch** component.
 
 ### Changed
 
+- **`mtl5.bench` refuses a machine name that matches more than one machine**
+  (#315, from the QA sweep in #310; the user's decision on #311).
+  - **Matching:** a name is a label, a machine directory or a fingerprint.
+    The runs it matches must be one physical machine. The directory named
+    counts as one machine across a hardware change.
+  - **Otherwise:** `capability`, `roofline`, `thread_scaling`, `trend`,
+    `rate_vs_size`, `vendor_gap` and `sweep_gap` raise `LookupError` naming
+    the machines. Before, `capability` took the directory, `thread_scaling`
+    the latest box carrying the label, and `trend` pooled both.
+  - **Tracking:**
+    - `tracking` refuses a name that covers reports from two directories.
+    - `tracking_trends` reads the report's own directory.
+    - A hardware change is named as the series break (`machine_fingerprint`).
+  - **Empty selections:** `thread_scaling(entries=)`, `roofline(areas=)` and
+    `rate_vs_size(operations=, backends=)` raise `LookupError` for values
+    that match nothing.
+  - **CLI:** a DuckDB failure prints one line and exits with status 1.
+  - **Ingest:**
+    - A legacy file's sidecar must agree with the file.
+    - A tracking report moved with its machine directory moves its
+      `machine_dir`.
+- **Exact i32/i64 `matmul` and `dot` take a fast path** (#314, from the QA
+  sweep in #310; the user's decision on #312). They run in plain int64 when
+  max|A|·max|B|·k < 2^62, and in the 128-bit sum (#301) otherwise. `matmul`
+  at N = 400 is at NumPy's speed, from about 20 times slower. An int64 dot
+  past int64 rounds once.
+- **PyTorch and JAX CPU arrays take NumPy's routes** (#314), zero-copy, with
+  NumPy's dtype checks and messages.
+  - **Before:** a float64 tensor `b` for a float32 factor was converted
+    silently.
+  - **Also:** an MTL5 matrix with an ndarray operand now works in `solve`
+    and `matmul`.
+- **Smaller behaviour changes** (#314):
+  - **Range functions:** `arange`, `linspace`, `logspace` and `geomspace`
+    with a cascade or posit64 `dtype=` compute in that type. `convert()` of
+    int64 into the cascades is exact.
+  - **Complex `det`:** a matrix with an infinite entry gives NaN, not `0j`,
+    and a 1-D array raises `TypeError`.
+  - **Krylov breakdowns:** after a breakdown, a Krylov solver returns the
+    last iterate with a finite residual, never a non-finite `x`.
+  - **Large arguments:** `maxiter`, `restart`, `ell` or `s` past 2^31 - 1
+    raises `ValueError`.
+
 - **i32/i64 `dot`, `matmul` and `norm` accumulate in a wider type** (#301,
   from the QA sweep in #284; the user's decision). `dot` and `matmul` sum
   the exact products in a 128-bit integer, and `norm` sums in double.
