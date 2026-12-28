@@ -705,6 +705,12 @@ class TestWideRangeFunctions:
         exact = (2.0**244 + 2.0**240) / 2
         assert mid == mtl5.convert(np.array([exact]), "posit64").to_numpy()[0]
         assert 2.0**240 <= mid <= 2.0**244
+        # The midpoint 2**32 + 2**-20 + 3 * 2**-23 is just past a posit64 tie;
+        # rounding its leading limb first gave 2**32 (CodeRabbit on #314).
+        pytest.importorskip("universal_dtypes")
+        mid = mtl5.linspace(2.0**33, 11 * 2.0**-22, 3, dtype="posit64").to_universal()
+        bits = int(mid[1:2].view(np.uint64)[0])
+        assert posit_value(bits) == Fraction(2**32) + Fraction(1, 2**19)
         np.testing.assert_allclose(
             mtl5.logspace(-60, 60, 3, base=2.0, dtype="posit64").to_numpy(),
             [2.0**-60, 1.0, 2.0**60],

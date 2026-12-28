@@ -164,6 +164,74 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
     return v;
 }
 
+/// A posit64 as an exact qd_cascade: d1 = double(p) rounds near 1, where
+/// posit64 has up to 59 fraction bits, but p - d1 then has a few bits only,
+/// well inside posit64's precision at its magnitude, so it and its double
+/// are exact.
+qd_cascade posit64_as_qd(const posit64& p) {
+    const double d1 = static_cast<double>(p);
+    const double d2 = static_cast<double>(p - posit64(d1));
+    return qd_cascade(d1) + qd_cascade(d2);
+}
+
+/// The rounding boundary between neighbours lo < hi (both positive): the
+/// value of the encoding one bit longer between them, as posit rounding goes
+/// by the encoding. When that bit is a fraction bit it is their arithmetic
+/// mean. When it is an exponent or regime bit, which is when lo and hi are
+/// powers of two 4 or 16 apart (2**240 and 2**242, 2**244 and 2**248), it is
+/// their geometric mean: Universal rounds 2**243 + 2**239 to 2**244.
+qd_cascade posit64_midpoint(const posit64& lo, const posit64& hi) {
+    const qd_cascade a = posit64_as_qd(lo), b = posit64_as_qd(hi);
+    auto pow2 = [](const qd_cascade& x) {
+        int e = 0;
+        return x[1] == 0.0 && std::frexp(x[0], &e) == 0.5;
+    };
+    if (pow2(a) && pow2(b)) {
+        const double r = b[0] / a[0];
+        if (r == 4.0) return qd_cascade(a[0] * 2.0);
+        if (r == 16.0) return qd_cascade(a[0] * 4.0);
+    }
+    return (a + b) * qd_cascade(0.5);
+}
+
+/// v rounded to posit64 once, as posit rounding is: by the encoding (see
+/// posit64_midpoint), ties to the even one, never to zero or past maxpos.
+/// Rounding the leading
+/// limb first and adding the rest lost the tail: the midpoint of
+/// linspace(2**33, 11 * 2**-22, 3) became 2**32 for 2**32 + 2**-19
+/// (CodeRabbit on #314). From a candidate near the answer, each step
+/// compares v with the exact midpoint of two neighbours in qd_cascade.
+posit64 posit64_nearest(const qd_cascade& value) {
+    if (value == qd_cascade(0.0)) return posit64(0.0);
+    const bool negative = value < qd_cascade(0.0);
+    const qd_cascade v = negative ? -value : value;
+    // The candidate: the limbs summed in posit64, smallest first, within an
+    // encoding or so of the answer. posit64(double(v)) is not: near 1
+    // posit64 has up to 59 fraction bits, more than double's 53, so double(v)
+    // can be ten encodings away.
+    posit64 c(v[3]);
+    c += posit64(v[2]);
+    c += posit64(v[1]);
+    c += posit64(v[0]);
+    for (int k = 0; k < 4; ++k) {  // up
+        posit64 n = c;
+        ++n;
+        if (n.isnar()) break;  // c is maxpos
+        const qd_cascade mid = posit64_midpoint(c, n);
+        if (v > mid || (v == mid && c.bits().test(0))) c = n;
+        else break;
+    }
+    for (int k = 0; k < 4; ++k) {  // down
+        posit64 n = c;
+        --n;
+        if (n.iszero()) break;  // c is minpos
+        const qd_cascade mid = posit64_midpoint(n, c);
+        if (v < mid || (v == mid && c.bits().test(0))) c = n;
+        else break;
+    }
+    return negative ? -c : c;
+}
+
 /// linspace in T by MTL5's difference form, start + i (stop - start)/d, with
 /// the endpoints pinned. For the cascades stop - start of two doubles is
 /// exact, and a constant run stays constant (a weighted sum of the endpoints
@@ -173,21 +241,14 @@ mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t 
 /// 2**243 has no encoding, so the difference form in posit64 gave -2**239 for
 /// linspace(-2**240, 2**240, 3) and 0 for linspace(2**244, 2**240, 3)
 /// (CodeRabbit on #314). It is computed in qd_cascade, where stop - start is
-/// exact, and each value rounded to posit64: its limbs summed smallest first,
-/// so the last addition, of the leading limb, does the rounding.
+/// exact, and each value rounded to posit64 once (posit64_nearest).
 template <typename T>
 mtl::vec::dense_vector<T> wide_linspace(double start, double stop, std::size_t steps,
                                         bool endpoint) {
     if constexpr (std::is_same_v<T, posit64>) {
         const auto q = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
         mtl::vec::dense_vector<T> v(steps);
-        for (std::size_t i = 0; i < steps; ++i) {
-            T p(q[i][3]);
-            p += T(q[i][2]);
-            p += T(q[i][1]);
-            p += T(q[i][0]);
-            v[i] = p;
-        }
+        for (std::size_t i = 0; i < steps; ++i) v[i] = posit64_nearest(q[i]);
         if (steps > 0) v[0] = T(start);
         if (endpoint && steps > 1) v[steps - 1] = T(stop);
         return v;
