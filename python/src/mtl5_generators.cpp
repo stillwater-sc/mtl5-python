@@ -365,12 +365,22 @@ void register_wide_range_generators(nb::module_& m) {
             for (std::size_t i = 0; i < e.size(); ++i) {
                 bool negate = false;
                 if (base < 0.0) {
-                    const double whole = std::trunc(static_cast<double>(e[i]));
-                    if (e[i] != qd_cascade(whole)) {
+                    // Integrality and parity in qd_cascade, not through one
+                    // double: 2**53 + 1 is an integer exponent whose low bit a
+                    // double drops (CodeRabbit review, #322). Each pass takes
+                    // the integer part of the leading double off the rest; an
+                    // integer is used up exactly, a fraction leaves a rest.
+                    qd_cascade rest = e[i];
+                    for (int pass = 0; pass < 8 && rest != qd_cascade(0.0); ++pass) {
+                        const double whole = std::trunc(static_cast<double>(rest));
+                        if (whole == 0.0) break;
+                        negate ^= std::fmod(whole, 2.0) != 0.0;
+                        rest -= qd_cascade(whole);
+                    }
+                    if (rest != qd_cascade(0.0)) {
                         v[i] = nar;
                         continue;
                     }
-                    negate = std::fmod(whole, 2.0) != 0.0;
                 }
                 const qd_cascade q = pow(qb, e[i]);
                 // A power below double's range underflows to an exact zero in

@@ -836,6 +836,14 @@ class TestWideRangeFunctions:
         assert half[0] == 1.0 and np.isnan(half[1]) and half[2] == -2.0
         tiny = mtl5.logspace(3, 3, 1, base=-1e-300, dtype="posit64").to_numpy()
         assert tiny[0] == -(2.0**-248)
+        # 2**53 + 1 is an integer exponent that a double rounds to even: its
+        # parity is read in qd_cascade (CodeRabbit review, #322).
+        big = mtl5.logspace(2**53, 2**53 + 4, 5, base=-1.0, dtype="posit64").to_numpy()
+        assert big.tolist() == [1.0, -1.0, 1.0, -1.0, 1.0]
+        # Half-integer steps past 2**53 stay NaR (2**53 + 2 is exact in double).
+        frac = mtl5.logspace(2**53, 2**53 + 2, 5, base=-1.0, dtype="posit64").to_numpy()
+        assert frac[[0, 2, 4]].tolist() == [1.0, -1.0, 1.0]
+        assert np.isnan(frac[[1, 3]]).all()
 
     def test_posit64_arange_rounds_once(self):
         """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
