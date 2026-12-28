@@ -2832,6 +2832,59 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.27 (2026-12-28)
+
+### Bug Fixes
+
+- **bindings**: No row probe of B when the inner dimension is zero
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **bindings**: Widen B in the fast integer matmul loop, not as a copy; matvec perf baseline
+  single-threaded ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **dispatch, bindings**: Wide range functions and int64 convert exact, complex det NaN, torch/JAX
+  routing, fast exact int matmul, Krylov breakdowns keep x
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **dispatch, bindings**: Wide range functions and int64 convert exact, complex det NaN, torch/JAX
+  routing, int64 dot rounds once, fast exact int matmul, Krylov breakdown keeps x
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **generators**: Posit64 linspace computed in qd_cascade
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **generators**: Posit64 rounding saturates at maxpos and minpos
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **generators**: Round qd_cascade to posit64 once, by the encoding
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **generators**: Same-sign wide linspace takes the difference form
+  ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+- **generators, krylov**: Posit64 range-safe geomspace and linspace, an overflowed x is not
+  converged ([#314](https://github.com/stillwater-sc/mtl5-python/pull/314),
+  [`5bb4b4a`](https://github.com/stillwater-sc/mtl5-python/commit/5bb4b4a1dda3a32c98bc111b4b1369e44762a66b))
+
+### Documentation
+
+- Session log and CHANGELOG for sweeps #282-#284 (#303-#307)
+  ([#308](https://github.com/stillwater-sc/mtl5-python/pull/308),
+  [`e4c5754`](https://github.com/stillwater-sc/mtl5-python/commit/e4c5754312ee006320bd77076783d986c129ba9b))
+
+- **changelog**: #299 came from sweep #282 and #300 from #283
+  ([#309](https://github.com/stillwater-sc/mtl5-python/pull/309),
+  [`32be9ef`](https://github.com/stillwater-sc/mtl5-python/commit/32be9ef60c14b191c0aae39adcb09500cc522276))
+
+
 ## v5.28.26 (2026-12-27)
 
 ### Bug Fixes
