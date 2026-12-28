@@ -817,6 +817,14 @@ class TestWideRangeFunctions:
         """posit64_nearest's tie branch, which no test reached (#319)."""
         assert mtl5.linspace(start, stop, 3, dtype="posit64").to_numpy()[1] == middle
 
+    def test_posit64_logspace_saturates_below_its_range(self):
+        """1e-300**2 underflows to an exact zero in qd_cascade; posit64 rounds
+        a value below its range to minpos, never to zero (local CodeRabbit
+        review). Above the range is maxpos, and a zero base still gives 0."""
+        assert mtl5.logspace(2, 2, 1, base=1e-300, dtype="posit64").to_numpy()[0] == 2.0**-248
+        assert mtl5.logspace(2, 2, 1, base=1e300, dtype="posit64").to_numpy()[0] == 2.0**248
+        assert mtl5.logspace(1, 1, 1, base=0.0, dtype="posit64").to_numpy()[0] == 0.0
+
     def test_posit64_arange_rounds_once(self):
         """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
         2**62 + 2**17 + 1 is just past the tie between 2**62 and 2**62 + 2**18,

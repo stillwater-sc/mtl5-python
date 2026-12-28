@@ -357,7 +357,15 @@ void register_wide_range_generators(nb::module_& m) {
             auto e = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
             const qd_cascade qb(base);
             mtl::vec::dense_vector<T> v(e.size());
-            for (std::size_t i = 0; i < e.size(); ++i) v[i] = posit64_nearest(pow(qb, e[i]));
+            const posit64 minpos = std::numeric_limits<posit64>::min();
+            for (std::size_t i = 0; i < e.size(); ++i) {
+                const qd_cascade q = pow(qb, e[i]);
+                // A power below double's range underflows to an exact zero in
+                // qd_cascade, but is not zero: posit rounding saturates it to
+                // minpos, as it does any value below 2**-248 (local CodeRabbit
+                // review). A zero base gives a true zero, kept.
+                v[i] = q == qd_cascade(0.0) && base != 0.0 ? minpos : posit64_nearest(q);
+            }
             return v;
         } else {
             auto e = wide_linspace<T>(start, stop, steps, endpoint);

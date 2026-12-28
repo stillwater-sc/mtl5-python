@@ -457,8 +457,9 @@ class TestSpy:
             "sparse": "A = sp.csr_matrix(np.array([[1.0, 0.0], [{v}, 1.0]]))",
         }[form].format(v=f"float('{value}')")
         extra = ", log_scale=True" if log_scale else ""
+        imports = "import numpy as np, mtl5" + (", scipy.sparse as sp" if form == "sparse" else "")
         code = (
-            "import numpy as np, scipy.sparse as sp, mtl5\n"
+            f"{imports}\n"
             f"{make}\n"
             "try:\n"
             f"    mtl5.io.{fn}(A, {str(tmp_path / 'x.png')!r}{extra})\n"
