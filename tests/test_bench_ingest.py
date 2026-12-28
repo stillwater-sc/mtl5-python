@@ -1432,3 +1432,26 @@ class TestInferredVersionDates:
         gemm = {"area": "blas3", "op": "gemm", "dtype": "f64"}
         assert _inferred_version(gemm, None) == 1
         assert _inferred_version(gemm, datetime(2030, 1, 1)) == 1
+
+
+def test_file_rows_are_written_in_one_statement(tmp_path):
+    """One INSERT per file row took 1.68 s for 5,000 rows, against 0.011 s as
+    one (#311). An order-of-magnitude band, by the bench test policy (#293);
+    the rows keep their order in ingest_seq, which picks a path's current row."""
+    import importlib
+    import time
+
+    ing = importlib.import_module("mtl5.bench.ingest")
+    con = bench.connect(tmp_path / "bench.duckdb")
+    rows = [
+        {"path": f"p{i % 2500:05d}.json", "content_hash": f"h{i}", "kind": "json",
+         "status": "rejected", "reasons": ["x"], "run_id": None}
+        for i in range(5000)
+    ]  # fmt: skip
+    t0 = time.perf_counter()
+    ing._write(con, rows, [], [], root=str(tmp_path), bind_root=True, generation=0)
+    assert time.perf_counter() - t0 < 0.5
+    current = dict(con.execute("SELECT path, content_hash FROM current_files").fetchall())
+    assert len(current) == 2500
+    assert current["p00000.json"] == "h2500" and current["p02499.json"] == "h4999"
+    con.close()

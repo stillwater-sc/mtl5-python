@@ -303,3 +303,101 @@ class TestStepBetween:
         broken, best = analyze._step_between(hist, cps, "e", "a2", "c2")
         assert not broken and best["after"] == "B"
         assert analyze._step_between(hist, cps, "e", "a1", "gone") is None
+
+
+def _other_box(root: Path, *, host: str | None = "other-host") -> str:
+    """A copy of the later commit's native-t1 run in box-b/, which keeps the
+    label i7-12700k, in a session between the report's two; ``host`` makes it
+    another machine (a fingerprint of its own), ``None`` the same one."""
+    src = root / "i7-12700k" / "mtl5_bench" / "20261128T014531Z"
+    dest = root / "box-b" / "mtl5_bench" / "20261120T000000Z"
+    dest.mkdir(parents=True)
+    for suffix in ("", ".sysinfo"):
+        shutil.copy(src / f"native-t1.json{suffix}", dest / f"native-t1.json{suffix}")
+    if host is not None:
+        side = dest / "native-t1.json.sysinfo"
+        side.write_text(side.read_text().replace("preflight_host=sw-21", f"preflight_host={host}"))
+    return "box-b/mtl5_bench/20261120T000000Z/native-t1.json"
+
+
+class TestOneMachinePerName:
+    """#311: trend and tracking_trends matched the label on every machine that
+    carried it, so a second box's run pooled into the series: every entry
+    became a series break and tracking_check's agreement meant nothing."""
+
+    def test_tracking_trends_reads_the_reports_directory(self, root):
+        _other_box(root)
+        con, _ = bench.ingest(root, time_from_git=False)
+        f = analyze.tracking_trends(con, "i7-12700k")
+        assert len(f) == 135
+        assert not f["series_break"].any()
+        assert f["agrees"].notna().all()
+
+    def test_trend_refuses_a_label_two_machines_carry(self, root):
+        _other_box(root)
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(LookupError, match=r"'i7-12700k' names 2 machines: .*box-b"):
+            analyze.trend(con, "i7-12700k", ["blas1/dot"])
+        # The other box by its directory; the first by its fingerprint.
+        assert set(analyze.trend(con, "box-b", ["blas1/dot"])["machine_dir"]) == {"box-b"}
+        fp = con.execute(
+            "SELECT DISTINCT machine_fingerprint FROM runs WHERE machine_dir = 'i7-12700k'"
+        ).fetchone()[0]
+        assert set(analyze.trend(con, fp, ["blas1/dot"])["machine_dir"]) == {"i7-12700k"}
+
+    def test_one_box_in_two_directories_is_one_machine(self, root):
+        _other_box(root, host=None)
+        con, _ = bench.ingest(root, time_from_git=False)
+        t = analyze.trend(con, "i7-12700k", ["blas1/dot"])
+        assert set(t["machine_dir"]) == {"i7-12700k", "box-b"}
+
+    def test_tracking_refuses_a_name_of_two_report_directories(self, root):
+        # A second report, under another directory whose report labels the
+        # machine as this one's directory.
+        doc = _report(root)
+        doc["machine"] = "box-b"
+        moved = root / "i7-12700k" / "tracking" / "relabelled.json"
+        moved.write_text(json.dumps(doc))
+        other = root / "box-b" / "tracking" / "20261127T125653Z.json"
+        other.parent.mkdir(parents=True)
+        shutil.copy(root / TRACK, other)
+        con, _ = bench.ingest(root, time_from_git=False)
+        with pytest.raises(LookupError, match="names the tracking reports of 2 machine dir"):
+            analyze.tracking(con, "box-b")
+
+
+class TestMovedReport:
+    """#311: a report is its content, so one moved with its machine directory
+    kept its first machine_dir, and its runs were looked for where they no
+    longer were; ``--rebuild`` found them."""
+
+    def test_renaming_the_machine_directory_moves_the_report(self, root, tmp_path):
+        db = tmp_path / "bench.duckdb"
+        bench.ingest(root, db, time_from_git=False)[0].close()
+        (root / "i7-12700k").rename(root / "i7_12700k")
+        con, _ = bench.ingest(root, db, time_from_git=False)
+        t = analyze.tracking(con)
+        assert set(t["machine_dir"]) == {"i7_12700k"}
+        row = t.set_index("run").loc["native-t1"]
+        assert row["baseline_run_id"] is not None and row["new_run_id"] is not None
+        c = analyze.tracking_check(con).set_index("run").loc["native-t1"]
+        assert not c["missing"]
+        con.close()
+        # As a fresh ingest of the renamed tree has it.
+        fresh, _ = bench.ingest(root, time_from_git=False)
+        assert set(analyze.tracking(fresh)["machine_dir"]) == {"i7_12700k"}
+
+
+def test_a_tracking_report_reads_no_git_log(root, monkeypatch):
+    """Every other file here is in a timestamp directory: a report alone made
+    ingest read the whole git log, for a time it never uses (#311)."""
+    import importlib
+
+    ing = importlib.import_module("mtl5.bench.ingest")
+
+    def refuse(_root):
+        raise AssertionError("git log was read")
+
+    monkeypatch.setattr(ing, "_git_add_times", refuse)
+    _, report = bench.ingest(root)
+    assert next(o for o in report.outcomes if o.path == TRACK).status == "ingested"

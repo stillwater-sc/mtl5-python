@@ -366,6 +366,39 @@ def test_the_accumulator_columns(bench, capsys):
     assert by[("f64", "quire")][-2:] == ["2.0x", "2.00x"]
 
 
+def test_a_too_slow_row_has_no_ratio(bench, tmp_path, monkeypatch):
+    """run()'s ratio pass divided a too_slow row's single warm-up call by
+    the baseline: 1216.6x with no measurement behind it (#311). Its seconds
+    are made by a sleep, so the row is too_slow on any host."""
+    import time as _time
+
+    real = bench._make_call
+
+    def call(kernel, dtype, operands, accumulator=bench.DEFAULT_ACC):
+        fn = real(kernel, dtype, operands, accumulator)
+        if dtype != "posit32":
+            return fn
+
+        def slow():
+            _time.sleep(0.05)
+            return fn()
+
+        return slow
+
+    monkeypatch.setattr(bench, "_make_call", call)
+    out = tmp_path / "bench.json"
+    argv = ["--dtypes", "f64", "posit32", "--kernels", "dot", "--sizes", "16",
+            "--min-time", "0.001", "--repeat", "1", "--max-op-seconds", "0.01",
+            "--json", str(out)]  # fmt: skip
+    assert bench.main(argv) == 0
+    rows = {r["dtype"]: r for r in json.loads(out.read_text())["results"]}
+    assert rows["f64"]["status"] == "ok" and rows["f64"]["slowdown_vs_baseline"] == 1.0
+    slow = rows["posit32"]
+    assert slow["status"] == "too_slow"
+    assert slow["slowdown_vs_baseline"] is None
+    assert slow["slowdown_vs_default_accumulator"] is None
+
+
 def test_unavailable_and_too_slow_rows(bench, capsys):
     bench.print_table(
         _report(

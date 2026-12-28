@@ -826,15 +826,21 @@ class TestSessionsUnidentifiedRuns:
         self._box(root, "box-b", self.NEW, ("native-t1",), "cccccccccccc")
         con, _ = bench.ingest(root, time_from_git=False)
         with pytest.raises(LookupError, match="no 1-thread run comparable"):
-            analyze.thread_scaling(con, "i7-12700k", tiers=BOTH)
+            analyze.thread_scaling(con, "box-a", tiers=BOTH)
 
-    def test_thread_scaling_takes_its_own_directorys_run(self, tmp_path):
+    def test_thread_scaling_refuses_a_label_other_machines_carry(self, tmp_path):
+        # i7-12700k is the vendor sample's directory and box-a's and box-b's
+        # label: three machines. thread_scaling took the latest box carrying
+        # the label (box-a) where capability took the directory (#311).
         root = tmp_path / "data"
         shutil.copytree(SAMPLE, root)
         self._box(root, "box-a", self.NEW, ("native-t1", "native-t8"), "cccccccccccc")
         self._box(root, "box-b", self.NEW, ("native-t1",), "cccccccccccc")
         con, _ = bench.ingest(root, time_from_git=False)
-        df = analyze.thread_scaling(con, "i7-12700k", tiers=BOTH)
+        for kind in ("thread_scaling", "capability", "roofline"):
+            with pytest.raises(LookupError, match=r"'i7-12700k' names 3 machines"):
+                getattr(analyze, kind)(con, "i7-12700k", tiers=BOTH)
+        df = analyze.thread_scaling(con, "box-a", tiers=BOTH)
         assert set(df["machine_dir"]) == {"box-a"}
         assert set(df["threads"]) == {1, 8}
 
@@ -905,3 +911,29 @@ def test_states_without_placement(full_con):
     assert analyze._states_without_placement(full_con, ["no-such-run"]) == [
         "governor ? | turbo ? | power ? | clocks ? | gates ?"
     ]
+
+
+class TestOneMachine:
+    """_one_machine, the rule every entry point resolves a name with (#311)."""
+
+    def test_a_directory_across_a_hardware_change_is_one_machine(self):
+        hit = analyze._one_machine("box", ["x", "x"], ["box", "box"], ["F", "G"], ["F", "G"])
+        assert hit == [True, True]
+
+    def test_the_same_box_in_another_directory_is_one_machine(self):
+        hit = analyze._one_machine("box", ["box", "box"], ["box", "copy"], ["F", "F"], ["F", "F"])
+        assert hit == [True, True]
+
+    def test_a_label_that_is_another_directory_names_two(self):
+        with pytest.raises(LookupError, match="'box' names 2 machines: the machine directory"):
+            analyze._one_machine("box", ["other", "box"], ["box", "elsewhere"], ["F", "G"],
+                                 ["F", "G"])  # fmt: skip
+
+    def test_another_name_counts_too(self):
+        # sweep_gap's CPU names: a sweep outside a machine directory.
+        with pytest.raises(LookupError, match="names 2 machines"):
+            analyze._one_machine("i7", ["a", "b"], ["", ""], ["F", "G"], ["F", "G"],
+                                 extra=["i7", "i7"])  # fmt: skip
+        hit = analyze._one_machine("i7", ["a", "b"], ["", ""], ["F", "G"], ["F", "G"],
+                                   extra=["i7", "m2"])  # fmt: skip
+        assert hit == [True, False]

@@ -870,6 +870,41 @@ class TestOneMachinePerLabel:
         card = analyze.capability(con, "i7-12700k", threads=1)
         assert str(card.at[0, "run_timestamp"]).startswith("2026-12-01")
 
+    def _label_is_a_directory(self, tmp_path: Path):
+        """Box A in i7-12700k/ labelled box-b; box B (another host) in box-b/
+        labelled other: "box-b" is one machine's label and the other's
+        directory (#311)."""
+        root = _copy_fixture(tmp_path)
+        a = root.joinpath(*self.SRC)
+        b = root / "box-b" / "mtl5_bench" / "20261001T000000Z"
+        shutil.copytree(a, b)
+        self._label(a, "box-b")
+        self._label(b, "other", preflight_host="other-host")
+        con, report = ingest(root, time_from_git=False)
+        assert not [o for o in report.outcomes if o.status == "rejected"]
+        return con
+
+    @pytest.mark.parametrize("kind", ["capability", "roofline", "thread_scaling"])
+    def test_a_label_that_is_another_directory_is_refused(self, tmp_path, kind):
+        """The directory match came first, so capability read box B's older
+        run; thread_scaling took the latest box carrying the label, box A."""
+        con = self._label_is_a_directory(tmp_path)
+        kwargs = {} if kind == "thread_scaling" else {"threads": 1}
+        with pytest.raises(LookupError, match=r"'box-b' names 2 machines: the machine directory"):
+            getattr(analyze, kind)(con, "box-b", **kwargs)
+        # Each machine by a name only it has.
+        assert analyze.capability(con, "other", threads=1).at[0, "machine_dir"] == "box-b"
+        assert analyze.capability(con, "i7-12700k", threads=1).at[0, "machine_dir"] == "i7-12700k"
+
+    def test_the_other_entry_points_refuse_it_too(self, tmp_path):
+        con = self._label_is_a_directory(tmp_path)
+        for call in (
+            lambda: analyze.vendor_gap(con, "box-b", reference="native"),
+            lambda: analyze.trend(con, "box-b", ["blas1/dot"]),
+        ):
+            with pytest.raises(LookupError, match="'box-b' names 2 machines"):
+                call()
+
     def test_a_run_id_picks_the_run(self, tmp_path):
         con = self._two_boxes(tmp_path)
         rid = con.execute(
@@ -877,3 +912,101 @@ class TestOneMachinePerLabel:
         ).fetchone()[0]
         card = analyze.capability(con, "lab-box", run_id=rid)
         assert card.at[0, "run_id"] == rid
+
+
+class TestEmptySelections:
+    """#311: a typo in entries, areas, operations or backends gave an empty
+    frame, as if the machine had never run it; trend and cross_machine
+    already raised."""
+
+    def test_thread_scaling_entries(self, db):
+        with pytest.raises(LookupError, match="no result matches the entries 'blas3/gemmm'"):
+            analyze.thread_scaling(db, "i7-12700k", entries=["blas3/gemmm"])
+
+    def test_roofline_areas(self, db):
+        with pytest.raises(LookupError, match=r"areas 'blas9' are not in run .*; areas: .*blas3"):
+            analyze.roofline(db, "i7-12700k", threads=1, areas=["blas9"])
+
+    @pytest.mark.parametrize(
+        ("kwarg", "value"), [("operations", ["gemmm"]), ("backends", ["bliss"])]
+    )
+    def test_rate_vs_size(self, db, kwarg, value):
+        with pytest.raises(LookupError, match=f"{kwarg} '{value[0]}' match no bench_all"):
+            analyze.rate_vs_size(db, tiers=INCOMPLETE, **{kwarg: value})
+        # What does exist is still read.
+        assert not analyze.rate_vs_size(
+            db, tiers=INCOMPLETE, operations=["gemm"], backends=["blis"]
+        ).empty
+
+    def test_the_roofline_figure_is_not_drawn_from_nothing(self, db, capsys, monkeypatch):
+        def refuse(*_a, **_k):
+            raise AssertionError("plot.roofline was reached")
+
+        monkeypatch.setattr(plot, "roofline", refuse)
+        argv = ["figure", "roofline", "--db", db, "--machine", "i7-12700k", "--area", "blas9"]
+        assert main(argv) == 1
+        assert "areas 'blas9' are not in run" in capsys.readouterr().err
+
+
+class TestCliDatabaseErrors:
+    """#311: a DuckDB failure escaped as a traceback from every subcommand."""
+
+    @pytest.mark.parametrize("kind", ["not a database", "a directory", "a held lock"])
+    def test_one_line_and_a_failing_status(self, tmp_path, capsys, kind):
+        import duckdb
+
+        target = tmp_path / "bench.duckdb"
+        holder = None
+        if kind == "not a database":
+            target.write_text("not a database\n")
+        elif kind == "a directory":
+            target.mkdir()
+        else:
+            holder = duckdb.connect(str(target))
+        try:
+            for argv in (
+                ["table", "machines", "--db", str(target)],
+                ["ingest", str(DATA), "--db", str(target), "--no-git-time"],
+            ):
+                if kind == "a held lock":
+                    # A lock held in this process is shared; another process's
+                    # is the case, so run the CLI as one.
+                    import subprocess
+                    import sys
+
+                    r = subprocess.run(
+                        [sys.executable, "-m", "mtl5.bench", *argv],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                    )
+                    code, err = r.returncode, r.stderr
+                else:
+                    code = main(argv)
+                    err = capsys.readouterr().err
+                assert code == 1, err
+                assert err.startswith("mtl5-bench: the database "), err
+                assert "Traceback" not in err and len(err.strip().splitlines()) == 1, err
+        finally:
+            if holder is not None:
+                holder.close()
+
+
+class TestCliProblemListing:
+    def test_up_to_twenty_are_listed_and_more_are_counted(self, tmp_path, capsys):
+        root = _copy_fixture(tmp_path)
+        runs = sorted((root / RUN_DIR).glob("*.json"))
+        for i in range(21):
+            extra = root / "i7-12700k" / "notes" / f"junk{i:02d}.json"
+            extra.parent.mkdir(exist_ok=True)
+            extra.write_text("{not json")
+        assert runs
+        assert main(["ingest", str(root), "--db", str(tmp_path / "a.duckdb"), "--no-git-time"]) == 0
+        out = capsys.readouterr().out
+        assert "rejected or incomplete files; -v lists them" in out
+        assert "junk00.json" not in out
+        argv = ["ingest", str(root), "--db", str(tmp_path / "b.duckdb"), "--no-git-time", "-v"]
+        assert main(argv) == 0
+        out = capsys.readouterr().out
+        assert "rejected and incomplete files:" in out
+        assert all(f"junk{i:02d}.json" in out for i in range(21))

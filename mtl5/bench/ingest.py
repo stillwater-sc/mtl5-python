@@ -811,6 +811,7 @@ def _parse_table_run(
     git_time: datetime | None,
     exempt_listed: bool,
     git_problem: str | None = None,
+    meta: dict | None = None,
 ) -> _Run:
     """Validate and flatten one legacy-format file (a CSV or bench_blas JSON).
 
@@ -846,6 +847,7 @@ def _parse_table_run(
     if sidecar_text is not None:
         required = [k for k in si.REQUIRED_KEYS if k not in fmt.exempt]
         reasons += _sidecar_gaps(fields, required)
+        reasons += _sidecar_mismatch(fields, table, meta)
     if "pool_size" in fields and _int(fields["pool_size"]) is None:
         reasons.append(f"sidecar pool_size={fields['pool_size']!r} is not an integer")
     if fields.get("label") == "blas" and not fields.get("blas_vendor"):
@@ -960,6 +962,46 @@ def _parse_table_run(
                 }
             )
     return _Run(run_id, tier, reasons, run_row, machine_row, [], [], [], [], measurements)
+
+
+def _sidecar_mismatch(fields: dict[str, str], table: fm.ParsedTable, meta) -> list[str]:
+    """A legacy file's sidecar checked against what the file says of itself,
+    as :func:`_parse_run` checks an mtl5_bench run's (#311).
+
+    Another benchmark's sidecar, a backend that is not the sidecar's label,
+    or (for ``bench_blas.py`` JSON, from its ``meta``) another CPU, is
+    refused (``_Rejected``): the sidecar describes another run. A thread
+    count that is not the sidecar's ``pool_size`` is returned as a reason,
+    which leaves the run incomplete, as ``_parse_run`` does with
+    ``probes.threads``. Only a column with one value across the file is
+    compared: a sweep over thread counts has no one count.
+    """
+    if fields.get("benchmark") == "mtl5_bench":
+        raise _Rejected("the sidecar is an mtl5_bench run's (benchmark=mtl5_bench)")
+
+    def one(column):
+        values = {row[column] for row in table.rows} if column in table.header else set()
+        return values.pop() if len(values) == 1 else None
+
+    reasons = []
+    backend = one("backend")
+    if backend and fields.get("label") and fields["label"] != backend:
+        raise _Rejected(f"sidecar says label={fields['label']!r}, column 'backend' {backend!r}")
+    threads = one("threads")
+    meta = meta if isinstance(meta, dict) else {}
+    if meta.get("num_threads") is not None:
+        threads = str(meta["num_threads"])
+    pool = fields.get("pool_size")
+    if threads and pool and _int(pool) is not None and _int(threads) != _int(pool):
+        reasons.append(f"sidecar pool_size={pool} but the file ran {threads} thread(s)")
+    system = meta.get("system_info")
+    cpu = system.get("cpu_brand") if isinstance(system, dict) else None
+    if isinstance(cpu, str) and cpu.strip() and fields.get("cpu_brand"):
+        if cpu.strip() != fields["cpu_brand"]:
+            raise _Rejected(
+                f"sidecar says cpu_brand={fields['cpu_brand']!r}, the file {cpu.strip()!r}"
+            )
+    return reasons
 
 
 def _bench_blas_table(doc: dict) -> fm.ParsedTable:
@@ -1289,9 +1331,8 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
     file_rows: list[dict] = []
     runs: list[_Run] = []
     reports: list[_Tracking] = []
-    known_reports = {
-        rid for (rid,) in con.execute("SELECT report_id FROM tracking_reports").fetchall()
-    }
+    report_paths = dict(con.execute("SELECT report_id, path FROM tracking_reports").fetchall())
+    known_reports = set(report_paths)
 
     hash_of: dict[str, str] = {}
 
@@ -1352,8 +1393,14 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         sidecar_path = root_path / (rel + _SIDECAR)
         sidecar = sidecar_path.read_bytes() if (rel + _SIDECAR) in path_set else None
         # Without a timestamp directory, the commit that added the file is the
-        # run time, so committing it later must re-evaluate the run.
-        git_time = None if _run_timestamp(rel) is not None else git_info()[0].get(rel)
+        # run time, so committing it later must re-evaluate the run. A
+        # tracking report has no run time: reading the whole git log for one
+        # cost every ingest of a tree with reports in it (#311).
+        git_time = (
+            None
+            if _run_timestamp(rel) is not None or _is_tracking(rel, data)
+            else git_info()[0].get(rel)
+        )
         stamp = git_time.isoformat().encode() if git_time is not None else b""
         # The marker byte tells an absent sidecar from an empty one.
         content_hash = _sha256(data, b"\x00" if sidecar is None else b"\x01" + sidecar, stamp)
@@ -1398,7 +1445,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             runs.append(run)
             known_runs[run_id] = (rel, run.tier, list(run.reasons))
 
-        def legacy(fmt: fm.Format, table: fm.ParsedTable) -> None:
+        def legacy(fmt: fm.Format, table: fm.ParsedTable, meta: dict | None = None) -> None:
             finish(
                 fmt.kind,
                 lambda text: _parse_table_run(
@@ -1414,6 +1461,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
                     git_problem=None
                     if git_time is not None or _run_timestamp(rel)
                     else git_info()[1],
+                    meta=meta,
                 ),
             )
 
@@ -1490,7 +1538,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
                         FileOutcome(rel, fm.BENCH_BLAS.kind, "rejected", [str(exc)]), content_hash
                     )
                     continue
-                legacy(fm.BENCH_BLAS, table)
+                legacy(fm.BENCH_BLAS, table, doc.get("meta"))
             else:
                 record(
                     FileOutcome(rel, "json", "rejected", ["missing field 'schema'"]), content_hash
@@ -1518,6 +1566,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
             outcomes.append(o)
 
     moves = _rehome_duplicates(outcomes, known_runs, hash_of, file_rows)
+    report_moves = _rehome_reports(outcomes, report_paths)
     _write(
         con,
         file_rows,
@@ -1527,6 +1576,7 @@ def _ingest(root_path: Path, con, *, time_from_git: bool = True) -> IngestReport
         bind_root=row is None,
         generation=generation,
         moves=moves,
+        report_moves=report_moves,
     )
     return IngestReport(str(root_path), outcomes)
 
@@ -1599,6 +1649,37 @@ def _rehome_duplicates(outcomes, known_runs, hash_of, file_rows) -> dict[str, st
     return moves
 
 
+_TRACKING_MARK = re.compile(rb'"schema"\s*:\s*"' + re.escape(_TRACKING_SCHEMA.encode()) + rb'"')
+
+
+def _is_tracking(rel: str, data: bytes) -> bool:
+    """Whether a file is a tracking report, without parsing every JSON file:
+    only one that names the schema is parsed, to check it is the document's."""
+    if not rel.lower().endswith(".json") or not _TRACKING_MARK.search(data):
+        return False
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(doc, dict) and doc.get("schema") == _TRACKING_SCHEMA
+
+
+def _rehome_reports(outcomes, report_paths: dict[str, str]) -> dict[str, str]:
+    """Tracking reports whose recorded file no longer holds them, moved.
+
+    A report is its content, so one moved to another directory (a machine
+    directory renamed) kept its first path and so its first ``machine_dir``,
+    and :func:`mtl5.bench.analyze.tracking` looked for its runs where they
+    no longer were (#311). The first file now holding the report, in path
+    order, becomes its path. Returns report_id -> new path.
+    """
+    held: dict[str, list[str]] = {}
+    for o in outcomes:
+        if o.kind == "tracking" and o.status == "ingested" and o.run_id in report_paths:
+            held.setdefault(o.run_id, []).append(o.path)
+    return {rid: sorted(paths)[0] for rid, paths in held.items() if report_paths[rid] not in paths}
+
+
 def _write(
     con,
     file_rows: list[dict],
@@ -1609,6 +1690,7 @@ def _write(
     bind_root: bool,
     generation: int,
     moves: dict[str, str] | None = None,
+    report_moves: dict[str, str] | None = None,
 ) -> None:
     if not file_rows and not bind_root:
         # Nothing to write, but a report of the tree is a claim about the
@@ -1642,15 +1724,20 @@ def _write(
                     m["host"],
                 ],
             )
-        run_cols = [c for c in runs[0].run_row if c != "sysinfo"] if runs else []
-        for r in runs:
-            row = r.run_row
-            placeholders = ", ".join("?" for _ in run_cols)
+        if runs:
+            # One statement for every run, as _insert_columns does: one
+            # INSERT per row took 1.68 s for 5,000 rows, 0.011 s as one (#311).
+            run_cols = [c for c in runs[0].run_row if c != "sysinfo"]
+            types = {n: t for n, t, *_ in con.execute("DESCRIBE runs").fetchall()}
+            select = ", ".join(f"UNNEST(?::{types[c]}[])" for c in run_cols)
             con.execute(
-                f"INSERT INTO runs ({', '.join(run_cols)}, sysinfo) "
-                f"VALUES ({placeholders}, MAP(?::VARCHAR[], ?::VARCHAR[]))",
-                [row[c] for c in run_cols]
-                + [list(row["sysinfo"].keys()), list(row["sysinfo"].values())],
+                f"INSERT INTO runs ({', '.join(run_cols)}, sysinfo) SELECT {select}, "
+                "MAP(UNNEST(?::VARCHAR[][]), UNNEST(?::VARCHAR[][]))",
+                [[r.run_row[c] for r in runs] for c in run_cols]
+                + [
+                    [list(r.run_row["sysinfo"].keys()) for r in runs],
+                    [list(r.run_row["sysinfo"].values()) for r in runs],
+                ],
             )
         for run_id, path in (moves or {}).items():
             # Every field the path gave the run is part of its id (the machine
@@ -1665,19 +1752,38 @@ def _write(
         entries = {(e["entry_id"], e["definition_version"]): e for r in runs for e in r.entries}
         _insert_columns(con, "entry_definitions", list(entries.values()), ignore=True)
         _insert_columns(con, "tracking_reports", [t.report for t in reports])
+        for report_id, path in (report_moves or {}).items():
+            parts = path.split("/")
+            con.execute(
+                "UPDATE tracking_reports SET path = ?, machine_dir = ? WHERE report_id = ?",
+                [path, parts[0] if len(parts) > 1 else "", report_id],
+            )
         _insert_columns(con, "tracking_runs", [x for t in reports for x in t.runs])
         _insert_columns(con, "tracking_outside", [x for t in reports for x in t.outside])
-        for f in file_rows:
-            con.execute(
-                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, nextval('ingest_seq'), ?)",
+        if file_rows:
+            # The rows' ingest_seq, in their order: a path's latest row is its
+            # current one. Taken as one block, then inserted in one statement.
+            seqs = sorted(
+                v
+                for (v,) in con.execute(
+                    "SELECT nextval('ingest_seq') FROM range(?)", [len(file_rows)]
+                ).fetchall()
+            )
+            _insert_columns(
+                con,
+                "files",
                 [
-                    f["path"],
-                    f["content_hash"],
-                    f["kind"],
-                    f["status"],
-                    f["reasons"],
-                    f["run_id"],
-                    now,
+                    {
+                        "path": f["path"],
+                        "content_hash": f["content_hash"],
+                        "kind": f["kind"],
+                        "status": f["status"],
+                        "reasons": f["reasons"],
+                        "run_id": f["run_id"],
+                        "ingest_seq": seq,
+                        "ingested_at": now,
+                    }
+                    for f, seq in zip(file_rows, seqs)
                 ],
             )
         con.execute("COMMIT")
