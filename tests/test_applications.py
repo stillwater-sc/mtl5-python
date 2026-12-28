@@ -224,6 +224,33 @@ class TestTruss:
         assert member_color(0.0, 1e-5) == "gray"
         assert member_color(2e4, 1e-5) == "blue" and member_color(-2e4, 1e-5) == "red"
 
+    def test_the_drawn_zero_members_are_gray(self, tmp_path, monkeypatch, capsys):
+        """The plot path itself (#313): member_color alone was tested, so the
+        drawing code going back to the sign test would have passed. The
+        deformed panel's member lines are drawn first, one per member."""
+        matplotlib = pytest.importorskip("matplotlib")
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.colors import to_hex
+
+        app = load_app("truss_analysis_2d")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["truss_analysis_2d.py", "--plot"])
+        figures = []
+        monkeypatch.setattr(plt, "show", lambda *a, **k: figures.append(plt.gcf()))
+        app.main()
+        out = capsys.readouterr().out
+        zero = [int(line.split()[0]) for line in out.splitlines() if line.rstrip().endswith("Zero")]
+        assert len(zero) == 2
+        (fig,) = figures
+        deformed = fig.axes[1]
+        members = deformed.lines[:14]
+        colours = [to_hex(line.get_color()) for line in members]
+        assert all(colours[i] == to_hex("gray") for i in zero), colours
+        others = [c for i, c in enumerate(colours) if i not in zero]
+        assert set(others) == {to_hex("blue"), to_hex("red")}
+        plt.close(fig)
+
 
 # The largest RMSE each type may have, relative to f64's (see below).
 QUANTIZED_BOUNDS = {
