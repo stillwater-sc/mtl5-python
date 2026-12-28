@@ -89,6 +89,13 @@ def _cmd_figure(args: argparse.Namespace) -> int:
                 areas=args.area,
                 tiers=tiers,
             )
+            if df.empty:
+                # Nothing to draw: no passed entry with a work model (#311).
+                raise LookupError(
+                    f"no passed entry of the {args.machine!r} run has a work model "
+                    "(flops and bytes) to place on a roofline"
+                    + (f" in areas {', '.join(args.area)}" if args.area else "")
+                )
             fig = plot.roofline(df, label_entries=args.entry)
         elif args.kind == "scaling":
             df = analyze.thread_scaling(

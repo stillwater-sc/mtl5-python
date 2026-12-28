@@ -387,13 +387,14 @@ def roofline(
                 ).fetchall()
             )
             unknown = [a for a in areas if a not in have]
-            raise LookupError(
-                f"roofline: areas {', '.join(map(repr, unknown))} are not in run {rid}; "
-                f"areas: {', '.join(have) or 'none'}"
-                if unknown
-                else f"roofline: no passed entry of areas {', '.join(map(repr, areas))} in "
-                f"run {rid} has a work model (flops and bytes) to place"
-            )
+            # A typo is refused; a run with nothing to place in an area it
+            # has (no passing result, no work model) stays an empty frame, as
+            # it is without areas (CodeRabbit on #315).
+            if unknown:
+                raise LookupError(
+                    f"roofline: areas {', '.join(map(repr, unknown))} are not in run {rid}; "
+                    f"areas: {', '.join(have) or 'none'}"
+                )
         probes = _probes(con, [rid])
     for probe, col in _ROOF_PROBES.items():
         df[col] = probes.at[rid, probe] if probe in probes.columns else None

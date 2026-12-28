@@ -948,6 +948,29 @@ class TestEmptySelections:
         assert "areas 'blas9' are not in run" in capsys.readouterr().err
 
 
+def test_a_roofline_with_no_passing_result_is_an_empty_frame(tmp_path, capsys, monkeypatch):
+    """With areas too, as without: only an unknown area is refused
+    (CodeRabbit on #315); the CLI does not draw from the empty frame."""
+    root = _copy_fixture(tmp_path)
+    for path in (root / RUN_DIR).glob("native-t1.json"):
+        doc = json.loads(path.read_text())
+        for r in doc["results"]:
+            r["check"]["ok"] = False
+        path.write_text(json.dumps(doc))
+    db = tmp_path / "bench.duckdb"
+    ingest(root, db, time_from_git=False)[0].close()
+    assert analyze.roofline(str(db), "i7-12700k", threads=1).empty
+    assert analyze.roofline(str(db), "i7-12700k", threads=1, areas=["blas3"]).empty
+
+    def refuse(*_a, **_k):
+        raise AssertionError("plot.roofline was reached")
+
+    monkeypatch.setattr(plot, "roofline", refuse)
+    argv = ["figure", "roofline", "--db", str(db), "--machine", "i7-12700k", "--area", "blas3"]
+    assert main(argv) == 1
+    assert "has a work model" in capsys.readouterr().err
+
+
 class TestCliDatabaseErrors:
     """#311: a DuckDB failure escaped as a traceback from every subcommand."""
 
