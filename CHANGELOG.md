@@ -2875,6 +2875,30 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.31 (2026-12-29)
+
+### Bug Fixes
+
+- **bindings**: The Universal lu copies A under the GIL, then factors without it
+  ([#323](https://github.com/stillwater-sc/mtl5-python/pull/323),
+  [`282345d`](https://github.com/stillwater-sc/mtl5-python/commit/282345dee3df94824e17ddf9b6cfa5109ab72620))
+
+- **bindings**: The Universal lu releases the GIL while it factors
+  ([#323](https://github.com/stillwater-sc/mtl5-python/pull/323),
+  [`282345d`](https://github.com/stillwater-sc/mtl5-python/commit/282345dee3df94824e17ddf9b6cfa5109ab72620))
+
+- **properties, plot**: Refuse containers wider than float64, fixpnt growth saturation, saturating
+  formats in plots, no figure left open
+  ([#323](https://github.com/stillwater-sc/mtl5-python/pull/323),
+  [`282345d`](https://github.com/stillwater-sc/mtl5-python/commit/282345dee3df94824e17ddf9b6cfa5109ab72620))
+
+### Testing
+
+- **plot**: Find the contour set on Matplotlib 3.7 too
+  ([#323](https://github.com/stillwater-sc/mtl5-python/pull/323),
+  [`282345d`](https://github.com/stillwater-sc/mtl5-python/commit/282345dee3df94824e17ddf9b6cfa5109ab72620))
+
+
 ## v5.28.30 (2026-12-29)
 
 ### Bug Fixes
