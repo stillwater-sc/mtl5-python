@@ -9,6 +9,8 @@ since its whole job is to be a known-pathology input.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from fractions import Fraction
 
 import numpy as np
@@ -757,6 +759,166 @@ class TestWideRangeFunctions:
 
     def test_docstrings_say_which(self):
         assert "evaluated in that type" in mtl5.linspace.__doc__
+
+    @pytest.mark.parametrize(
+        ("start", "stop", "middle"),
+        [(2.0**-260, 2.0**-100, 2.0**-180), (2.0**-300, 2.0**200, 2.0**-50)],
+    )
+    def test_posit64_geomspace_endpoints_past_its_range(self, start, stop, middle):
+        """posit64's range is [2**-248, 2**248]. The endpoints were clamped to
+        it before the progression was computed, so the middle values were
+        2**-174 and 2**-24 (#319). They are computed from the exact endpoints
+        in qd_cascade now; an endpoint past the range is that end."""
+        v = mtl5.geomspace(start, stop, 3, dtype="posit64").to_numpy()
+        assert v[1] == middle
+        assert v[0] == 2.0**-248
+
+    @staticmethod
+    def _posit64_exact(v, i):
+        pytest.importorskip("universal_dtypes")
+        return posit_value(int(v.to_universal()[i : i + 1].view(np.uint64)[0]))
+
+    @pytest.mark.parametrize(
+        ("make", "want", "half_ulp"),
+        [
+            # The ratio 1e60 kept about 10 fraction bits in posit64: the middle
+            # missed 1 by 1.9e-4 (#319). Near 1 a posit64 ulp is 2**-59.
+            (lambda: mtl5.geomspace(1e-30, 1e30, 3, dtype="posit64"), "sqrt(1e-30*1e30)", 2**-60),
+            (lambda: mtl5.geomspace(3.0, 7.0, 3, dtype="posit64"), "sqrt(21)", 2**-58),
+            (lambda: mtl5.logspace(0.0, 1.0, 3, dtype="posit64"), "sqrt(10)", 2**-59),
+        ],
+    )
+    def test_posit64_geomspace_and_logspace_round_once(self, make, want, half_ulp):
+        """Each value is computed in qd_cascade and rounded to posit64 once, so
+        it is within half an ulp of the exact value (#319)."""
+        from decimal import Decimal, getcontext
+
+        getcontext().prec = 80
+        exact = {
+            "sqrt(1e-30*1e30)": (Decimal(1e-30) * Decimal(1e30)).sqrt(),
+            "sqrt(21)": Decimal(21).sqrt(),
+            "sqrt(10)": Decimal(10).sqrt(),
+        }[want]
+        got = self._posit64_exact(make(), 1)
+        err = abs(Decimal(got.numerator) / Decimal(got.denominator) - exact)
+        assert err <= Decimal(half_ulp), err
+
+    @pytest.mark.parametrize(
+        ("start", "stop", "middle"),
+        [
+            # posit64 has 49 fraction bits at 2**40, an ulp of 2**-9: the
+            # midpoints are exact ties, and go to the even encoding.
+            (2.0**40, 2.0**40 + 2.0**-9, 2.0**40),
+            (2.0**40 + 2.0**-9, 2.0**40 + 2.0**-8, 2.0**40 + 2.0**-8),
+            (-(2.0**40), -(2.0**40 + 2.0**-9), -(2.0**40)),
+        ],
+    )
+    def test_posit64_ties_go_to_even(self, start, stop, middle):
+        """posit64_nearest's tie branch, which no test reached (#319)."""
+        assert mtl5.linspace(start, stop, 3, dtype="posit64").to_numpy()[1] == middle
+
+    def test_posit64_logspace_saturates_below_its_range(self):
+        """1e-300**2 underflows to an exact zero in qd_cascade; posit64 rounds
+        a value below its range to minpos, never to zero (local CodeRabbit
+        review). Above the range is maxpos, and a zero base still gives 0."""
+        assert mtl5.logspace(2, 2, 1, base=1e-300, dtype="posit64").to_numpy()[0] == 2.0**-248
+        assert mtl5.logspace(2, 2, 1, base=1e300, dtype="posit64").to_numpy()[0] == 2.0**248
+        assert mtl5.logspace(1, 1, 1, base=0.0, dtype="posit64").to_numpy()[0] == 0.0
+
+    def test_posit64_logspace_of_a_negative_base(self):
+        """qd_cascade's pow is NaN for a negative base; posit64 logspace gave
+        the signed power at an integer exponent before #319, as float64 does,
+        and does again (CodeRabbit review, #322). A fractional exponent of a
+        negative base is NaR, float64's NaN; tiny powers keep their sign."""
+        got = mtl5.logspace(0, 3, 4, base=-2.0, dtype="posit64").to_numpy()
+        assert got.tolist() == [1.0, -2.0, 4.0, -8.0]
+        half = mtl5.logspace(0, 1, 3, base=-2.0, dtype="posit64").to_numpy()
+        assert half[0] == 1.0 and np.isnan(half[1]) and half[2] == -2.0
+        tiny = mtl5.logspace(3, 3, 1, base=-1e-300, dtype="posit64").to_numpy()
+        assert tiny[0] == -(2.0**-248)
+        # 2**53 + 1 is an integer exponent that a double rounds to even: its
+        # parity is read in qd_cascade (CodeRabbit review, #322).
+        big = mtl5.logspace(2**53, 2**53 + 4, 5, base=-1.0, dtype="posit64").to_numpy()
+        assert big.tolist() == [1.0, -1.0, 1.0, -1.0, 1.0]
+        # Half-integer steps past 2**53 stay NaR (2**53 + 2 is exact in double).
+        frac = mtl5.logspace(2**53, 2**53 + 2, 5, base=-1.0, dtype="posit64").to_numpy()
+        assert frac[[0, 2, 4]].tolist() == [1.0, -1.0, 1.0]
+        assert np.isnan(frac[[1, 3]]).all()
+
+    def test_posit64_logspace_of_a_zero_base(self):
+        """0**0 is 1, 0**e is 0 for e > 0 and NaR for e < 0, as posit64's pow
+        gave them before #319. Through qd_cascade's log(0), exponent 0 gave
+        NaR and a negative one maxpos (CodeRabbit review, #322)."""
+        got = mtl5.logspace(-1, 2, 7, base=0.0, dtype="posit64").to_numpy()
+        assert np.isnan(got[:2]).all()  # -1, -0.5
+        assert got[2:].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0]  # 0, 0.5, ..., 2
+
+    @pytest.mark.parametrize("base", [float("inf"), float("-inf"), float("nan")])
+    def test_posit64_logspace_of_a_non_finite_base_is_nar(self, base):
+        """posit64 has no infinity: the base is NaR, as convert() makes it,
+        at every exponent (qd_cascade's pow saturated inf**e instead)."""
+        got = mtl5.logspace(-1, 2, 4, base=base, dtype="posit64").to_numpy()
+        assert np.isnan(got).all(), got
+
+    def test_posit64_logspace_saturates_a_power_out_of_range(self):
+        """1e-300**0.5 = 1e-150 is below posit64's range, so minpos; main
+        clamped the base to minpos first and gave its root, 2**-124."""
+        got = mtl5.logspace(0.5, -0.5, 2, base=1e-300, dtype="posit64").to_numpy()
+        assert got.tolist() == [2.0**-248, 2.0**248]
+
+    def test_posit64_arange_rounds_once(self):
+        """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
+        2**62 + 2**17 + 1 is just past the tie between 2**62 and 2**62 + 2**18,
+        so it rounds up; through double it became the tie, 2**62 + 2**17, and
+        went to the even 2**62 (#319: this path had no test)."""
+        v = mtl5.arange(2**62 + 2**17 + 1, 2**62 + 2**17 + 2, dtype="posit64").to_numpy()
+        assert v.tolist() == [2.0**62 + 2.0**18]
+
+    def test_wide_arange_counts_like_mtl5(self):
+        """The count is MTL5's closed form now, not the size of a float64
+        vector built for it (#319)."""
+        for args in [(0, 10, 3), (10, 0, -3), (0, 0, 1), (5, 0, 1), (-(2**63), 2**63 - 1, 2**62)]:
+            assert len(mtl5.arange(*args, dtype="qd_cascade").to_numpy()) == len(
+                mtl5.arange(*args).to_numpy()
+            ), args
+
+
+class TestSizeOverflow:
+    """dense2D allocates rows * cols with no overflow check: ones(2**32, 2**32)
+    wrapped to a zero-size block, and the fill wrote past it, a segfault
+    (#319). Each generator checks the size first."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "g.ones(2**32, 2**32)",
+            "g.ones(2**33, 2**31)",
+            "g.hilbert(2**32)",
+            "g.hilbert(2**31, dtype='qd_cascade')",
+            "g.clement(2**32)",
+            "g.kahan(2**32)",
+            "g.randorth(2**32)",
+            "g.randsvd(2**32, 2**32, 10.0)",
+            "g.laplacian_2d(2**32, 2**32)",
+            "g.poisson2d(2**32, 2**32)",
+        ],
+    )
+    def test_a_size_that_overflows_is_refused(self, call, tmp_path):
+        code = (
+            "import mtl5\n"
+            "g = mtl5.generators\n"
+            "try:\n"
+            f"    {call}\n"
+            "except ValueError as e:\n"
+            "    print('refused:', e)\n"
+        )
+        # From tmp_path: at the repository root `python -c` imports the source
+        # mtl5/, which has no compiled _core (a non-editable install).
+        r = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path
+        )
+        assert r.returncode == 0, (r.returncode, r.stderr[-500:])
+        assert "refused:" in r.stdout and "too large" in r.stdout, r.stdout
 
 
 class TestEntriesAgainstDefinitions:

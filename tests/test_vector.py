@@ -406,7 +406,9 @@ class TestIntegerOpsAccumulateWider:
         assert mtl5.dot(a, a) == float(exact)
 
     def test_int64_dot_reaches_the_128_bit_sum(self):
-        """Every other test's sum fits int64; this one is 2**125 (#312)."""
+        """Every other test's sum fits int64; this one is 2**125 (#312). A pin
+        of the 128-bit branch: 2**125 is exact under either rounding, so it
+        does not tell round-once from round-twice (the next test does)."""
         x = np.array([2**62, 2**62], np.int64)
         assert mtl5.dot(x, x) == 2.0**125
 
@@ -432,7 +434,8 @@ class TestIntegerOpsAccumulateWider:
     @pytest.mark.parametrize("dt", [np.int32, np.int64])
     def test_fast_and_exact_paths_agree(self, dt):
         """Below the magnitude bound the sums run in plain int64, above it in
-        the 128-bit sum (#312). Both give NumPy's exact result where it fits."""
+        the 128-bit sum (#312). Both give NumPy's exact result where it fits.
+        A pin: the 128-bit sum gave these results before the fast path too."""
         rng = np.random.default_rng(3)
         info = np.iinfo(dt)
         for hi in (100, 2**15, int(info.max)):
@@ -451,6 +454,18 @@ class TestIntegerOpsAccumulateWider:
                     mtl5.matrix(a) @ mtl5.matrix(b)
             exact_dot = sum(int(u) * int(v) for u, v in zip(a[0], a[1], strict=True))
             assert mtl5.dot(a[0], a[1]) == float(exact_dot)
+
+    @pytest.mark.parametrize("dt", [np.int32, np.int64])
+    def test_the_wide_sum_succeeds_where_the_entries_cancel(self, dt):
+        """Past the bound max|A| max|B| k < 2**62 the products are summed in
+        128 bits. test_fast_and_exact_paths_agree's int32 maximum always
+        overflows, so it reached only the raise (#319): here the products
+        cancel and the entry is 0."""
+        top = int(np.iinfo(dt).max)
+        a = np.array([[top, -top], [-top, top]], dt)
+        b = np.array([[top, 1], [top, 1]], dt)
+        assert top * top * 2 >= 2**62  # past the bound: the 128-bit sum
+        assert (mtl5.matrix(a) @ mtl5.matrix(b)).to_numpy().tolist() == [[0, 0], [0, 0]]
 
     def test_int32_matvec(self):
         a = np.full((2, 3), 20000, np.int32)

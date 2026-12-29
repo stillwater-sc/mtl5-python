@@ -24,6 +24,7 @@
 #include <mtl/io/spy.hpp>
 
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
@@ -154,6 +155,34 @@ std::string comment_lines(const std::string& comment) {
     return out;
 }
 
+// The spy functions refuse a matrix holding inf or NaN (#319, the user's
+// decision). An infinite entry made spy_magnitude's colour scale inf/inf =
+// NaN, and MTL5's colormap then cast NaN to int: undefined behaviour, a
+// segfault in practice. spy and spy_density only place entries, but the same
+// rule holds for every spy function, so one matrix gets one answer.
+template <typename T>
+void require_finite(const mtl::mat::dense2D<T>& A, const char* fn) {
+    for (std::size_t i = 0; i < A.num_rows(); ++i)
+        for (std::size_t j = 0; j < A.num_cols(); ++j)
+            if (!std::isfinite(A(i, j)))
+                throw nb::value_error((std::string(fn) + ": A has a non-finite entry at (" +
+                                       std::to_string(i) + ", " + std::to_string(j) +
+                                       "); the spy functions need finite values").c_str());
+}
+
+template <typename T>
+void require_finite(const mtl::mat::compressed2D<T>& A, const char* fn) {
+    const auto& starts = A.ref_major();
+    const auto& cols = A.ref_minor();
+    const auto& vals = A.ref_data();
+    for (std::size_t i = 0; i + 1 < starts.size(); ++i)
+        for (auto k = starts[i]; k < starts[i + 1]; ++k)
+            if (!std::isfinite(vals[k]))
+                throw nb::value_error((std::string(fn) + ": A has a non-finite entry at (" +
+                                       std::to_string(i) + ", " + std::to_string(cols[k]) +
+                                       "); the spy functions need finite values").c_str());
+}
+
 template <typename T>
 void register_io_for(nb::module_& io) {
     using MV   = MatrixView<T>;
@@ -190,6 +219,7 @@ void register_io_for(nb::module_& io) {
     io.def("spy", [opts](const MV& A, const std::string& path, std::size_t max_pixels) {
         require_writable(path);
         auto o = opts(max_pixels, false);
+        require_finite(A.mat, "spy");
         nogil guard;
         mtl::io::spy(A.mat, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024,
@@ -198,6 +228,7 @@ void register_io_for(nb::module_& io) {
     io.def("spy", [opts](const SMat& A, const std::string& path, std::size_t max_pixels) {
         require_writable(path);
         auto o = opts(max_pixels, false);
+        require_finite(A, "spy");
         nogil guard;
         mtl::io::spy(A, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024);
@@ -206,6 +237,7 @@ void register_io_for(nb::module_& io) {
                                    std::size_t max_pixels, bool log_scale) {
         require_writable(path);
         auto o = opts(max_pixels, log_scale);
+        require_finite(A.mat, "spy_magnitude");
         nogil guard;
         mtl::io::spy_magnitude(A.mat, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024, "log_scale"_a = false,
@@ -216,6 +248,7 @@ void register_io_for(nb::module_& io) {
                                    std::size_t max_pixels, bool log_scale) {
         require_writable(path);
         auto o = opts(max_pixels, log_scale);
+        require_finite(A, "spy_magnitude");
         nogil guard;
         mtl::io::spy_magnitude(A, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024, "log_scale"_a = false);
@@ -224,6 +257,7 @@ void register_io_for(nb::module_& io) {
                                  std::size_t max_pixels, bool log_scale) {
         require_writable(path);
         auto o = opts(max_pixels, log_scale);
+        require_finite(A.mat, "spy_density");
         nogil guard;
         mtl::io::spy_density(A.mat, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024, "log_scale"_a = false,
@@ -234,6 +268,7 @@ void register_io_for(nb::module_& io) {
                                  std::size_t max_pixels, bool log_scale) {
         require_writable(path);
         auto o = opts(max_pixels, log_scale);
+        require_finite(A, "spy_density");
         nogil guard;
         mtl::io::spy_density(A, path, o);
     }, "A"_a, "path"_a, "max_pixels"_a = 1024, "log_scale"_a = false);

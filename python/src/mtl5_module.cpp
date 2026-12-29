@@ -454,24 +454,19 @@ mtl::mat::dense2D<T> exact_int_matmul(const mtl::mat::dense2D<T>& A,
         // B's entries are widened in the multiply loop, not copied: a widened
         // copy of all of B doubled an i32 operand's memory (local CodeRabbit
         // review). Only one row of C is held in int64.
-        // Rows of B are read through a pointer when they are contiguous (a
-        // C-ordered matrix), which the compiler vectorizes; else through B(p, j).
-        // k == 0: B has no row 0 to probe (a bounds-checked build throws).
-        const bool rows_contiguous = k == 0 || n < 2 || &B(0, 1) == &B(0, 0) + 1;
+        // Rows of B are read through a pointer, which the compiler vectorizes:
+        // a dense2D<T> is row-major and its rows contiguous (mtl5.matrix views
+        // only C-contiguous arrays). The B(p, j) fallback for other layouts
+        // could not be reached, and is gone (#319).
         std::vector<std::int64_t> crow(n);
         for (std::size_t i = 0; i < m; ++i) {
             std::fill(crow.begin(), crow.end(), std::int64_t{0});
             for (std::size_t p = 0; p < k; ++p) {
                 const auto a = static_cast<std::int64_t>(A(i, p));
                 if (a == 0) continue;
-                if (rows_contiguous) {
-                    const T* b = &B(p, 0);
-                    for (std::size_t j = 0; j < n; ++j)
-                        crow[j] += a * static_cast<std::int64_t>(b[j]);
-                } else {
-                    for (std::size_t j = 0; j < n; ++j)
-                        crow[j] += a * static_cast<std::int64_t>(B(p, j));
-                }
+                const T* b = &B(p, 0);
+                for (std::size_t j = 0; j < n; ++j)
+                    crow[j] += a * static_cast<std::int64_t>(b[j]);
             }
             for (std::size_t j = 0; j < n; ++j) {
                 if (crow[j] < lo || crow[j] > hi) throw_matmul_entry_overflow(type_suffix<T>());

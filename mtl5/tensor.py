@@ -68,6 +68,10 @@ def asarray(a):
     a = np.ascontiguousarray(a)
     if a.dtype.name not in ("float32", "float64"):
         raise TypeError(f"tensor: dtype must be float32 or float64, got {a.dtype.name}")
+    # A big-endian array (">f8") is float64 by name but matches no binding:
+    # converted to native byte order, as mtl5.io does (#299, #319).
+    if not a.dtype.isnative:
+        a = a.astype(a.dtype.newbyteorder("="))
     if a.ndim not in _RANKS:
         raise ValueError(
             f"tensor: rank must be one of {_RANKS}, got {a.ndim}. Rank 3 is "

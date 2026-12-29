@@ -58,7 +58,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -74,6 +73,24 @@ namespace gen = mtl::generators;
 
 void require_positive(std::size_t n, const char* who) {
     if (n == 0) throw std::invalid_argument(std::string(who) + ": n must be >= 1");
+}
+
+/// rows x cols entries of `bytes` each must fit in std::size_t before MTL5
+/// allocates them: dense2D allocates rows * cols with no overflow check, so
+/// ones(2**32, 2**32) wrapped to a zero-size block and the fill wrote past it
+/// (a segfault; #319). A size that fits but exceeds memory still raises
+/// MemoryError from the allocation.
+void require_fits(std::size_t rows, std::size_t cols, std::size_t bytes, const char* who) {
+    if (rows > std::numeric_limits<std::size_t>::max() / cols / bytes)
+        throw std::invalid_argument(std::string(who) + ": " + std::to_string(rows) + " x " +
+                                    std::to_string(cols) + " is too large: its size overflows");
+}
+
+/// An n x n dense matrix of T: n >= 1, and n * n entries that fit.
+template <typename T = double>
+void require_square(std::size_t n, const char* who) {
+    require_positive(n, who);
+    require_fits(n, n, sizeof(T), who);
 }
 
 /// Several generators (hilbert, lehmer, lotkin, minij, ones) are lazy
@@ -110,15 +127,15 @@ template <typename T>
 void register_wide_rational_generators(nb::module_& g) {
     const std::string sfx = type_suffix<T>();
     g.def(("_hilbert_" + sfx).c_str(), [](std::size_t n) {
-        require_positive(n, "hilbert");
+        require_square<T>(n, "hilbert");
         return materialize_universal<T>(gen::hilbert<T>(n));
     }, "n"_a);
     g.def(("_lehmer_" + sfx).c_str(), [](std::size_t n) {
-        require_positive(n, "lehmer");
+        require_square<T>(n, "lehmer");
         return materialize_universal<T>(gen::lehmer<T>(n));
     }, "n"_a);
     g.def(("_lotkin_" + sfx).c_str(), [](std::size_t n) {
-        require_positive(n, "lotkin");
+        require_square<T>(n, "lotkin");
         return materialize_universal<T>(gen::lotkin<T>(n));
     }, "n"_a);
 }
@@ -131,11 +148,25 @@ void register_wide_rational_generators(nb::module_& g) {
 ///
 /// Templated on the element type for dtype= of a type wider than double
 /// (#312), where the arithmetic runs in T; the endpoints are doubles either way.
+posit64 posit64_nearest(const qd_cascade& value);
+
 template <typename T>
 mtl::vec::dense_vector<T> safe_geomspace(double start, double stop, std::size_t steps,
                                          bool endpoint) {
     if (!std::isfinite(start) || !std::isfinite(stop))
         throw std::invalid_argument("geomspace: endpoints must be finite");
+    // posit64 tapers: converting an endpoint first clamped it to [2**-248,
+    // 2**248], so geomspace(2**-260, 2**-100, 3) had 2**-174 for 2**-180, and
+    // the ratio 1e60 kept about 10 fraction bits, so geomspace(1e-30, 1e30, 3)
+    // missed 1 by 1.9e-4 (#319). As for linspace, the progression is computed
+    // in qd_cascade from the exact double endpoints, and each value rounded to
+    // posit64 once.
+    if constexpr (std::is_same_v<T, posit64>) {
+        const auto q = safe_geomspace<qd_cascade>(start, stop, steps, endpoint);
+        mtl::vec::dense_vector<T> v(steps);
+        for (std::size_t i = 0; i < steps; ++i) v[i] = posit64_nearest(q[i]);
+        return v;
+    }
     // The direct path needs the ratio in T's range as well as double's:
     // posit64 saturates at 2**248, so geomspace(2**-200, 2**200, 3,
     // dtype="posit64") had 2**-76 for its middle value (CodeRabbit on #314).
@@ -287,8 +318,19 @@ void register_wide_range_generators(nb::module_& m) {
     m.def(("_arange_" + sfx).c_str(), [](std::int64_t start, std::int64_t stop, std::int64_t step) {
         if (step == 0) throw std::invalid_argument("arange: step must be nonzero");
         nogil guard;
-        // MTL5's count and sequence, each integer converted exactly.
-        const std::size_t n = gen::arange<double>(start, stop, step).size();
+        // MTL5's count, in its unsigned arithmetic (ceil(span / |step|), exact
+        // for every int64 span), without building its float64 vector only to
+        // read its size (#319); each integer is then converted exactly.
+        std::size_t n = 0;
+        if (step > 0 && stop > start) {
+            const std::uint64_t span = static_cast<std::uint64_t>(stop) - static_cast<std::uint64_t>(start);
+            const std::uint64_t mag = static_cast<std::uint64_t>(step);
+            n = static_cast<std::size_t>(span / mag + (span % mag != 0));
+        } else if (step < 0 && stop < start) {
+            const std::uint64_t span = static_cast<std::uint64_t>(start) - static_cast<std::uint64_t>(stop);
+            const std::uint64_t mag = 0u - static_cast<std::uint64_t>(step);
+            n = static_cast<std::size_t>(span / mag + (span % mag != 0));
+        }
         mtl::vec::dense_vector<T> v(n);
         std::int64_t sample = start;
         for (std::size_t i = 0; i < n; ++i) {
@@ -308,10 +350,69 @@ void register_wide_range_generators(nb::module_& m) {
         // MTL5's logspace is pow(base, linspace): the exponents come from
         // wide_linspace here for the same reason.
         using std::pow;
-        auto e = wide_linspace<T>(start, stop, steps, endpoint);
-        const T tb(base);
-        for (std::size_t i = 0; i < e.size(); ++i) e[i] = pow(tb, e[i]);
-        return e;
+        if constexpr (std::is_same_v<T, posit64>) {
+            // pow in posit64 rounded the exponent and then the power (#319):
+            // both in qd_cascade, rounded to posit64 once.
+            auto e = wide_linspace<qd_cascade>(start, stop, steps, endpoint);
+            // qd_cascade's pow is NaN for a negative base, where posit64's pow
+            // gave the signed power at an integer exponent, as double's does:
+            // the power of |base| takes the sign of (-1)**e, and a fractional
+            // exponent of a negative base stays NaR (CodeRabbit review, #322).
+            const qd_cascade qb(std::fabs(base));
+            mtl::vec::dense_vector<T> v(e.size());
+            const posit64 minpos = std::numeric_limits<posit64>::min();
+            const posit64 nar = posit64_nearest(qd_cascade(std::nan("")));
+            for (std::size_t i = 0; i < e.size(); ++i) {
+                // posit64 has no infinity: an infinite or NaN base is NaR, as
+                // converting it is, and as main gave (qd_cascade's pow would
+                // saturate inf**e to maxpos or minpos).
+                if (!std::isfinite(base)) {
+                    v[i] = nar;
+                    continue;
+                }
+                // A zero base, as posit64's pow gave it: 0**0 is 1, 0**e is 0
+                // for e > 0 and NaR for e < 0. qd_cascade's pow goes through
+                // log(0) and gave NaR at 0 and maxpos below it (CodeRabbit
+                // review, #322).
+                if (base == 0.0) {
+                    const qd_cascade z(0.0);
+                    v[i] = e[i] == z ? posit64(1) : e[i] > z ? posit64(0) : nar;
+                    continue;
+                }
+                bool negate = false;
+                if (base < 0.0) {
+                    // Integrality and parity in qd_cascade, not through one
+                    // double: 2**53 + 1 is an integer exponent whose low bit a
+                    // double drops (CodeRabbit review, #322). Each pass takes
+                    // the integer part of the leading double off the rest; an
+                    // integer is used up exactly, a fraction leaves a rest.
+                    qd_cascade rest = e[i];
+                    for (int pass = 0; pass < 8 && rest != qd_cascade(0.0); ++pass) {
+                        const double whole = std::trunc(static_cast<double>(rest));
+                        if (whole == 0.0) break;
+                        negate ^= std::fmod(whole, 2.0) != 0.0;
+                        rest -= qd_cascade(whole);
+                    }
+                    if (rest != qd_cascade(0.0)) {
+                        v[i] = nar;
+                        continue;
+                    }
+                }
+                const qd_cascade q = pow(qb, e[i]);
+                // A power below double's range underflows to an exact zero in
+                // qd_cascade, but is not zero: posit rounding saturates it to
+                // minpos, as it does any value below 2**-248 (local CodeRabbit
+                // review). A zero base was handled above.
+                const posit64 p = q == qd_cascade(0.0) ? minpos : posit64_nearest(q);
+                v[i] = negate ? -p : p;
+            }
+            return v;
+        } else {
+            auto e = wide_linspace<T>(start, stop, steps, endpoint);
+            const T tb(base);
+            for (std::size_t i = 0; i < e.size(); ++i) e[i] = pow(tb, e[i]);
+            return e;
+        }
     }, "start"_a, "stop"_a, "steps"_a, "endpoint"_a = true, "base"_a = 10.0);
     m.def(("_geomspace_" + sfx).c_str(), [](double start, double stop, std::size_t steps,
                                             bool endpoint) {
@@ -349,26 +450,26 @@ void register_generators(nb::module_& m) {
 
     // ----- square, size only -------------------------------------------------
     g.def("clement", [](std::size_t n) {
-        require_positive(n, "clement");
+        require_square(n, "clement");
         nogil guard; return wrap(gen::clement<double>(n));
     }, "n"_a,
        "Tridiagonal with eigenvalues exactly -(n-1), -(n-3), ..., n-1 — a "
        "spectrum you can check against without a reference implementation");
 
     g.def("frank", [](std::size_t n) {
-        require_positive(n, "frank");
+        require_square(n, "frank");
         nogil guard; return wrap(gen::frank<double>(n));
     }, "n"_a, "Upper Hessenberg with ill-conditioned small eigenvalues");
 
     g.def("pascal", [](std::size_t n) {
-        require_positive(n, "pascal");
+        require_square(n, "pascal");
         nogil guard; return wrap(gen::pascal<double>(n));
     }, "n"_a, "Symmetric positive definite, binomial entries, grows ill-conditioned fast");
 
     g.def("wilkinson", [](std::size_t n) {
         if (n % 2 == 0)
             throw std::invalid_argument("wilkinson: n must be odd");
-        require_positive(n, "wilkinson");
+        require_square(n, "wilkinson");
         nogil guard; return wrap(gen::wilkinson<double>(n));
     }, "n"_a, "Symmetric tridiagonal with pairs of nearly-equal eigenvalues (odd n)");
 
@@ -378,31 +479,31 @@ void register_generators(nb::module_& m) {
        "eigenvalues that differ only in the last bits");
 
     g.def("magic", [](std::size_t n) {
-        require_positive(n, "magic");
+        require_square(n, "magic");
         nogil guard; return wrap(gen::magic<double>(n));
     }, "n"_a,
        "Magic square of order n. Singly-even orders (n = 4k+2) are not "
        "supported upstream and raise.");
 
     g.def("hilbert", [](std::size_t n) {
-        require_positive(n, "hilbert");
+        require_square(n, "hilbert");
         return materialize(gen::hilbert<double>(n));
     }, "n"_a,
        "H(i,j) = 1/(i+j+1) — the canonical ill-conditioned matrix; the "
        "condition number grows roughly like e^(3.5n)");
 
     g.def("lehmer", [](std::size_t n) {
-        require_positive(n, "lehmer");
+        require_square(n, "lehmer");
         return materialize(gen::lehmer<double>(n));
     }, "n"_a, "Symmetric positive definite, min(i,j)/max(i,j); inverse is tridiagonal");
 
     g.def("lotkin", [](std::size_t n) {
-        require_positive(n, "lotkin");
+        require_square(n, "lotkin");
         return materialize(gen::lotkin<double>(n));
     }, "n"_a, "Hilbert with the first row replaced by ones — nonsymmetric and ill-conditioned");
 
     g.def("minij", [](std::size_t n) {
-        require_positive(n, "minij");
+        require_square(n, "minij");
         return materialize(gen::minij<double>(n));
     }, "n"_a, "A(i,j) = min(i,j)+1, symmetric positive definite");
 
@@ -411,25 +512,26 @@ void register_generators(nb::module_& m) {
     g.def("ones", [](std::size_t rows, std::optional<std::size_t> cols) {
         require_positive(rows, "ones");
         if (cols) require_positive(*cols, "ones");
+        require_fits(rows, cols.value_or(rows), sizeof(double), "ones");
         return materialize(gen::ones<double>(rows, cols.value_or(rows)));
     }, "m"_a, "n"_a = nb::none(), "All-ones matrix; n defaults to m");
 
     // ----- parameterized -----------------------------------------------------
     g.def("forsythe", [](std::size_t n, double alpha) {
-        require_positive(n, "forsythe");
+        require_square(n, "forsythe");
         nogil guard; return wrap(gen::forsythe<double>(n, alpha));
     }, "n"_a, "alpha"_a = 1e-10,
        "Perturbed Jordan block: a companion matrix whose eigenvalues are the "
        "n-th roots of alpha, so a tiny alpha makes them cluster savagely");
 
     g.def("kahan", [](std::size_t n, double theta) {
-        require_positive(n, "kahan");
+        require_square(n, "kahan");
         nogil guard; return wrap(gen::kahan<double>(n, theta));
     }, "n"_a, "theta"_a = 1.2,
        "Upper triangular; column-pivoted QR fails to reveal its rank");
 
     g.def("moler", [](std::size_t n, double alpha) {
-        require_positive(n, "moler");
+        require_square(n, "moler");
         nogil guard; return wrap(gen::moler<double>(n, alpha));
     }, "n"_a, "alpha"_a = -1.0,
        "Symmetric positive definite with one small eigenvalue");
@@ -452,7 +554,7 @@ void register_generators(nb::module_& m) {
     // the seeded overload gives the same matrix on every call; MTL5 draws its
     // seeded matrices portably (operation/random.hpp, MTL5 #844).
     g.def("randorth", [](std::size_t n, std::optional<std::uint64_t> seed) {
-        require_positive(n, "randorth");
+        require_square(n, "randorth");
         nogil guard;
         return wrap(seed ? gen::randorth<double>(n, *seed) : gen::randorth<double>(n));
     }, "n"_a, nb::kw_only(), "seed"_a = nb::none(),
@@ -464,7 +566,7 @@ void register_generators(nb::module_& m) {
         // Before the size check: n = 0 with an empty spectrum would otherwise
         // reach randorth(0), which hands a zero leading dimension to LAPACK's
         // geqrf on a MTL5_WITH_LAPACK build.
-        require_positive(n, "randspd");
+        require_square(n, "randspd");
         if (eigenvalues.size() != n)
             throw std::invalid_argument("randspd: need exactly n eigenvalues");
         // Finite too: an inf eigenvalue built a matrix of inf (#299).
@@ -485,7 +587,7 @@ void register_generators(nb::module_& m) {
     // be read as a condition number.
     g.def("randspd", [](std::size_t n, double kappa, int mode,
                         std::optional<std::uint64_t> seed) {
-        require_positive(n, "randspd");
+        require_square(n, "randspd");
         if (!(kappa >= 1.0) || !std::isfinite(kappa))
             throw std::invalid_argument("randspd: kappa must be finite and >= 1");
         // Checked here so the message names randspd: MTL5's make_sigma says
@@ -504,7 +606,7 @@ void register_generators(nb::module_& m) {
 
     g.def("randsym", [](std::size_t n, const std::vector<double>& eigenvalues,
                         std::optional<std::uint64_t> seed) {
-        require_positive(n, "randsym");
+        require_square(n, "randsym");
         if (eigenvalues.size() != n)
             throw std::invalid_argument("randsym: need exactly n eigenvalues");
         // randspd and randsvd refuse a non-finite value; randsym built a
@@ -526,7 +628,7 @@ void register_generators(nb::module_& m) {
     g.def("randsym_indefinite", [](std::size_t n, double kappa, int mode,
                                    std::size_t num_negative,
                                    std::optional<std::uint64_t> seed) {
-        require_positive(n, "randsym_indefinite");
+        require_square(n, "randsym_indefinite");
         // Checked here, as randspd does, so the message names this function:
         // MTL5's make_sigma says "randsvd" for every caller (#225).
         if (!(kappa >= 1.0) || !std::isfinite(kappa))
@@ -553,6 +655,7 @@ void register_generators(nb::module_& m) {
                         std::optional<std::uint64_t> seed) {
         require_positive(rows, "randsvd");
         require_positive(cols, "randsvd");
+        require_fits(rows, cols, sizeof(double), "randsvd");
         // Checked here, as randspd does, rather than left to MTL5's make_sigma
         // (#248): the binding's own check let kappa = inf through.
         if (!(kappa >= 1.0) || !std::isfinite(kappa))
@@ -576,6 +679,7 @@ void register_generators(nb::module_& m) {
                         std::optional<std::uint64_t> seed) {
         require_positive(rows, "randsvd");
         require_positive(cols, "randsvd");
+        require_fits(rows, cols, sizeof(double), "randsvd");
         if (sigma.size() != std::min(rows, cols))
             throw std::invalid_argument("randsvd: sigma must have min(m, n) entries");
         // MTL5 places sigma on the diagonal as given: a negative or NaN entry
@@ -597,18 +701,25 @@ void register_generators(nb::module_& m) {
     // iterative and direct solvers are usually benchmarked on.
     g.def("laplacian_1d", [](std::size_t n) {
         require_positive(n, "laplacian_1d");
+        require_fits(n, 3, sizeof(double) + sizeof(std::size_t), "laplacian_1d");
         nogil guard; return gen::laplacian_1d<double>(n);
     }, "n"_a, "1-D Laplacian, tridiagonal [-1 2 -1], as a sparse matrix");
 
     g.def("laplacian_2d", [](std::size_t nx, std::size_t ny) {
         require_positive(nx, "laplacian_2d");
         require_positive(ny, "laplacian_2d");
+        // nx * ny unknowns with up to 5 stored entries each (#319): the
+        // product wrapped, and MTL5's inserter then indexed a 0 x 0 matrix.
+        require_fits(nx, ny, 5 * (sizeof(double) + sizeof(std::size_t)), "laplacian_2d");
         nogil guard; return gen::laplacian_2d<double>(nx, ny);
     }, "nx"_a, "ny"_a, "2-D 5-point Laplacian on an nx-by-ny grid, as a sparse matrix");
 
     g.def("poisson2d", [](std::size_t nx, std::size_t ny) {
         require_positive(nx, "poisson2d");
         require_positive(ny, "poisson2d");
+        // nx * ny unknowns with up to 5 stored entries each (#319): the
+        // product wrapped, and MTL5's inserter then indexed a 0 x 0 matrix.
+        require_fits(nx, ny, 5 * (sizeof(double) + sizeof(std::size_t)), "poisson2d");
         nogil guard; return gen::poisson2d_dirichlet<double>(nx, ny);
     }, "nx"_a, "ny"_a, "2-D Poisson with Dirichlet boundaries, as a sparse matrix");
 
