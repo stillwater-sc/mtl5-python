@@ -790,3 +790,176 @@ class TestCost298:
             R = np.exp(1j * theta) * A
             lam = np.linalg.eigvalsh((R + R.conj().T) / 2)[-1]
             assert abs((np.exp(1j * theta) * p).real - lam) < 1e-12
+
+
+# --- #320 --------------------------------------------------------------------
+
+
+class TestGrowthFactorAsymmetricRange320:
+    def test_a_u_at_the_end_a_does_not_hold_reads_infinite(self):
+        """fixpnt8 runs from -8 to 7.9375. A holds -8, so max|A| = 8, and U's
+        10.5 clamped to +7.9375 passed the test against max|A| as growth 1."""
+        A = np.array([[-8.0, 7.0], [4.0, 7.0]])
+        U = mtl5.lu(mtl5.convert(A, "fixpnt8")).U.to_numpy()
+        assert U.max() == 7.9375 and A.max() < 7.9375
+        assert P.growth_factor(A, "fixpnt8") == float("inf")
+
+    def test_the_end_a_holds_itself_is_not_saturation(self):
+        """A U that keeps A's own -8 is not clamped growth (#225)."""
+        A = np.array([[-8.0, 0.0], [0.0, 1.0]])
+        assert P.growth_factor(A, "fixpnt8") == 1.0
+
+
+_A = np.array([[4.0, 1.0, 0.0], [1.0, 3.0, 1.0], [0.0, 1.0, 2.0]])
+_x = np.array([1.0, -2.0, 0.5])
+_b = _A @ _x
+
+
+class TestWideContainers320:
+    """Containers wider than float64 are refused (the user's decision on
+    #320): every measure runs in float64, so it measured fl64(x) silently."""
+
+    MEASURES = {
+        "residual": P.residual,
+        "backward_error": P.backward_error,
+        "componentwise_backward_error": P.componentwise_backward_error,
+        "solution_error": P.solution_error,
+        "forward_error": P.forward_error,
+    }
+
+    @pytest.mark.parametrize("dtype", ["dd_cascade", "td_cascade", "qd_cascade", "posit64"])
+    @pytest.mark.parametrize("measure", list(MEASURES))
+    @pytest.mark.parametrize("which", ["A", "x"])
+    def test_refused(self, dtype, measure, which):
+        args = {"A": _A, "x": _x}
+        args[which] = mtl5.convert(args[which], dtype)
+        with pytest.raises(TypeError, match=rf"{which} is a {dtype} container, wider than float64"):
+            self.MEASURES[measure](args["A"], args["x"], _b)
+
+    @pytest.mark.parametrize("dtype", ["dd_cascade", "posit64"])
+    def test_growth_factor_refuses_one_too(self, dtype):
+        with pytest.raises(TypeError, match="wider than float64"):
+            P.growth_factor(mtl5.convert(_A, dtype), "f64")
+
+    def test_the_rounded_value_can_still_be_measured(self):
+        xd = mtl5.convert(_x, "dd_cascade")
+        assert P.backward_error(_A, xd.to_numpy(), _b) == 0.0
+
+    @pytest.mark.parametrize("dtype", ["f32", "posit32", "fp16", "lns32", "fixpnt16"])
+    def test_narrower_containers_are_measured(self, dtype):
+        """Only f64 containers were tested (#320). A narrower container's
+        values are exact in float64, and measured as they are."""
+        if dtype == "f32":
+            A, x = mtl5.matrix(_A.astype(np.float32)), mtl5.vector(_x.astype(np.float32))
+        else:
+            A, x = mtl5.convert(_A, dtype), mtl5.convert(_x, dtype)
+        An = np.asarray(A.to_numpy(), dtype=np.float64)
+        xn = np.asarray(x.to_numpy(), dtype=np.float64)
+        for fn in self.MEASURES.values():
+            np.testing.assert_array_equal(fn(A, x, _b), fn(An, xn, _b))
+
+
+class TestOneFactorization320:
+    """solution_error and forward_error factor A in quad-double once: each
+    of two _qd_solve calls factored it, and the componentwise norm's second
+    scale could reach four factorizations."""
+
+    @pytest.fixture
+    def counts(self, monkeypatch):
+        calls = {"lu": 0, "solve": 0}
+        lu, solve = mtl5.lu, mtl5.solve
+
+        def counted_lu(*a, **k):
+            calls["lu"] += 1
+            return lu(*a, **k)
+
+        def counted_solve(*a, **k):
+            calls["solve"] += 1
+            return solve(*a, **k)
+
+        monkeypatch.setattr(mtl5, "lu", counted_lu)
+        monkeypatch.setattr(mtl5, "solve", counted_solve)
+        return calls
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda: P.solution_error(_A, _x + 1e-9, _b),
+            lambda: P.forward_error(_A, _x + 1e-9, _b),
+            lambda: P.forward_error(_A, _x + 1e-9, _b, norm="inf"),
+            lambda: P.forward_error(_A, _x + 1e-9, _b, norm="componentwise"),
+        ],
+        ids=["solution_error", "forward_error-2", "forward_error-inf", "componentwise"],
+    )
+    def test_once(self, counts, call):
+        call()
+        assert counts == {"lu": 1, "solve": 0}
+
+    def test_once_at_both_scales(self, counts):
+        """x = -1e308 for x* = 1e308: the error 2e308 overflows at x's own
+        scale, so the componentwise norm tries the shared scale too."""
+        A = np.eye(2)
+        x = np.array([-1e308, 1.0])
+        b = np.array([1e308, 1.0])
+        assert P.forward_error(A, x, b, norm="componentwise") == 2.0
+        assert counts == {"lu": 1, "solve": 0}
+
+    def test_the_results_are_unchanged(self):
+        """Same quad-double LU, so the same bits as mtl5.solve gave."""
+        rng = np.random.default_rng(320)
+        A = rng.standard_normal((8, 8))
+        x = rng.standard_normal(8)
+        b = A @ x
+        xc = np.linalg.solve(A, b)
+        As, xs, bs, t = P._scaled_system(A, xc, b)
+        Aq = mtl5.convert(As, "qd_cascade")
+        n = len(b)
+        M = mtl5.convert(np.hstack([np.eye(n), -As]), "qd_cascade")
+        r = mtl5.matvec(M, mtl5.convert(np.concatenate([bs, xs]), "qd_cascade"))
+        want = np.ldexp(np.asarray(mtl5.solve(Aq, r).to_numpy(), dtype=np.float64), t)
+        np.testing.assert_array_equal(P.solution_error(A, xc, b), want)
+
+
+class TestMore320:
+    @pytest.mark.parametrize("layout", ["C", "F"])
+    def test_the_input_is_not_written(self, layout):
+        """The C-contiguous float64 array is the one mtl5.matrix views without
+        a copy; the old test used a Fortran array, which _matrix copies."""
+        S, G = _layouts(_SYM)[layout], _layouts(_GEN)[layout]
+        before_S, before_G = S.copy(), G.copy()
+        P.henrici_departure(G)
+        P.eigenvalue_condition_numbers(G)
+        P.inertia(S)
+        P.ldlt_inertia(S)
+        P.ldlt_inertia(S, "posit32")
+        P.componentwise_cond(G)
+        P.growth_factor(G)
+        np.testing.assert_array_equal(S, before_S)
+        np.testing.assert_array_equal(G, before_G)
+
+    @pytest.mark.parametrize("layout", list(_layouts(_GEN)))
+    def test_matrix_takes_every_layout(self, layout):
+        """The plots copy through astype(np.float64) before _matrix, so their
+        strided and read-only cases never reached it (#320)."""
+        a = _layouts(_GEN)[layout]
+        np.testing.assert_array_equal(P._matrix(a).to_numpy(), _GEN)
+
+    def test_field_of_values_of_a_complex_matrix(self):
+        """W(diag(i, -i)) is the segment [-i, i] (only real A were tested)."""
+        pts = P.field_of_values(np.diag([1j, -1j]), 16)
+        np.testing.assert_allclose(pts.real, 0.0, atol=1e-15)
+        assert pts.imag.min() == pytest.approx(-1.0) and pts.imag.max() == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("tol", [-1.0, float("nan")])
+    def test_eigenvalue_condition_numbers_refuses_a_bad_tol(self, tol):
+        with pytest.raises(ValueError, match="tol must be >= 0"):
+            P.eigenvalue_condition_numbers(_GEN, tol=tol)
+
+    def test_eigenvalue_condition_numbers_takes_a_tol(self):
+        w, s = P.eigenvalue_condition_numbers(_GEN, tol=1e-6)
+        w0, s0 = P.eigenvalue_condition_numbers(_GEN)
+        np.testing.assert_allclose(np.sort_complex(w), np.sort_complex(w0), atol=1e-5)
+
+    def test_eigenvalue_condition_numbers_needs_a_square_matrix(self):
+        with pytest.raises(ValueError, match="A must be square"):
+            P.eigenvalue_condition_numbers(np.ones((2, 3)))

@@ -353,3 +353,81 @@ def test_plot_magnitudes_does_not_call_the_deprecated_set_bad(monkeypatch):
     ax = mp.plot_magnitudes(np.array([[0.0, 2.0], [3.0, 0.0]]))
     cmap = ax.images[0].get_cmap()
     assert matplotlib.colors.to_hex(cmap.get_bad()) == matplotlib.colors.to_hex(mp.SURFACE)
+
+
+# --- #320 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dtype", ["fixpnt8", "posit8"])
+def test_singular_values_reject_a_format_that_saturates(dtype):
+    """fixpnt8 clamps 100 to 7.9375 and drew the clamped matrix's [0.079,
+    0.01]; only an overflow to inf was refused."""
+    plt.close("all")
+    with pytest.raises(ValueError, match=rf"outside {dtype}'s range"):
+        mp.plot_singular_values(
+            np.diag([1e20, 1.0]) if dtype == "posit8" else np.diag([100.0, 1.0]), dtypes=(dtype,)
+        )
+    assert plt.get_fignums() == []
+
+
+def test_singular_values_within_a_saturating_range_are_drawn():
+    ax = mp.plot_singular_values(np.diag([4.0, 1.0]), dtypes=("fixpnt8",))
+    np.testing.assert_allclose(ax.lines[1].get_ydata(), [1.0, 0.25])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: mp.plot_singular_values(np.eye(2), unit_roundoffs=("bogus",)),
+        lambda: mp.plot_magnitudes(np.array([1.0, 2.0])),
+        lambda: mp.plot_magnitudes(np.ones((2, 2, 2))),
+        lambda: mp.plot_pseudospectrum(np.eye(2), re=[0.0], im=[0.0, 1.0]),
+        lambda: mp.plot_pseudospectrum(np.eye(2), re=[0.0, 1.0], im=[]),
+    ],
+    ids=["unit-roundoff", "magnitudes-1d", "magnitudes-3d", "pseudo-one-point", "pseudo-empty-im"],
+)
+def test_more_failed_calls_leave_no_figure(call):
+    """These raised after _axes(None) had made the figure (#320)."""
+    plt.close("all")
+    with pytest.raises((ValueError, TypeError)):
+        call()
+    assert plt.get_fignums() == []
+
+
+def test_pseudospectrum_with_only_re_given():
+    """im is filled in around the eigenvalues; re is kept as given."""
+    re = np.linspace(-3.0, 3.0, 13)
+    ax = mp.plot_pseudospectrum(np.diag([1.0, -1.0]) + np.diag([0.5], 1), re=re, points=9)
+    assert ax.get_xlim() == (re[0], re[-1])
+    lo, hi = ax.get_ylim()
+    assert lo < 0 < hi
+
+
+def test_pseudospectrum_with_only_im_given():
+    im = np.linspace(-2.0, 2.0, 9)
+    ax = mp.plot_pseudospectrum(np.diag([3.0, -1.0]), im=im, points=11)
+    assert ax.get_ylim() == (im[0], im[-1])
+    lo, hi = ax.get_xlim()
+    assert lo < -1.0 and hi > 3.0
+
+
+def test_pseudospectrum_with_no_levels_draws_only_the_eigenvalues():
+    ax = mp.plot_pseudospectrum(np.diag([1.0, -1.0]), levels=(), points=9)
+    assert len(ax.collections[-1].get_offsets()) == 2  # the eigenvalue markers
+
+
+def test_pseudospectrum_contours_sit_where_they_belong_on_a_non_square_grid():
+    """A normal A has σ_min(zI − A) = the distance to its spectrum, so the
+    contour at 10**0 is the unit circle around each eigenvalue. The grid is
+    not square, and A not symmetric under re <-> im, so a transposed σ_min
+    would put the circles in the wrong place."""
+    A = np.diag([2.0, -0.5])
+    re = np.linspace(-2.0, 4.0, 241)
+    im = np.linspace(-1.5, 1.5, 121)
+    ax = mp.plot_pseudospectrum(A, re=re, im=im, levels=(0,))
+    cs = next(c for c in ax.collections if hasattr(c, "levels"))
+    z = np.concatenate([p.vertices for p in cs.get_paths() if len(p.vertices)])
+    z = z[:, 0] + 1j * z[:, 1]
+    d = np.minimum(np.abs(z - 2.0), np.abs(z + 0.5))
+    assert len(z) > 100
+    np.testing.assert_allclose(d, 1.0, atol=0.03)
