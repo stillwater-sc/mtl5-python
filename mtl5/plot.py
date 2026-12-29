@@ -184,7 +184,18 @@ def plot_singular_values(
         r = properties.round_to(a, name)
         if not np.all(np.isfinite(r)):
             raise ValueError(f"A rounded to {name} is not finite: an entry is out of its range")
+        # A saturating format (fixpnt, lns16, posit, takum) clamps an entry
+        # past its range instead, and the curve drawn was of the clamped
+        # matrix: fixpnt8 drew [0.079, 0.01] for diag(100, 1) (#320).
+        lo, hi = properties._saturation(name)
+        if (a < lo).any() or (a > hi).any():
+            raise ValueError(
+                f"A is outside {name}'s range [{lo:g}, {hi:g}]: the format would clamp an entry"
+            )
         rounded[name] = mtl5.svdvals(properties._matrix(r))
+    # The unit roundoffs too, which raise for an unknown format: everything
+    # that can raise comes before _axes(None) makes a figure (#298, #320).
+    marks = [(name, properties.unit_roundoff(name)) for name in unit_roundoffs]
     ax = _axes(ax)
     i = np.arange(1, len(s) + 1)
     if dtypes:
@@ -198,8 +209,7 @@ def plot_singular_values(
         ax.legend(frameon=False, fontsize=8, loc="lower left")
     else:
         ax.semilogy(i, s / s[0], color=SERIES[0], linewidth=2, marker="o", markersize=3.5, zorder=3)
-    for name in unit_roundoffs:
-        u = properties.unit_roundoff(name)
+    for name, u in marks:
         ax.axhline(u, color=RULE, linewidth=1, linestyle="--", zorder=1)
         if label_unit_roundoffs:
             ax.text(len(s) + 1, u, f"{name} u", va="center", ha="left", fontsize=8, color=INK_2)
@@ -283,6 +293,12 @@ def plot_pseudospectrum(A, re=None, im=None, levels=(-1, -2, -3, -4), points: in
         re = np.linspace(lo[0] - pad, hi[0] + pad, points) if re is None else re
         im = np.linspace(lo[1] - pad, hi[1] + pad, points) if im is None else im
     re, im = properties._grid(re, "re"), properties._grid(im, "im")
+    # contour needs two points a side, and raised after the figure was made,
+    # leaving it open (#320).
+    if len(re) < 2 or len(im) < 2:
+        raise ValueError(
+            f"re and im need at least 2 points each to draw contours, got {len(re)} and {len(im)}"
+        )
     smin = properties.pseudospectrum(a, re, im)
     levels = sorted(levels)
     ax = _axes(ax)
@@ -324,6 +340,10 @@ def plot_magnitudes(M, title: str | None = None, colorbar: bool = True, ax=None)
         shift = k * np.log10(2.0)
     else:
         m, shift = np.abs(a.astype(np.float64)), 0.0
+    # matshow takes a 2-D array only, and raised after the figure was made,
+    # leaving it open (#320).
+    if a.ndim != 2:
+        raise ValueError(f"M must be 2-dimensional, got shape {a.shape}")
     with np.errstate(divide="ignore"):
         logm = np.ma.masked_invalid(np.where(m == 0, np.nan, np.log10(m) + shift))
     # A copy with the bad colour set: Colormap.set_bad, which changes the

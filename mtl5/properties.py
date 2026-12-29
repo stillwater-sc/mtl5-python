@@ -3,6 +3,9 @@
 The measurements behind the matrix-property notebooks, for your own matrices.
 Each takes float64 data (NumPy arrays, or mtl5 dense containers) and returns
 NumPy values, so it can be used in a test or a script without matplotlib.
+A container wider than float64 (``dd_cascade``, ``td_cascade``,
+``qd_cascade``, ``posit64``) raises ``TypeError``: the measures run in
+float64, and would measure its values rounded to float64 (#320).
 :mod:`mtl5.plot` draws from them.
 
 Rounding to a format
@@ -95,11 +98,31 @@ def _saturation(dtype: str) -> tuple[float, float]:
     return float(lo), float(hi)
 
 
+# Containers that hold more than float64 does. Every measure here runs in
+# float64 (or quad-double from float64 data), so given one of these it would
+# measure fl64(x), not x, without a word (#320).
+_WIDER_THAN_FLOAT64 = ("dd_cascade", "td_cascade", "qd_cascade", "posit64")
+
+
+def _to_array(x, name: str) -> np.ndarray:
+    """x as a NumPy array: an MTL5 container through to_numpy(), which a
+    container wider than float64 cannot take without rounding (#320)."""
+    if not hasattr(x, "to_numpy"):
+        return np.asarray(x)
+    dtype = getattr(x, "dtype", None)
+    if dtype in _WIDER_THAN_FLOAT64:
+        raise TypeError(
+            f"{name} is a {dtype} container, wider than float64: mtl5.properties "
+            f"evaluates in float64, so it would measure {name} rounded to float64. "
+            f"Pass {name}.to_numpy() to measure that rounded value explicitly"
+        )
+    return np.asarray(x.to_numpy())
+
+
 def _real_array(x, name: str, ndim: int | None = None) -> np.ndarray:
     # float64 for every input: f32 containers' to_numpy() returns float32, and
     # an error measure must not be evaluated in the arithmetic it measures.
-    a = x.to_numpy() if hasattr(x, "to_numpy") else x
-    a = np.asarray(a)
+    a = _to_array(x, name)
     if np.iscomplexobj(a):
         raise TypeError(f"{name} must be real")
     a = np.asarray(a, dtype=np.float64)
@@ -126,7 +149,7 @@ def _square(A, name: str = "A", real: bool = True) -> np.ndarray:
     if real:
         a = _real_array(A, name, ndim=2)
     else:
-        a = np.asarray(A.to_numpy() if hasattr(A, "to_numpy") else A)
+        a = _to_array(A, name)
         if a.ndim != 2:
             raise ValueError(f"{name} must be 2-dimensional, got shape {a.shape}")
         a = a.astype(np.complex128 if np.iscomplexobj(a) else np.float64)
@@ -241,21 +264,28 @@ def _scaled_system(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
     return np.ldexp(A, -s), np.ldexp(x, -t), np.ldexp(b, -(s + t)), t
 
 
-def _scaled_error(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None):
-    # e = x* − x and x*, both scaled by 2**-t, and t.
+def _scaled_error(A: np.ndarray, x: np.ndarray, b: np.ndarray, t=None, true_solution=True, F=None):
+    # e = x* − x and (if true_solution) x*, both scaled by 2**-t, t, and F,
+    # the quad-double LU of the scaled A. The scale of A does not depend on t,
+    # so a caller trying a second t passes F back: one O(n³) quad-double
+    # factorization per call, where each solve factored A again (#320).
     A, x, b, t = _scaled_system(A, x, b, t)
     n = len(b)
+    if F is None:
+        F = mtl5.lu(mtl5.convert(A, "qd_cascade"))
     M = mtl5.convert(np.hstack([np.eye(n), -A]), "qd_cascade")
     r = mtl5.matvec(M, mtl5.convert(np.concatenate([b, x]), "qd_cascade"))
-    return _qd_solve(A, r), _qd_solve(A, b), t
+    x_true = _qd_solve(F, b) if true_solution else None
+    return _qd_solve(F, r), x_true, t, F
 
 
-def _qd_solve(A: np.ndarray, b) -> np.ndarray:
-    # Solve A x = b in quad-double, b float64 or already a qd vector, and round x to float64.
+def _qd_solve(F, b) -> np.ndarray:
+    # Solve with F, a quad-double LU, b float64 or already a qd vector, and
+    # round x to float64.
     rhs = (
         b if hasattr(b, "to_numpy") else mtl5.convert(np.asarray(b, dtype=np.float64), "qd_cascade")
     )
-    return np.asarray(mtl5.solve(mtl5.convert(A, "qd_cascade"), rhs).to_numpy(), dtype=np.float64)
+    return np.asarray(F.solve(rhs).to_numpy(), dtype=np.float64)
 
 
 # ---------------------------------------------------------------------------
@@ -458,13 +488,13 @@ def solution_error(A, x, b) -> np.ndarray:
     κ(A)·u of itself.
 
     Raises ``ValueError`` if A, x or b has a NaN or an inf. A singular A has
-    no x*, and :func:`mtl5.solve` raises ``RuntimeError`` for it: one with an
+    no x*, and :func:`mtl5.lu` raises ``RuntimeError`` for it: one with an
     exactly zero pivot in quad-double. An A singular only to float64's
     precision has an x*, and its error is that of the quad-double solve. An
     empty system gives an empty error vector.
     """
     A, x, b = _system(A, x, b)
-    e, _, t = _scaled_error(A, x, b)
+    e, _, t, _ = _scaled_error(A, x, b, true_solution=False)
     return np.ldexp(e, t)
 
 
@@ -481,7 +511,7 @@ def forward_error(A, x, b, norm="2") -> float:
     norm.
 
     Raises ``ValueError`` if A, x or b has a NaN or an inf, and
-    :func:`mtl5.solve`'s ``RuntimeError`` for a singular A, as
+    :func:`mtl5.lu`'s ``RuntimeError`` for a singular A, as
     :func:`solution_error` does. An empty system has error 0.
     """
     A, x, b = _system(A, x, b)
@@ -493,11 +523,11 @@ def forward_error(A, x, b, norm="2") -> float:
         # Each quotient |e_i| / |x*_i| at x's own scale (t = 0), where a small
         # pair beside a large one stays representable; at the shared scale
         # only if that overflows.
-        e, x_true, _ = _scaled_error(A, x, b, t=0)
+        e, x_true, _, F = _scaled_error(A, x, b, t=0)
         if not (np.all(np.isfinite(e)) and np.all(np.isfinite(x_true))):
-            e, x_true, _ = _scaled_error(A, x, b)
+            e, x_true, _, _ = _scaled_error(A, x, b, F=F)
         return float(np.max(_ratio(np.abs(e), np.abs(x_true)), initial=0.0))
-    e, x_true, _ = _scaled_error(A, x, b)
+    e, x_true, _, _ = _scaled_error(A, x, b)
     # One power of 2 for both, so the norms stay representable and their
     # ratio is unchanged.
     m = max(np.max(np.abs(e), initial=0.0), np.max(np.abs(x_true), initial=0.0))
@@ -594,9 +624,9 @@ def growth_factor(A, dtype: str = "f64") -> float:
     It is 1.0 for an empty matrix, and infinite if an entry of U overflows
     the format. A format that saturates instead of overflowing (posit,
     fixpnt, lns16, takum) clamps an entry past its range to its largest
-    value, so an entry of U at either end of the range, where that end lies
-    beyond max|A|, counts as overflow too: the growth is at least that
-    large, and how much larger is lost.
+    value, so an entry of U at either end of the range counts as overflow
+    too, where A itself stops short of that end: the growth is at least
+    that large, and how much larger is lost.
     :func:`mtl5.lu` raises ``RuntimeError`` when a pivot is unusable:
     exactly zero (a matrix it finds singular), or NaN (an inf minus an inf,
     or a posit's or takum's NaR). An infinite pivot is not refused, and
@@ -627,10 +657,13 @@ def growth_factor(A, dtype: str = "f64") -> float:
         # (inf - inf), is overflow: the growth exceeds the format's range.
         return float("inf")
     # Saturated (#225): fixpnt8 reported 7.9375 for a growth of 16, its
-    # largest value over max|A| = 1. An end of the range counts only where it
-    # lies beyond max|A|: there growth reached it, while an A that holds the
-    # end itself (fixpnt8's -8) has a U that may hold it unchanged.
-    if ((U >= hi) & (hi > amax)).any() or ((U <= lo) & (-lo > amax)).any():
+    # largest value over max|A| = 1. An end of the range counts only where A
+    # stops short of it: there growth reached it, while an A that holds the
+    # end itself (fixpnt8's -8) has a U that may hold it unchanged. Each end
+    # is compared with A's own extreme on that side, not with max|A| (#320):
+    # fixpnt8's range is asymmetric, and with -8 in A, so max|A| = 8, a U
+    # clamped at +7.9375 passed as a growth of 1.
+    if ((U >= hi) & (hi > a.max())).any() or ((U <= lo) & (lo < a.min())).any():
         return float("inf")
     return float(np.abs(U).max() / amax)
 
@@ -730,9 +763,12 @@ def eigenvalue_condition_numbers(A, tol: float = 1e-10) -> tuple[np.ndarray, np.
     eigenvalues come out exactly equal, as for a triangular Jordan block.
     These are orders of magnitude, not a test for defectiveness: read a
     large s as "defective or nearly so", with no meaningful digits (#247).
+
+    Raises ``ValueError`` for an A that is not square, and for a ``tol``
+    below 0 or NaN, which :func:`mtl5.eig` took without a word (#320).
     """
-    A = _real_array(A, "A", ndim=2)
-    w, V = mtl5.eig(_matrix(A), tol)
+    A = _square(A)
+    w, V = mtl5.eig(_matrix(A), _check_tol(tol))
     V = np.asarray(V)
     Yh = np.linalg.inv(V)
     s = np.linalg.norm(V, axis=0) * np.linalg.norm(Yh, axis=1) / np.abs(np.sum(Yh.T * V, axis=0))

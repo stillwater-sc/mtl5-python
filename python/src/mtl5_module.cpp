@@ -1515,7 +1515,18 @@ void register_universal_lu(nb::module_& m) {
     m.def("lu", [](const Mat& A) {
         if (A.num_rows() != A.num_cols())
             throw std::invalid_argument("lu: matrix must be square");
-        return LUF(A);
+        // Copied with the GIL held, then factored in place without it, as in
+        // the native lu and in solve: mtl5.properties factors a quad-double A
+        // with this binding since #320. The copy is taken first because
+        // __setitem__ writes A's storage under the GIL, and reading it without
+        // the GIL would race with that write, as in to_numpy's snapshot (#294)
+        // (CodeRabbit review, #323).
+        const std::size_t n = A.num_rows();
+        Mat copy(n, n);
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) copy(r, c) = A(r, c);
+        nogil guard;
+        return LUF(std::move(copy));
     }, "A"_a, "LU factorization with partial pivoting");
 }
 
