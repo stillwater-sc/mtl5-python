@@ -276,6 +276,26 @@ class TestGilRelease:
         busy = rate(lambda: [v.to_numpy() for _ in range(2)])
         assert busy > 0.2 * free, f"main thread ran at {busy / free:.3f} of its free rate"
 
+    @pytest.mark.parametrize("dtype", ["qd_cascade", "posit32"])
+    def test_universal_lu_releases_gil(self, dtype):
+        """The Universal lu held the GIL for the whole factorization, where the
+        native lu and solve released it; mtl5.properties factors with it in
+        quad-double since #320 (CodeRabbit review, #323). Rates as above."""
+        import time
+
+        n = 160 if dtype == "qd_cascade" else 120
+        rng = np.random.default_rng(3)
+        A = mtl5.convert(rng.standard_normal((n, n)) + n * np.eye(n), dtype)
+
+        def rate(work):
+            t0 = time.perf_counter()
+            spins = self._progress_during(work)
+            return spins / (time.perf_counter() - t0)
+
+        free = rate(lambda: time.sleep(0.3))
+        busy = rate(lambda: [mtl5.lu(A) for _ in range(2)])
+        assert busy > 0.2 * free, f"main thread ran at {busy / free:.3f} of its free rate"
+
     def test_solve_releases_gil(self):
         n = 400
         rng = np.random.default_rng(1)

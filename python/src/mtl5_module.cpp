@@ -1515,6 +1515,10 @@ void register_universal_lu(nb::module_& m) {
     m.def("lu", [](const Mat& A) {
         if (A.num_rows() != A.num_cols())
             throw std::invalid_argument("lu: matrix must be square");
+        // The factorization runs in LUF's constructor, without the GIL, as in
+        // the native lu and in solve: mtl5.properties factors a quad-double A
+        // with this binding since #320 (CodeRabbit review, #323).
+        nogil guard;
         return LUF(A);
     }, "A"_a, "LU factorization with partial pivoting");
 }
