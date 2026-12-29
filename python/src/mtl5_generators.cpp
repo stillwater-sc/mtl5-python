@@ -363,6 +363,22 @@ void register_wide_range_generators(nb::module_& m) {
             const posit64 minpos = std::numeric_limits<posit64>::min();
             const posit64 nar = posit64_nearest(qd_cascade(std::nan("")));
             for (std::size_t i = 0; i < e.size(); ++i) {
+                // posit64 has no infinity: an infinite or NaN base is NaR, as
+                // converting it is, and as main gave (qd_cascade's pow would
+                // saturate inf**e to maxpos or minpos).
+                if (!std::isfinite(base)) {
+                    v[i] = nar;
+                    continue;
+                }
+                // A zero base, as posit64's pow gave it: 0**0 is 1, 0**e is 0
+                // for e > 0 and NaR for e < 0. qd_cascade's pow goes through
+                // log(0) and gave NaR at 0 and maxpos below it (CodeRabbit
+                // review, #322).
+                if (base == 0.0) {
+                    const qd_cascade z(0.0);
+                    v[i] = e[i] == z ? posit64(1) : e[i] > z ? posit64(0) : nar;
+                    continue;
+                }
                 bool negate = false;
                 if (base < 0.0) {
                     // Integrality and parity in qd_cascade, not through one
@@ -386,9 +402,8 @@ void register_wide_range_generators(nb::module_& m) {
                 // A power below double's range underflows to an exact zero in
                 // qd_cascade, but is not zero: posit rounding saturates it to
                 // minpos, as it does any value below 2**-248 (local CodeRabbit
-                // review). A zero base gives a true zero, kept.
-                const posit64 p =
-                    q == qd_cascade(0.0) && base != 0.0 ? minpos : posit64_nearest(q);
+                // review). A zero base was handled above.
+                const posit64 p = q == qd_cascade(0.0) ? minpos : posit64_nearest(q);
                 v[i] = negate ? -p : p;
             }
             return v;

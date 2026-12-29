@@ -845,6 +845,27 @@ class TestWideRangeFunctions:
         assert frac[[0, 2, 4]].tolist() == [1.0, -1.0, 1.0]
         assert np.isnan(frac[[1, 3]]).all()
 
+    def test_posit64_logspace_of_a_zero_base(self):
+        """0**0 is 1, 0**e is 0 for e > 0 and NaR for e < 0, as posit64's pow
+        gave them before #319. Through qd_cascade's log(0), exponent 0 gave
+        NaR and a negative one maxpos (CodeRabbit review, #322)."""
+        got = mtl5.logspace(-1, 2, 7, base=0.0, dtype="posit64").to_numpy()
+        assert np.isnan(got[:2]).all()  # -1, -0.5
+        assert got[2:].tolist() == [1.0, 0.0, 0.0, 0.0, 0.0]  # 0, 0.5, ..., 2
+
+    @pytest.mark.parametrize("base", [float("inf"), float("-inf"), float("nan")])
+    def test_posit64_logspace_of_a_non_finite_base_is_nar(self, base):
+        """posit64 has no infinity: the base is NaR, as convert() makes it,
+        at every exponent (qd_cascade's pow saturated inf**e instead)."""
+        got = mtl5.logspace(-1, 2, 4, base=base, dtype="posit64").to_numpy()
+        assert np.isnan(got).all(), got
+
+    def test_posit64_logspace_saturates_a_power_out_of_range(self):
+        """1e-300**0.5 = 1e-150 is below posit64's range, so minpos; main
+        clamped the base to minpos first and gave its root, 2**-124."""
+        got = mtl5.logspace(0.5, -0.5, 2, base=1e-300, dtype="posit64").to_numpy()
+        assert got.tolist() == [2.0**-248, 2.0**248]
+
     def test_posit64_arange_rounds_once(self):
         """posit64 has 44 fraction bits near 2**62, an ulp of 2**18.
         2**62 + 2**17 + 1 is just past the tie between 2**62 and 2**62 + 2**18,
