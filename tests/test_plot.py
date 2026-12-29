@@ -11,6 +11,7 @@ from mtl5 import properties as P
 matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 
+import matplotlib.axes  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 
 from mtl5 import plot as mp  # noqa: E402
@@ -416,7 +417,7 @@ def test_pseudospectrum_with_no_levels_draws_only_the_eigenvalues():
     assert len(ax.collections[-1].get_offsets()) == 2  # the eigenvalue markers
 
 
-def test_pseudospectrum_contours_sit_where_they_belong_on_a_non_square_grid():
+def test_pseudospectrum_contours_sit_where_they_belong_on_a_non_square_grid(monkeypatch):
     """A normal A has σ_min(zI − A) = the distance to its spectrum, so the
     contour at 10**0 is the unit circle around each eigenvalue. The grid is
     not square, and A not symmetric under re <-> im, so a transposed σ_min
@@ -424,9 +425,21 @@ def test_pseudospectrum_contours_sit_where_they_belong_on_a_non_square_grid():
     A = np.diag([2.0, -0.5])
     re = np.linspace(-2.0, 4.0, 241)
     im = np.linspace(-1.5, 1.5, 121)
-    ax = mp.plot_pseudospectrum(A, re=re, im=im, levels=(0,))
-    cs = next(c for c in ax.collections if hasattr(c, "levels"))
-    z = np.concatenate([p.vertices for p in cs.get_paths() if len(p.vertices)])
+    sets = []
+    real = matplotlib.axes.Axes.contour
+    monkeypatch.setattr(
+        matplotlib.axes.Axes, "contour", lambda *a, **k: sets.append(real(*a, **k)) or sets[-1]
+    )
+    mp.plot_pseudospectrum(A, re=re, im=im, levels=(0,))
+    (cs,) = sets
+    # A ContourSet is a Collection from Matplotlib 3.8; 3.7, which the extras
+    # allow, keeps one collection per level (local CodeRabbit review).
+    paths = (
+        cs.get_paths()
+        if hasattr(cs, "get_paths")
+        else [p for c in cs.collections for p in c.get_paths()]
+    )
+    z = np.concatenate([p.vertices for p in paths if len(p.vertices)])
     z = z[:, 0] + 1j * z[:, 1]
     d = np.minimum(np.abs(z - 2.0), np.abs(z + 0.5))
     assert len(z) > 100
