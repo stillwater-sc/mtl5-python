@@ -2875,6 +2875,44 @@ policy (minor follows the MTL5 release built against), not new surface.
 
 <!-- version list -->
 
+## v5.28.30 (2026-12-29)
+
+### Bug Fixes
+
+- **bindings**: Spy refuses non-finite entries, checked generator sizes, posit64 geomspace/logspace
+  rounded once, Krylov bounds and reruns
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+- **generators**: Posit64 logspace keeps the signed power of a negative base
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+- **generators**: Posit64 logspace of a zero or non-finite base
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+- **generators**: Posit64 logspace saturates an underflowing power to minpos
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+- **generators**: Read a negative base's exponent parity in qd_cascade
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+### Documentation
+
+- Session log and CHANGELOG for sweep #310 (#314-#316)
+  ([#317](https://github.com/stillwater-sc/mtl5-python/pull/317),
+  [`9ddbe8e`](https://github.com/stillwater-sc/mtl5-python/commit/9ddbe8e0029e1ca0c7e369e7f2051aa5b75db620))
+
+### Testing
+
+- **io, generators**: Run the subprocess checks from tmp_path
+  ([#322](https://github.com/stillwater-sc/mtl5-python/pull/322),
+  [`b736887`](https://github.com/stillwater-sc/mtl5-python/commit/b7368874780b26759f8667457fbae1130dc0d4b3))
+
+
 ## v5.28.29 (2026-12-28)
 
 ### Bug Fixes
